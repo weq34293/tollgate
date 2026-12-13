@@ -6,9 +6,11 @@ import { join } from "node:path";
 import {
   parseArgs, buildNotification, planNotifications,
   deliverWebhook, runOnce, loadState,
+  detectWebhookFormat, formatWebhookPayload,
 } from "../src/notify.js";
 
 const VAULT = "CD5VOSFDIK3XHGXSNHV2N2KIYYREXSEWPJOSYAVYSFWHXQHVPZSVJSMA";
+const VAULT_B = "CAAZAUZRS42KPUHXAULEIPKTSAIIGE2ISZRVKJVEKND5VWL2QQAZ6DO3";
 const MERCHANT = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
 const OWNER = "GCCL2Q5OUO3EEWLTYI3DZNJNWEFMAAGN46RPDLDVPN34Z4W2YNNTUCLC";
 
@@ -225,4 +227,210 @@ test("corrupt state file fails loudly instead of re-notifying everything", async
   writeFileSync(path, "{not json");
   await assert.rejects(run(fakeChain([], []), path), /unreadable/);
   assert.equal(readFileSync(path, "utf8"), "{not json"); // untouched
+});
+
+// ---- multi-vault + webhook formats -----------------------------------
+
+test("parseArgs: --vault repeats and comma-separates, env list, dedupe", () => {
+  const o = parseArgs(["--vault", VAULT, "--vault", `${VAULT_B},${VAULT}`], {});
+  assert.deepEqual(o.vaults, [VAULT, VAULT_B]); // duplicate dropped
+  assert.equal(o.vault, VAULT); // legacy single-vault field = first id
+  const env = { TOLLGATE_VAULT: `${VAULT}, ${VAULT_B}` };
+  assert.deepEqual(parseArgs([], env).vaults, [VAULT, VAULT_B]);
+  // First --vault replaces the env list, it does not append to it.
+  assert.deepEqual(parseArgs(["--vault", VAULT_B], env).vaults, [VAULT_B]);
+  assert.deepEqual(parseArgs([], {}).vaults, []);
+  assert.equal(parseArgs([], {}).vault, null);
+});
+
+test("parseArgs: webhook format from env/flag, junk rejected", () => {
+  assert.equal(parseArgs([], { TOLLGATE_NOTIFY_FORMAT: "slack" }).webhookFormat, "slack");
+  assert.equal(
+    parseArgs(["--webhook-format", "discord"], { TOLLGATE_NOTIFY_FORMAT: "slack" }).webhookFormat,
+    "discord");
+  assert.equal(parseArgs([], {}).webhookFormat, null);
+  assert.throws(() => parseArgs(["--webhook-format", "teams"], {}), /slack\|discord\|json/);
+  assert.throws(() => parseArgs([], { TOLLGATE_NOTIFY_FORMAT: "teams" }), /slack\|discord\|json/);
+});
+
+test("detectWebhookFormat: Slack/Discord URLs, generic fallback, override wins", () => {
+  assert.equal(detectWebhookFormat("https://hooks.slack.com/services/T0/B0/xyz"), "slack");
+  assert.equal(detectWebhookFormat("https://discord.com/api/webhooks/123/abc"), "discord");
+  assert.equal(detectWebhookFormat("https://discordapp.com/api/webhooks/123/abc"), "discord");
+  assert.equal(detectWebhookFormat("https://example.test/hook"), "json");
+  assert.equal(detectWebhookFormat("https://discord.com/channels/1"), "json"); // not a webhook
+  assert.equal(detectWebhookFormat("not a url"), "json");
+  assert.equal(detectWebhookFormat("https://hooks.slack.com/services/T0/B0/xyz", "json"), "json");
+  assert.equal(detectWebhookFormat("https://example.test/hook", "slack"), "slack");
+  assert.throws(() => detectWebhookFormat("https://example.test/hook", "teams"), /slack\|discord\|json/);
+});
+
+const sampleNotification = () => buildNotification({
+  vault: VAULT, action: "requested", id: 7, to: MERCHANT,
+  amount: 20000000n, expiresLedger: 999, ledger: 100,
+  txHash: "cd".repeat(32), at: null, source: "event",
+});
+
+test("Slack payload: text + blocks carry every key field and both commands", () => {
+  const p = formatWebhookPayload(sampleNotification(), "slack");
+  for (const needle of [VAULT, "#7", "2 XLM", MERCHANT, "999", "cd".repeat(32),
+    "approve_spend --id 7", "reject_spend --id 7"]) {
+    assert.ok(p.text.includes(needle), `slack text missing ${needle}`);
+    assert.ok(JSON.stringify(p.blocks).includes(needle), `slack blocks missing ${needle}`);
+  }
+  assert.equal(p.blocks[0].type, "header");
+  assert.match(p.blocks[0].text.text, /approval needed: request #7/);
+  assert.ok(p.blocks[1].fields.some((f) => f.text.includes(VAULT)));
+});
+
+test("Discord payload: content + embed fields carry every key field and both commands", () => {
+  const p = formatWebhookPayload(sampleNotification(), "discord");
+  assert.match(p.content, /Approval needed: request #7/);
+  assert.equal(p.embeds.length, 1);
+  const embed = p.embeds[0];
+  assert.match(embed.title, /approval needed: request #7/);
+  const flat = JSON.stringify(embed);
+  for (const needle of [VAULT, "#7", "2 XLM", MERCHANT, "999", "cd".repeat(32),
+    "approve_spend --id 7", "reject_spend --id 7"]) {
+    assert.ok(flat.includes(needle), `discord embed missing ${needle}`);
+  }
+  assert.ok(embed.fields.some((f) => f.name === "Vault" && f.value === VAULT));
+  assert.ok(embed.fields.some((f) => f.name === "Merchant" && f.value === MERCHANT));
+});
+
+test("generic payload is the notification unchanged; resolved events still get commands", () => {
+  const n = sampleNotification();
+  assert.equal(formatWebhookPayload(n, "json"), n);
+  const resolved = buildNotification({
+    vault: VAULT, action: "rejected", id: 7, to: MERCHANT,
+    amount: 20000000n, expiresLedger: null, ledger: 101,
+    txHash: "ef".repeat(32), at: null, source: "event",
+  });
+  assert.equal(resolved.approveHint, undefined); // JSON form omits them
+  assert.match(formatWebhookPayload(resolved, "slack").text, /approve_spend --id 7/);
+  assert.match(JSON.stringify(formatWebhookPayload(resolved, "discord")), /reject_spend --id 7/);
+  assert.throws(() => formatWebhookPayload(n, "teams"), /slack\|discord\|json/);
+});
+
+test("deliverWebhook picks shape from URL and honors explicit override", async () => {
+  const posts = [];
+  const fetchFn = async (url, init) => {
+    posts.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, status: 200, text: async () => "" };
+  };
+  const n = sampleNotification();
+  const slack = await deliverWebhook("https://hooks.slack.com/services/T0/B0/xyz", n, { fetchFn });
+  assert.equal(slack.format, "slack");
+  assert.ok(posts[0].body.blocks && posts[0].body.text);
+  const discord = await deliverWebhook("https://discord.com/api/webhooks/1/abc", n, { fetchFn });
+  assert.equal(discord.format, "discord");
+  assert.ok(posts[1].body.embeds && posts[1].body.content);
+  // Override beats detection in both directions.
+  const forcedJson = await deliverWebhook(
+    "https://hooks.slack.com/services/T0/B0/xyz", n, { fetchFn, webhookFormat: "json" });
+  assert.equal(forcedJson.format, "json");
+  assert.equal(posts[2].body.requestId, 7);
+  assert.equal(posts[2].body.blocks, undefined);
+  const forcedSlack = await deliverWebhook(
+    "https://127.0.0.1:9/hook", n, { fetchFn, webhookFormat: "slack" });
+  assert.equal(forcedSlack.format, "slack");
+  assert.ok(posts[3].body.blocks);
+});
+
+// Fake two-vault chain: events/pending keyed by vault id.
+function fakeFleet() {
+  const fleet = {
+    events: { [VAULT]: [], [VAULT_B]: [] },
+    pending: { [VAULT]: [], [VAULT_B]: [] },
+    failEvents: new Set(),
+  };
+  fleet.fetchEvents = async ([id]) => {
+    if (fleet.failEvents.has(id)) throw new Error(`RPC down for ${id}`);
+    return fleet.events[id] ?? [];
+  };
+  fleet.fetchPending = async ({ contractId }) => fleet.pending[contractId] ?? [];
+  return fleet;
+}
+const runFleet = (fleet, path, extra = {}) => {
+  const lines = [], errs = [];
+  return runOnce({
+    vaults: [VAULT, VAULT_B], sourceAccount: OWNER, statePath: path,
+    fetchEvents: fleet.fetchEvents, fetchPending: fleet.fetchPending,
+    log: (l) => lines.push(JSON.parse(l)),
+    errLog: (l) => errs.push(JSON.parse(l)),
+    ...extra,
+  }).then((r) => ({ ...r, lines, errs }));
+};
+
+test("multi-vault: independent baselines and dedupe (same request id on both)", async () => {
+  const path = statePath();
+  const fleet = fakeFleet();
+  fleet.events[VAULT] = [requested(1)]; // history on A only
+  const first = await runFleet(fleet, path);
+  assert.equal(first.notified, 0); // A seeds silently, B empty
+  assert.equal(first.vaultFailures, 0);
+  assert.deepEqual(first.vaults, [VAULT, VAULT_B]);
+  let state = loadState(path);
+  assert.equal(state.vaults[VAULT].seeded, true);
+  assert.equal(state.vaults[VAULT_B].seeded, true);
+  assert.deepEqual(state.vaults[VAULT].seen, ["requested:1"]);
+  assert.deepEqual(state.vaults[VAULT_B].seen, []);
+  // Request #2 lands on BOTH vaults: dedupe is per vault, both notify.
+  fleet.events[VAULT] = [requested(1), requested(2)];
+  fleet.events[VAULT_B] = [{ ...requested(2), contractId: VAULT_B }];
+  const second = await runFleet(fleet, path);
+  assert.equal(second.notified, 2);
+  assert.deepEqual(second.lines.map((n) => n.vault).sort(), [VAULT, VAULT_B].sort());
+  assert.ok(second.lines.every((n) => n.requestId === 2));
+  const third = await runFleet(fleet, path); // restart: nothing re-notifies
+  assert.equal(third.notified, 0);
+  state = loadState(path);
+  assert.ok(state.vaults[VAULT].seen.includes("requested:2"));
+  assert.ok(state.vaults[VAULT_B].seen.includes("requested:2"));
+});
+
+test("multi-vault: one vault's RPC failure is isolated, the other still notifies", async () => {
+  const path = statePath();
+  const fleet = fakeFleet();
+  await runFleet(fleet, path); // seed both
+  fleet.events[VAULT] = [requested(3)];
+  fleet.events[VAULT_B] = [{ ...requested(4), contractId: VAULT_B }];
+  fleet.failEvents.add(VAULT); // A is down this poll
+  const r = await runFleet(fleet, path);
+  assert.equal(r.notified, 1); // B still delivered
+  assert.equal(r.lines[0].vault, VAULT_B);
+  assert.equal(r.lines[0].requestId, 4);
+  assert.equal(r.vaultFailures, 1);
+  assert.equal(r.vaultErrors[0].vault, VAULT);
+  assert.match(r.vaultErrors[0].error, /RPC down/);
+  assert.ok(r.errs.some((e) => e.type === "tollgate.notify.error" && e.vault === VAULT));
+  // A's event was not marked seen and B's progress was persisted.
+  let state = loadState(path);
+  assert.ok(!state.vaults[VAULT].seen.includes("requested:3"));
+  assert.ok(state.vaults[VAULT_B].seen.includes("requested:4"));
+  // A recovers: its waiting event notifies exactly once, B stays quiet.
+  fleet.failEvents.clear();
+  const r2 = await runFleet(fleet, path);
+  assert.equal(r2.notified, 1);
+  assert.equal(r2.lines[0].vault, VAULT);
+  assert.equal(r2.lines[0].requestId, 3);
+  assert.equal((await runFleet(fleet, path)).notified, 0);
+});
+
+test("multi-vault: failed first poll does not seed that vault's baseline", async () => {
+  const path = statePath();
+  const fleet = fakeFleet();
+  fleet.events[VAULT] = [requested(1)];
+  fleet.pending[VAULT_B] = [pendingReq(9)]; // actionable on B
+  fleet.failEvents.add(VAULT);
+  const r = await runFleet(fleet, path);
+  assert.equal(r.notified, 1); // B's pending still notifies
+  assert.equal(r.vaultFailures, 1);
+  const state = loadState(path);
+  assert.equal(state.vaults[VAULT], undefined); // untouched, will seed later
+  assert.equal(state.vaults[VAULT_B].seeded, true);
+  fleet.failEvents.clear();
+  const r2 = await runFleet(fleet, path);
+  assert.equal(r2.notified, 0); // A now seeds its history silently
+  assert.equal(loadState(path).vaults[VAULT].seeded, true);
 });

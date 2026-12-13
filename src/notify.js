@@ -2,12 +2,18 @@
 //
 // The approval queue (request_spend / approve_spend / reject_spend)
 // only helps if the owner learns a large spend is waiting. This
-// watcher polls one vault's on-chain approval trail
-// (requested/approved/rejected events, via src/indexer.js) plus the
+// watcher polls one or more vaults' on-chain approval trails
+// (requested/approved/rejected events, via src/indexer.js) plus each
 // live pending queue (get_pending, via src/vault.js) and pushes each
 // new event to the owner: structured JSON lines on stdout always,
-// plus an optional webhook POST (Slack/Discord/your own endpoint)
-// when TOLLGATE_NOTIFY_WEBHOOK is set.
+// plus an optional webhook POST when TOLLGATE_NOTIFY_WEBHOOK is set.
+// The webhook payload adapts to the endpoint: Slack
+// (hooks.slack.com) gets text/blocks, Discord
+// (discord.com/api/webhooks) gets content/embeds, anything else gets
+// the generic notification JSON. TOLLGATE_NOTIFY_FORMAT=slack|discord|json
+// overrides detection. Vaults are polled independently in one
+// process: each has its own dedupe/baseline state, and one vault's
+// RPC failure is reported and skipped, never blocking the others.
 //
 // Delivery is at-least-once: an event is marked seen in the state
 // file only after console + webhook delivery succeed, so a webhook
@@ -25,6 +31,8 @@
 //   node src/notify.js --interval 15          # resident watcher
 //   TOLLGATE_NOTIFY_WEBHOOK=https://… node src/notify.js --once
 //   node src/notify.js --vault C… --state ~/.tollgate/notify-state.json
+//   node src/notify.js --vault C… --vault C…  # watch several vaults
+//   node src/notify.js --vault C…,C…          # comma-separated works too
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
@@ -36,18 +44,32 @@ export const DEFAULT_INTERVAL_SEC = 15;
 export const DEFAULT_STATE_PATH = join(homedir(), ".tollgate", "notify-state.json");
 const MAX_SEEN_KEYS = 1000; // request ids are monotonic; old keys can age out
 
+export const WEBHOOK_FORMATS = ["slack", "discord", "json"];
+
+/** Split a vault list value ("C…,C…" or a single id) into clean ids. */
+export function parseVaultList(value) {
+  if (!value) return [];
+  return String(value).split(",").map((s) => s.trim()).filter(Boolean);
+}
+
 export function parseArgs(argv, env = process.env) {
   const opts = {
     once: false,
     notifyHistory: false,
     intervalSec: DEFAULT_INTERVAL_SEC,
     lookbackLedgers: 120_000,
-    vault: env.TOLLGATE_VAULT ?? null,
+    // --vault is repeatable and comma-separable; TOLLGATE_VAULT may
+    // also list several ids comma-separated. `vault` stays as the
+    // first id for single-vault callers.
+    vaults: parseVaultList(env.TOLLGATE_VAULT),
+    vault: null,
     webhookUrl: env.TOLLGATE_NOTIFY_WEBHOOK ?? null,
+    webhookFormat: env.TOLLGATE_NOTIFY_FORMAT ?? null,
     statePath: env.TOLLGATE_NOTIFY_STATE ?? DEFAULT_STATE_PATH,
     sourceAccount: env.TOLLGATE_SOURCE_ACCOUNT ?? null,
     help: false,
   };
+  let vaultFlagSeen = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => {
@@ -57,13 +79,25 @@ export function parseArgs(argv, env = process.env) {
     if (a === "--once") opts.once = true;
     else if (a === "--notify-history") opts.notifyHistory = true;
     else if (a === "--help" || a === "-h") opts.help = true;
-    else if (a === "--vault") opts.vault = next();
+    else if (a === "--vault") {
+      // First --vault replaces the env list; later ones append.
+      const ids = parseVaultList(next());
+      opts.vaults = vaultFlagSeen ? [...opts.vaults, ...ids] : ids;
+      vaultFlagSeen = true;
+    }
     else if (a === "--webhook") opts.webhookUrl = next();
+    else if (a === "--webhook-format") opts.webhookFormat = next();
     else if (a === "--state") opts.statePath = next();
     else if (a === "--source-account") opts.sourceAccount = next();
     else if (a === "--interval") opts.intervalSec = Number(next());
     else if (a === "--lookback-ledgers") opts.lookbackLedgers = Number(next());
     else throw new Error(`unknown argument: ${a} (try --help)`);
+  }
+  opts.vaults = [...new Set(opts.vaults)]; // dedupe, keep order
+  opts.vault = opts.vaults[0] ?? null;
+  if (opts.webhookFormat !== null && !WEBHOOK_FORMATS.includes(opts.webhookFormat)) {
+    throw new Error(
+      `--webhook-format / TOLLGATE_NOTIFY_FORMAT must be one of ${WEBHOOK_FORMATS.join("|")}, got ${opts.webhookFormat}`);
   }
   if (!(opts.intervalSec > 0)) throw new Error("--interval must be a positive number of seconds");
   if (!(opts.lookbackLedgers > 0)) throw new Error("--lookback-ledgers must be positive");
@@ -72,17 +106,25 @@ export function parseArgs(argv, env = process.env) {
 
 export const HELP = `Tollgate approval notifier — tell the owner a large spend is waiting.
 
-  node src/notify.js [--once] [--interval <sec>] [--vault <contractId>]
-                     [--webhook <url>] [--state <path>]
-                     [--source-account <G…>] [--lookback-ledgers <n>]
-                     [--notify-history]
+  node src/notify.js [--once] [--interval <sec>]
+                     [--vault <contractId>[,<contractId>…]]… (repeatable)
+                     [--webhook <url>] [--webhook-format slack|discord|json]
+                     [--state <path>] [--source-account <G…>]
+                     [--lookback-ledgers <n>] [--notify-history]
 
-Env: TOLLGATE_VAULT, TOLLGATE_NOTIFY_WEBHOOK, TOLLGATE_NOTIFY_STATE,
-     TOLLGATE_SOURCE_ACCOUNT. Without --vault, the vault in
-     demo/vault-deployment.json is watched. Notifications are JSON
+Env: TOLLGATE_VAULT (comma-separated for several vaults),
+     TOLLGATE_NOTIFY_WEBHOOK, TOLLGATE_NOTIFY_FORMAT,
+     TOLLGATE_NOTIFY_STATE, TOLLGATE_SOURCE_ACCOUNT. Without --vault,
+     the vault in demo/approval-deployment.json is watched. Several
+     vaults are polled in one process, each with its own dedupe state;
+     one vault's RPC failure does not block the others. Webhook
+     payloads adapt to the URL: hooks.slack.com gets Slack text/blocks,
+     discord.com/api/webhooks gets Discord content/embeds, anything
+     else the generic notification JSON; --webhook-format /
+     TOLLGATE_NOTIFY_FORMAT overrides detection. Notifications are JSON
      lines on stdout; errors are JSON lines on stderr. Exit code 2
-     in --once mode means a notification could not be delivered
-     (it stays unseen and retries next run).`;
+     in --once mode means a notification could not be delivered or a
+     vault could not be polled (both retry next run).`;
 
 /** Default vault + a funded source account for get_pending simulation,
  *  from the deployment evidence files (public ids only, no secrets). */
@@ -208,22 +250,124 @@ export function planNotifications({ vault, events, pending, vaultState, notifyHi
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** POST one notification to the webhook. Retries transient failures
- *  with backoff; throws after the last attempt so the caller can
- *  report it and leave the event unseen for the next poll. */
+/** Which payload shape a webhook endpoint expects. An explicit
+ *  override (TOLLGATE_NOTIFY_FORMAT / --webhook-format) wins;
+ *  otherwise Slack and Discord webhook URLs are recognized by host,
+ *  and everything else gets the generic notification JSON. */
+export function detectWebhookFormat(url, override = null) {
+  if (override !== null && override !== undefined) {
+    if (!WEBHOOK_FORMATS.includes(override)) {
+      throw new Error(`webhook format must be one of ${WEBHOOK_FORMATS.join("|")}, got ${override}`);
+    }
+    return override;
+  }
+  let parsed;
+  try { parsed = new URL(url); } catch { return "json"; }
+  if (parsed.hostname === "hooks.slack.com") return "slack";
+  if ((parsed.hostname === "discord.com" || parsed.hostname === "discordapp.com") &&
+      parsed.pathname.startsWith("/api/webhooks")) return "discord";
+  return "json";
+}
+
+const cliHint = (vault, fn, id) =>
+  `stellar contract invoke --id ${vault} --source <owner-key> --network testnet -- ${fn} --id ${id}`;
+
+/** Every key field, in every format: vault, request id, amount,
+ *  merchant, expiry ledger, tx, and the approve/reject commands
+ *  (synthesized for resolved events, whose JSON form omits them). */
+function notificationFields(n) {
+  return [
+    ["Vault", n.vault],
+    ["Request", `#${n.requestId} (${n.event})`],
+    ["Amount", `${n.amountXlm} XLM (${n.amountStroops} stroops)`],
+    ["Merchant", n.merchant ?? "—"],
+    ["Expires at ledger", n.expiresLedger ?? "—"],
+    ["Ledger", n.ledger ?? "—"],
+    ["Tx", n.txHash ?? "—"],
+  ];
+}
+const commandLines = (n) => [
+  n.approveHint ?? cliHint(n.vault, "approve_spend", n.requestId),
+  n.rejectHint ?? cliHint(n.vault, "reject_spend", n.requestId),
+];
+
+/** Render one notification in the endpoint's native payload shape:
+ *  Slack text/blocks, Discord content/embeds, or the generic JSON
+ *  notification unchanged. */
+export function formatWebhookPayload(notification, format = "json") {
+  const n = notification;
+  if (format === "json") return n;
+  const fields = notificationFields(n);
+  const commands = commandLines(n).join("\n");
+  if (format === "slack") {
+    return {
+      text: `${n.message}\n` +
+        fields.map(([k, v]) => `${k}: ${v}`).join("\n") +
+        `\nApprove: ${commandLines(n)[0]}\nReject: ${commandLines(n)[1]}`,
+      blocks: [
+        {
+          type: "header",
+          text: {
+            type: "plain_text",
+            text: n.event === "requested"
+              ? `Tollgate approval needed: request #${n.requestId}`
+              : `Tollgate approval ${n.event}: request #${n.requestId}`,
+          },
+        },
+        {
+          type: "section",
+          text: { type: "mrkdwn", text: n.message },
+          fields: fields.map(([k, v]) => ({ type: "mrkdwn", text: `*${k}:*\n${v}` })),
+        },
+        {
+          type: "section",
+          text: { type: "mrkdwn", text: `*Approve / reject:*\n\`\`\`\n${commands}\n\`\`\`` },
+        },
+      ],
+    };
+  }
+  if (format === "discord") {
+    return {
+      content: n.message,
+      embeds: [{
+        title: n.event === "requested"
+          ? `Tollgate approval needed: request #${n.requestId}`
+          : `Tollgate approval ${n.event}: request #${n.requestId}`,
+        description: n.message,
+        color: n.event === "requested" ? 0xf5a623
+          : n.event === "approved" ? 0x2ecc71 : 0xe74c3c,
+        fields: [
+          ...fields.map(([k, v]) => ({ name: k, value: String(v), inline: true })),
+          { name: "Approve / reject", value: `\`\`\`\n${commands}\n\`\`\``, inline: false },
+        ],
+        footer: { text: `tollgate.approval · ${n.event} · via ${n.source}` },
+      }],
+    };
+  }
+  throw new Error(`webhook format must be one of ${WEBHOOK_FORMATS.join("|")}, got ${format}`);
+}
+
+/** POST one notification to the webhook, in the payload shape the
+ *  endpoint expects (detected from the URL unless webhookFormat
+ *  overrides it). Retries transient failures with backoff; throws
+ *  after the last attempt so the caller can report it and leave the
+ *  event unseen for the next poll. */
 export async function deliverWebhook(url, notification, {
   fetchFn = fetch, retries = 3, delayMs = 500, timeoutMs = 10_000,
+  webhookFormat = null,
 } = {}) {
+  const format = detectWebhookFormat(url, webhookFormat);
+  const payload = formatWebhookPayload(notification, format);
   let lastError;
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
       const res = await fetchFn(url, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(notification),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(timeoutMs),
       });
-      if (res.ok) return { attempts: attempt, status: res.status };
+      if (res.ok) return { attempts: attempt, status: res.status, format };
       lastError = new Error(`webhook responded HTTP ${res.status}`);
       // Drain the body so the connection can be reused/closed cleanly.
       try { await res.text?.(); } catch { /* body is not the point */ }
@@ -237,22 +381,14 @@ export async function deliverWebhook(url, notification, {
 
 // ---- one poll ---------------------------------------------------------
 
-/** Poll once: fetch approval events + pending queue, notify what is
- *  new, persist dedupe state. Fetchers/loggers are injectable for
- *  tests; defaults hit the real testnet RPC. Returns a summary. */
-export async function runOnce({
-  vault, sourceAccount = null, statePath, webhookUrl = null,
-  lookbackLedgers = 120_000, notifyHistory = false,
-  fetchEvents = (ids, o) => fetchVaultEvents(ids, o),
-  fetchPending = ({ contractId, sourceAccount: src }) =>
-    getPending({ contractId, sourceAccount: src }),
-  fetchFn = fetch, webhookRetries = 3, webhookDelayMs = 500,
-  log = (line) => console.log(line),
-  errLog = (line) => console.error(line),
-} = {}) {
-  if (!vault) throw new Error("no vault: pass --vault <contractId> or set TOLLGATE_VAULT");
-  if (!statePath) throw new Error("no state path");
-  const state = loadState(statePath);
+/** Poll one vault against the shared state object (mutated in
+ *  place; the caller persists). Throws if the event fetch fails —
+ *  the caller isolates that to this vault. */
+async function pollVault(state, {
+  vault, sourceAccount, webhookUrl, webhookFormat, lookbackLedgers,
+  notifyHistory, fetchEvents, fetchPending, fetchFn,
+  webhookRetries, webhookDelayMs, log, errLog,
+}) {
   const vaultState = state.vaults[vault] ?? { seen: [], seeded: false };
 
   const events = await fetchEvents([vault], { lookbackLedgers });
@@ -285,6 +421,7 @@ export async function runOnce({
       if (webhookUrl) {
         await deliverWebhook(webhookUrl, n, {
           fetchFn, retries: webhookRetries, delayMs: webhookDelayMs,
+          webhookFormat,
         });
       }
       seen.add(eventKey(n.event, n.requestId));
@@ -307,7 +444,6 @@ export async function runOnce({
       ...events.map((e) => e.ledger ?? 0), 0),
     updatedAt: new Date().toISOString(),
   };
-  saveState(statePath, state);
 
   const summary = {
     type: "tollgate.notify.summary", vault,
@@ -319,27 +455,100 @@ export async function runOnce({
   return { ...summary, notifications, failureDetails: failures };
 }
 
+/** Poll once: fetch approval events + pending queue per vault,
+ *  notify what is new, persist dedupe state. Accepts `vaults`
+ *  (array) or the legacy single `vault`. Each vault is polled
+ *  independently with its own dedupe/baseline state; a vault whose
+ *  RPC fetch fails is reported on stderr, left unseeded/unseen so
+ *  the next poll retries it, and never blocks the other vaults.
+ *  State is persisted once, after all vaults, so successful vaults
+ *  keep their progress even when a sibling failed.
+ *  Fetchers/loggers are injectable for tests; defaults hit the real
+ *  testnet RPC. Returns an aggregate summary (single-vault fields
+ *  preserved) plus per-vault summaries and vault error details. */
+export async function runOnce({
+  vault = null, vaults = null, sourceAccount = null, statePath,
+  webhookUrl = null, webhookFormat = null,
+  lookbackLedgers = 120_000, notifyHistory = false,
+  fetchEvents = (ids, o) => fetchVaultEvents(ids, o),
+  fetchPending = ({ contractId, sourceAccount: src }) =>
+    getPending({ contractId, sourceAccount: src }),
+  fetchFn = fetch, webhookRetries = 3, webhookDelayMs = 500,
+  log = (line) => console.log(line),
+  errLog = (line) => console.error(line),
+} = {}) {
+  const list = [...new Set(
+    (vaults ?? (vault ? [vault] : [])).flatMap(parseVaultList))];
+  if (list.length === 0) {
+    throw new Error("no vault: pass --vault <contractId> or set TOLLGATE_VAULT");
+  }
+  if (!statePath) throw new Error("no state path");
+  const state = loadState(statePath);
+
+  const perVault = [];
+  const vaultErrors = [];
+  for (const v of list) {
+    try {
+      perVault.push(await pollVault(state, {
+        vault: v, sourceAccount, webhookUrl, webhookFormat,
+        lookbackLedgers, notifyHistory, fetchEvents, fetchPending,
+        fetchFn, webhookRetries, webhookDelayMs, log, errLog,
+      }));
+    } catch (e) {
+      // Isolated: report, leave this vault's state untouched (not
+      // seeded, nothing marked seen), keep polling the rest.
+      vaultErrors.push({ vault: v, error: e.message });
+      errLog(JSON.stringify({
+        type: "tollgate.notify.error", vault: v, error: e.message,
+      }));
+    }
+  }
+  saveState(statePath, state);
+
+  const sum = (k) => perVault.reduce((acc, r) => acc + r[k], 0);
+  return {
+    type: "tollgate.notify.summary",
+    vault: list[0], vaults: list,
+    approvalEvents: sum("approvalEvents"),
+    pending: sum("pending"),
+    pendingError: perVault.find((r) => r.pendingError)?.pendingError ?? null,
+    notified: sum("notified"),
+    failures: sum("failures"),
+    seededNow: perVault.some((r) => r.seededNow),
+    notifications: perVault.flatMap((r) => r.notifications),
+    failureDetails: perVault.flatMap((r) => r.failureDetails),
+    perVault: perVault.map(({ notifications, failureDetails, ...s }) => s),
+    vaultFailures: vaultErrors.length,
+    vaultErrors,
+  };
+}
+
 // ---- CLI ---------------------------------------------------------------
 
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const opts = parseArgs(argv, env);
   if (opts.help) { console.log(HELP); return 0; }
   const defaults = deploymentDefaults();
-  const vault = opts.vault ?? defaults.vault;
-  const sourceAccount = opts.sourceAccount ??
-    (vault === defaults.vault ? defaults.sourceAccount : null);
+  const vaults = opts.vaults.length ? opts.vaults
+    : (defaults.vault ? [defaults.vault] : []);
+  // get_pending simulation just needs a funded source account; the
+  // deployment owner works for every vault, not only its own.
+  const sourceAccount = opts.sourceAccount ?? defaults.sourceAccount;
   const poll = () => runOnce({
-    vault, sourceAccount, statePath: opts.statePath,
-    webhookUrl: opts.webhookUrl, lookbackLedgers: opts.lookbackLedgers,
+    vaults, sourceAccount, statePath: opts.statePath,
+    webhookUrl: opts.webhookUrl, webhookFormat: opts.webhookFormat,
+    lookbackLedgers: opts.lookbackLedgers,
     notifyHistory: opts.notifyHistory,
   });
   if (opts.once) {
     const r = await poll();
-    return r.failures > 0 ? 2 : 0;
+    return (r.failures > 0 || r.vaultFailures > 0) ? 2 : 0;
   }
   console.error(JSON.stringify({
-    type: "tollgate.notify.start", vault,
+    type: "tollgate.notify.start", vaults,
     intervalSec: opts.intervalSec, webhook: Boolean(opts.webhookUrl),
+    webhookFormat: opts.webhookUrl
+      ? detectWebhookFormat(opts.webhookUrl, opts.webhookFormat) : null,
     statePath: opts.statePath,
   }));
   let stopped = false;
@@ -347,8 +556,10 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   process.once("SIGTERM", () => { stopped = true; });
   while (!stopped) {
     try { await poll(); } catch (e) {
-      // A bad poll (RPC hiccup) must not kill the watcher.
-      console.error(JSON.stringify({ type: "tollgate.notify.error", vault, error: e.message }));
+      // A bad poll must not kill the watcher. (Per-vault RPC
+      // failures are already isolated inside runOnce; this catches
+      // state-file and other whole-poll failures.)
+      console.error(JSON.stringify({ type: "tollgate.notify.error", vaults, error: e.message }));
     }
     for (let s = 0; s < opts.intervalSec && !stopped; s++) await sleep(1000);
   }
