@@ -16,9 +16,7 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
-    "@stellar/mpp": "^0.7.1",
-    "@stellar/stellar-sdk": "^17.5.0",
-    "mppx": "^0.22.14"
+    "@stellar/stellar-sdk": "^17.5.0"
   },
   "type": "module"
 }
