@@ -81,7 +81,7 @@ real limits, and an agent payments dashboard).
 npm install
 npm run verify-live         # 3s, no keys/toolchain: live contracts deny
                             # over-cap, stranger + over-threshold spends
-npm test                    # 30 JS tests: policy, stroops, simulator, indexer
+npm test                    # 42 JS tests: policy, stroops, simulator, indexer, notifier
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
 cd contracts/policy-vault && cargo test   # 46 contract tests
 cd ../.. && bash scripts/deploy-approval.sh # approval-queue demo (above)
@@ -91,6 +91,10 @@ TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run vault-demo
 TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run x402-demo
 bash scripts/deploy-fleet.sh  # 3-agent fleet incl. USDC vault + denials
 npm run dashboard           # http://localhost:4020 (fleet, live-indexed)
+npm run notify -- --once    # approval notifier: one poll of the live vault
+TOLLGATE_NOTIFY_WEBHOOK=https://… npm run notify -- --interval 15
+                            # resident watcher: JSON-lines + webhook POST
+                            # on every requested/approved/rejected event
 ```
 
 ## Architecture
@@ -147,6 +151,29 @@ npm run dashboard           # http://localhost:4020 (fleet, live-indexed)
 - `src/dashboard.js` — zero-dependency fleet dashboard (HTML + /api/fleet),
   showing each capped merchant's sub-budget used / cap, the approval
   threshold, the live pending queue, and approval outcomes.
+- `src/notify.js` — approval notifier, the push half of human-in-the-loop:
+  an approval queue only helps if the owner learns a large spend is
+  waiting, so this watcher polls the vault's requested/approved/rejected
+  events plus the live pending queue and notifies the owner — structured
+  JSON lines on stdout always, plus an optional webhook POST
+  (`TOLLGATE_NOTIFY_WEBHOOK`, Slack/Discord/your endpoint) with retries.
+  Delivery is at-least-once: an event is marked seen in the dedupe state
+  file (`~/.tollgate/notify-state.json`, `--state` to move it) only after
+  delivery succeeds, so a webhook outage retries next poll instead of
+  dropping the one notification that matters, and restarts never
+  re-notify. First run seeds from history silently (already-decided
+  requests are not news) except requests still pending; `--once` polls
+  once for cron, `--interval <sec>` runs resident. Each notification
+  carries vault, request id, amount, merchant, expiry ledger, and the
+  exact `approve_spend` / `reject_spend` commands to run next. Live
+  proof on the vault above: baseline `--once` read its 4 historical
+  approval events and notified 0; a fresh 2 XLM `request_spend`
+  (request #3, tx
+  `6a1c9d5e5e55151d05210be0c355d28ba11104ab0ad6252264ed07ed39e98d75`)
+  triggered exactly one notification (re-run: 0, deduped), and the
+  owner's reject (tx
+  `295013fd054ee2ab52bb532263b83577905cdbdf317e6939b86ee5e27440c543`)
+  notified on console and webhook, queue back to empty.
 - `demo/force-denials.js` — force-submit denied spends so enforcement
   leaves an on-chain audit trail (normal clients simulate and never send).
 - USDC runs through the SEP-41 Stellar Asset Contract; the demo uses a

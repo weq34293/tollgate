@@ -37,16 +37,26 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   11 spends landed, 5 denials stopped by the contract, all on-chain.
 - Fleet dashboard + event indexer: Soroban spend events + Horizon failed
   transactions (denials) + live contract reads, one screen per owner.
+- Approval notifier (`src/notify.js`): the push half of human-in-the-loop
+  — polls requested/approved/rejected events + the live pending queue and
+  notifies the owner (JSON lines + optional webhook POST with retries,
+  at-least-once dedupe state, `--once` for cron or resident
+  `--interval`), each notification carrying the exact approve/reject
+  commands. Live-verified on the approval vault: baseline poll notified
+  0 of 4 historical events, a fresh 2 XLM request (#3, tx
+  6a1c9d5e…98d75) notified exactly once, owner reject (tx 295013fd…0c543)
+  notified on console + webhook.
 - x402 merchant loop: 402 quote → policy-checked vault spend → retry with
   tx proof → resource. Policy simulator replays traffic before funding.
 - Judges run: `npm install && npm run verify-live` (3 seconds, no keys
   or toolchain: dry-runs spends against the live contracts and shows the
   over-cap/stranger/over-threshold denials, incl. the latest deployment),
-  `npm test` (30 JS tests), `cd contracts/policy-vault && cargo test`
+  `npm test` (42 JS tests), `cd contracts/policy-vault && cargo test`
   (46 contract tests),
   `bash scripts/deploy-approval.sh` (fresh approval vault + full
   request/approve/reject run), `bash scripts/deploy-testnet.sh` (fresh
-  vault + full enforcement run), `npm run dashboard`.
+  vault + full enforcement run), `npm run dashboard`,
+  `npm run notify -- --once` (approval notifier poll).
 
 ### Innovation (25)
 Agent-payment tools answer "how does the agent pay?" Tollgate answers
@@ -71,7 +81,7 @@ parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
 key rotation), 46 contract
-tests + 30 JS tests, exact stroops
+tests + 42 JS tests, exact stroops
 conversion, zero-dependency dashboard, reproducible toolchain script,
 honest notes on test-issuer USDC (SEP-41 SAC; Circle USDC is config).
 
