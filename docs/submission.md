@@ -38,20 +38,29 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
 - Fleet dashboard + event indexer: Soroban spend events + Horizon failed
   transactions (denials) + live contract reads, one screen per owner.
 - Approval notifier (`src/notify.js`): the push half of human-in-the-loop
-  — polls requested/approved/rejected events + the live pending queue and
-  notifies the owner (JSON lines + optional webhook POST with retries,
-  at-least-once dedupe state, `--once` for cron or resident
-  `--interval`), each notification carrying the exact approve/reject
+  — polls requested/approved/rejected events + the live pending queue
+  across several vaults in one process (`--vault` repeats /
+  comma-separates; per-vault dedupe/baseline state, one vault's RPC
+  failure isolated and retried next poll) and notifies the owner
+  (JSON lines + optional webhook POST with retries, at-least-once
+  dedupe state, `--once` for cron or resident `--interval`). Webhook
+  payloads adapt to the endpoint — Slack `text`/`blocks` for
+  hooks.slack.com, Discord `content`/`embeds` for
+  discord.com/api/webhooks, generic JSON otherwise,
+  `TOLLGATE_NOTIFY_FORMAT` overrides — each carrying vault, request id,
+  amount, merchant, expiry ledger, tx, and the exact approve/reject
   commands. Live-verified on the approval vault: baseline poll notified
   0 of 4 historical events, a fresh 2 XLM request (#3, tx
   6a1c9d5e…98d75) notified exactly once, owner reject (tx 295013fd…0c543)
-  notified on console + webhook.
+  notified on console + webhook; a two-vault `--once` seeded both
+  baselines independently (6 events / 0) and notified 0 twice, no
+  false positives.
 - x402 merchant loop: 402 quote → policy-checked vault spend → retry with
   tx proof → resource. Policy simulator replays traffic before funding.
 - Judges run: `npm install && npm run verify-live` (3 seconds, no keys
   or toolchain: dry-runs spends against the live contracts and shows the
   over-cap/stranger/over-threshold denials, incl. the latest deployment),
-  `npm test` (42 JS tests), `cd contracts/policy-vault && cargo test`
+  `npm test` (52 JS tests), `cd contracts/policy-vault && cargo test`
   (46 contract tests),
   `bash scripts/deploy-approval.sh` (fresh approval vault + full
   request/approve/reject run), `bash scripts/deploy-testnet.sh` (fresh
@@ -81,7 +90,7 @@ parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
 key rotation), 46 contract
-tests + 42 JS tests, exact stroops
+tests + 52 JS tests, exact stroops
 conversion, zero-dependency dashboard, reproducible toolchain script,
 honest notes on test-issuer USDC (SEP-41 SAC; Circle USDC is config).
 
