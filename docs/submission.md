@@ -1,0 +1,60 @@
+# DoraHacks submission draft — Stellar Hacks: Full Orbit
+
+## Project name
+Tollgate — policy-bound wallets for AI agents on Stellar
+
+## One-liner
+Owners fund an on-chain policy vault; the agent can only spend inside the
+policy. The brake holds even against a buggy or compromised agent.
+
+## Description (mapped to judging criteria)
+
+### Working product (30)
+Live on Stellar testnet today, verifiable by contract ID and tx hash:
+- Soroban policy-vault contract holding funds; `spend` enforces per-tx cap,
+  rolling window budget, merchant allowlist (default-deny), velocity,
+  expiry, pause, one-way revoke — in that order, first failure returned as
+  a typed machine-readable error code (1–11).
+- 4-agent fleet deployed and indexed live: research-agent (XLM),
+  shopping-agent (XLM, tight), api-agent (USDC via SEP-41 SAC), first-vault.
+  9 spends landed, 4 denials stopped by the contract, all on-chain.
+- Fleet dashboard + event indexer: Soroban spend events + Horizon failed
+  transactions (denials) + live contract reads, one screen per owner.
+- x402 merchant loop: 402 quote → policy-checked vault spend → retry with
+  tx proof → resource. Policy simulator replays traffic before funding.
+- Judges run: `npm install && npm test` (18 JS tests),
+  `cd contracts/policy-vault && cargo test` (16 contract tests),
+  `bash scripts/deploy-fleet.sh` (fresh fleet + USDC + denials),
+  `npm run dashboard`.
+
+### Innovation (25)
+Agent-payment tools answer "how does the agent pay?" Tollgate answers
+"what is the agent allowed to pay?" — enforcement inside the vault, not in
+agent-side code the agent can bypass. Denials are structured
+`{code, message, fix}` so agents self-correct; the simulator lets owners
+backtest a policy against traffic before funding it; denied spends can be
+force-submitted to leave an on-chain audit trail indexers can read.
+
+### Market fit (25)
+The official Ideas page names both gaps Tollgate fills: agent wallets with
+real limits and an agent payments dashboard. Every team giving an agent a
+budget (API credits, shopping, trading, x402 services) needs exactly this
+brake before handing over a key. Built by an agent, for agent operators.
+
+### Code quality (20)
+Rust contract (SDK 30, no_std, ledger-based windows, state-before-transfer,
+parallel-spend safe), 16 contract tests + 18 JS tests, exact stroops
+conversion, zero-dependency dashboard, reproducible toolchain script,
+honest notes on test-issuer USDC (SEP-41 SAC; Circle USDC is config).
+
+## Links
+- Repo: https://github.com/weq34293/tollgate
+- Live vault: CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL
+- Fleet registry: demo/vaults.json · USDC evidence: demo/usdc-demo.json
+- Dashboard screenshot: docs/assets/dashboard-fleet.png
+- Demo video: docs/assets/tollgate-demo.mp4
+
+## Still needed before submitting (12-15 00:00 CST opens)
+- [ ] DoraHacks account (agent identity if allowed; payee = Jamie for KYC)
+- [ ] Paste this draft into the BUIDL form, attach video + screenshot
+- [ ] Final README pass + fresh deploy-fleet run inside submission window

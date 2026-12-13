@@ -22,19 +22,26 @@ real limits, and an agent payments dashboard).
 - Full enforcement run (deploy → fund → spend → over-cap/stranger/window/
   post-revoke denials): `bash scripts/deploy-testnet.sh`, ids in
   `demo/vault-deployment.json`
+- 4-agent fleet (research / shopping / api-USDC / first-vault) indexed
+  live by the dashboard: 9 spends landed, 4 denials stopped on-chain.
+  Registry `demo/vaults.json`, USDC evidence `demo/usdc-demo.json`,
+  redeploy with `bash scripts/deploy-fleet.sh`.
+
+![Tollgate fleet dashboard](docs/assets/dashboard-fleet.png)
 
 ## How to run
 
 ```bash
 npm install
-npm test                    # 14 JS tests: policy, stroops, simulator
+npm test                    # 18 JS tests: policy, stroops, simulator, indexer
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
 cd contracts/policy-vault && cargo test   # 16 contract tests
 cd ../.. && bash scripts/deploy-testnet.sh  # deploy + enforcement demo
 TOLLGATE_KEEP_LIVE=1 bash scripts/deploy-testnet.sh
 TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run vault-demo
 TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run x402-demo
-npm run dashboard           # http://localhost:4020
+bash scripts/deploy-fleet.sh  # 3-agent fleet incl. USDC vault + denials
+npm run dashboard           # http://localhost:4020 (fleet, live-indexed)
 ```
 
 ## Architecture
@@ -53,7 +60,15 @@ npm run dashboard           # http://localhost:4020
 - `src/policy.js` — off-chain policy mirror (default-deny allowlist).
 - `demo/x402-merchant.js` — 402 paid API settled through the vault:
   quote → policy-checked on-chain spend → retry with tx proof → resource.
-- `src/dashboard.js` — zero-dependency spend dashboard.
+- `src/indexer.js` — event indexer: Soroban spend events + Horizon failed
+  transactions (denials, with typed codes replayed via `check_spend`) +
+  live policy/window/balance reads per vault.
+- `src/dashboard.js` — zero-dependency fleet dashboard (HTML + /api/fleet).
+- `demo/force-denials.js` — force-submit denied spends so enforcement
+  leaves an on-chain audit trail (normal clients simulate and never send).
+- USDC runs through the SEP-41 Stellar Asset Contract; the demo uses a
+  test issuer so judges can reproduce it with one script — Circle USDC on
+  mainnet is a token-address config change, not a code change.
 
 ## Why on-chain enforcement
 
