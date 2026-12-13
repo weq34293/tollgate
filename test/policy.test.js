@@ -39,3 +39,20 @@ test("evaluate denies paying agent or owner even if allowlisted", () => {
   assert.match(evaluate(Q, [], { to: "GOWNER", amount: 1 }, now).reason, /self-dealing.*owner/);
   assert.equal(evaluate(Q, [], { to: "GMERCHANT", amount: 1 }, now).allowed, true);
 });
+test("approval threshold: at/below auto, above needs owner (checked last)", () => {
+  const Q = createPolicy({ id: "p5", owner: "GOWNER", agent: "GAGENT", dailyBudget: 10, perTxCap: 2.5,
+                           allowlist: ["GMERCHANT"], approvalThreshold: 1 });
+  assert.equal(evaluate(Q, [], { to: "GMERCHANT", amount: 1 }, now).allowed, true);
+  const over = evaluate(Q, [], { to: "GMERCHANT", amount: 2 }, now);
+  assert.equal(over.allowed, false);
+  assert.equal(over.code, "APPROVAL_REQUIRED");
+  assert.match(over.reason, /request_spend/);
+  // Stranger over threshold is allowlist-denied first, never approval.
+  assert.match(evaluate(Q, [], { to: "GSTRANGER", amount: 2 }, now).reason, /allowlist/);
+  // Threshold 0/null disables: legacy auto behavior.
+  const off = createPolicy({ id: "p6", owner: "GOWNER", agent: "GAGENT", dailyBudget: 10, perTxCap: 2.5,
+                             allowlist: ["GMERCHANT"], approvalThreshold: 0 });
+  assert.equal(evaluate(off, [], { to: "GMERCHANT", amount: 2.5 }, now).allowed, true);
+  assert.throws(() => createPolicy({ id: "p7", owner: "GO", agent: "GA", dailyBudget: 10, perTxCap: 2,
+                                     approvalThreshold: -1 }), /approvalThreshold/);
+});

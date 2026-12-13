@@ -3,7 +3,8 @@
 // Two on-chain sources, merged per vault:
 //  1. Soroban RPC getEvents — successful `spend` / `revoked` events plus
 //     owner audit events (paused/unpaused/limits/allowlist/m_added/
-//     m_removed/m_cap/deposit/withdraw/agent_rot), so the fleet view has a
+//     m_removed/m_cap/deposit/withdraw/agent_rot) and the approval-queue
+//     trail (requested/approved/rejected), so the fleet view has a
 //     full trail.
 //  2. Horizon account transactions (include_failed) — denied spends never
 //     emit events (the tx fails), so denials are recovered by decoding the
@@ -21,6 +22,11 @@ export const OWNER_EVENTS = new Set([
   "paused", "unpaused", "limits", "allowlist",
   "m_added", "m_removed", "m_cap", "deposit", "withdraw", "agent_rot",
 ]);
+
+/** Human-in-the-loop approval events: topics (action, payee), data
+ *  requested=(id, amount, expires_ledger, ledger),
+ *  approved/rejected=(id, amount, ledger). */
+export const APPROVAL_EVENTS = new Set(["requested", "approved", "rejected"]);
 
 /** Decode one RPC event into a spend/revoked/owner record, or null. */
 const contractIdOf = (ev) => typeof ev.contractId === "string"
@@ -42,6 +48,17 @@ export function decodeEvent(ev) {
   }
   if (topics[0] === "revoked") {
     return { kind: "revoked", contractId: contractIdOf(ev), ledger: ev.ledger, txHash: ev.txHash, at: ev.ledgerClosedAt ?? null };
+  }
+  if (APPROVAL_EVENTS.has(topics[0])) {
+    const data = native(ev.value);
+    return {
+      kind: "approval", action: topics[0], contractId: contractIdOf(ev),
+      to: topics[1] ?? null,
+      id: Number(data[0]), amount: BigInt(data[1]),
+      expiresLedger: topics[0] === "requested" ? Number(data[2]) : null,
+      ledger: Number(data[data.length - 1] ?? ev.ledger),
+      txHash: ev.txHash, at: ev.ledgerClosedAt ?? null,
+    };
   }
   if (OWNER_EVENTS.has(topics[0])) {
     // Data is (key values..., ledger), or a bare ledger for pause/unpause.
@@ -187,6 +204,16 @@ export async function fetchVaultState({ contractId, agent }) {
   ]);
   const merchantCaps = {};
   const merchantWindows = {};
+  // Pending approval queue; pre-approval vaults have no get_pending,
+  // so they read as an empty queue, never an error.
+  let pending = [];
+  try {
+    pending = (await readCall(contractId, "get_pending", agent)).map((r) => ({
+      id: Number(r.id), to: r.to, amount: BigInt(r.amount),
+      requestedLedger: Number(r.requested_ledger),
+      expiresLedger: Number(r.expires_ledger),
+    }));
+  } catch { /* pre-approval vault: no queue to show */ }
   await Promise.all((allowlist ?? []).map(async (merchant) => {
     try {
       const arg = StellarSdk.Address.fromString(merchant).toScVal();
@@ -198,24 +225,34 @@ export async function fetchVaultState({ contractId, agent }) {
       }
     } catch { /* pre-merchant-cap vault: no sub-budgets to show */ }
   }));
-  return { policy, window, balance: BigInt(balance), allowlist, merchantCaps, merchantWindows };
+  return { policy, window, balance: BigInt(balance), allowlist, merchantCaps, merchantWindows, pending };
 }
 
 /** Pure aggregation: one screen of fleet truth from indexed records. */
 export function summarizeFleet(vaults) {
-  const totals = { agents: vaults.length, spent: 0n, spends: 0, denials: 0, revoked: 0, ownerActions: 0 };
+  const totals = { agents: vaults.length, spent: 0n, spends: 0, denials: 0, revoked: 0, ownerActions: 0, approvalsRequested: 0, approvalsApproved: 0, approvalsRejected: 0, pending: 0 };
   for (const v of vaults) {
     v.spentTotal = v.events.filter((e) => e.kind === "spend")
       .reduce((s, e) => s + e.amount, 0n);
     v.spendCount = v.events.filter((e) => e.kind === "spend").length;
     v.denialCount = v.denials.length;
     v.ownerActionCount = v.events.filter((e) => e.kind === "owner").length;
+    v.approvalCounts = {
+      requested: v.events.filter((e) => e.kind === "approval" && e.action === "requested").length,
+      approved: v.events.filter((e) => e.kind === "approval" && e.action === "approved").length,
+      rejected: v.events.filter((e) => e.kind === "approval" && e.action === "rejected").length,
+    };
+    v.pendingCount = v.state?.pending?.length ?? 0;
     v.budgetRemaining = v.state
       ? BigInt(v.state.policy.window_limit) - BigInt(v.state.window.effective_spent ?? v.state.window.spent) : null;
     totals.spent += v.spentTotal;
     totals.spends += v.spendCount;
     totals.denials += v.denialCount;
     totals.ownerActions += v.ownerActionCount;
+    totals.approvalsRequested += v.approvalCounts.requested;
+    totals.approvalsApproved += v.approvalCounts.approved;
+    totals.approvalsRejected += v.approvalCounts.rejected;
+    totals.pending += v.pendingCount;
     if (v.state?.policy.revoked) totals.revoked += 1;
   }
   return totals;

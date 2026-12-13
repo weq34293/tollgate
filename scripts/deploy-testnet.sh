@@ -27,7 +27,7 @@ echo "owner=$OWNER agent=$AGENT merchant=$MERCHANT token=$TOKEN"
 VAULT=$(stellar contract deploy --wasm "$WASM" --source tollgate-owner --network $NET -- \
   --owner "$OWNER" --agent "$AGENT" --token "$TOKEN" \
   --per_tx_cap 20000000 --window_limit 50000000 --window_ledgers 17280 \
-  --max_txs_per_window 10 --expires_ledger 0)
+  --max_txs_per_window 10 --expires_ledger 0 --approval_threshold 0)
 echo "vault=$VAULT"
 
 invoke() { stellar contract invoke --id "$VAULT" --network $NET "$@"; }

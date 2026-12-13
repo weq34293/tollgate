@@ -25,7 +25,7 @@ deploy_vault() { # agent_key token cap window maxtxs
   stellar contract deploy --wasm "$WASM" --source tollgate-owner --network $NET -- \
     --owner "$OWNER" --agent "$(stellar keys address "$1")" --token "$2" \
     --per_tx_cap "$3" --window_limit "$4" --window_ledgers 17280 \
-    --max_txs_per_window "$5" --expires_ledger 0
+    --max_txs_per_window "$5" --expires_ledger 0 --approval_threshold 0
 }
 invoke() { stellar contract invoke --id "$1" --network $NET "${@:2}"; }
 

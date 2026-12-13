@@ -22,6 +22,10 @@ export const DENY_REASONS = {
   12: { code: "ALLOWLIST_TOO_LARGE", message: "allowlist exceeds the 64-merchant cap", fix: "remove merchants or split agents across vaults (max 64 per vault)" },
   13: { code: "SELF_DEALING", message: "payee is the agent, owner, vault, or token contract (self-dealing)", fix: "pay an independent allowlisted merchant; the agent can never pay itself or the owner" },
   14: { code: "MERCHANT_CAP_EXCEEDED", message: "merchant sub-budget for this window exceeded", fix: "pay a different merchant, spend less, or wait for the window to roll" },
+  15: { code: "APPROVAL_REQUIRED", message: "amount is above the approval threshold: a human must approve this spend", fix: "call requestSpend (request_spend) to queue it for owner approval instead of retrying spend" },
+  16: { code: "PENDING_NOT_FOUND", message: "no pending approval request with this id", fix: "check getPending for live request ids (ids are never reused)" },
+  17: { code: "PENDING_EXPIRED", message: "pending request expired before approval", fix: "file a fresh requestSpend; the owner can reject the stale one to clean up" },
+  18: { code: "APPROVAL_QUEUE_FULL", message: "pending approval queue is full (32)", fix: "wait for the owner to approve or reject queued requests" },
 };
 
 /** XLM decimal string/number -> stroops BigInt, rejecting >7 decimals. */
@@ -142,6 +146,52 @@ export async function getMerchantCap({ contractId, merchant, sourceAccount }) {
   return { ok: true, capStroops, capXlm: fromStroops(capStroops) };
 }
 
+/** Owner approves a queued request (approve_spend). The contract
+ *  re-validates against current policy/budget at decision time; a
+ *  denial (budget eaten, merchant removed, paused, revoked #1,
+ *  expired #17, unknown id #16) leaves the request queued. Same
+ *  return shape as spend. */
+export async function approveSpend({ contractId, ownerKeypair, id }) {
+  return invoke({
+    contractId, method: "approve_spend",
+    args: [StellarSdk.nativeToScVal(BigInt(id), { type: "u64" })],
+    signer: ownerKeypair,
+  });
+}
+
+/** Owner rejects a queued request (reject_spend): removed, no money
+ *  moves. Works while paused/revoked/expired (cleanup). */
+export async function rejectSpend({ contractId, ownerKeypair, id }) {
+  return invoke({
+    contractId, method: "reject_spend",
+    args: [StellarSdk.nativeToScVal(BigInt(id), { type: "u64" })],
+    signer: ownerKeypair,
+  });
+}
+
+/** The owner's review queue via simulation (no signing):
+ *  [{id, to, amountStroops, amountXlm, requestedLedger,
+ *  expiresLedger}], oldest first. Throws on vaults deployed before
+ *  approvals existed (no get_pending) — callers indexing old vaults
+ *  should catch and treat as an empty queue. */
+export async function getPending({ contractId, sourceAccount }) {
+  const account = await rpc.getAccount(sourceAccount);
+  const tx = new StellarSdk.TransactionBuilder(account, {
+    fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET,
+  }).addOperation(new StellarSdk.Contract(contractId).call("get_pending"))
+    .setTimeout(60).build();
+  const sim = await rpc.simulateTransaction(tx);
+  if (StellarSdk.rpc.Api.isSimulationError(sim)) {
+    throw new Error(`simulation failed: ${sim.error}`);
+  }
+  return StellarSdk.scValToNative(sim.result.retval).map((r) => ({
+    id: Number(r.id), to: r.to,
+    amountStroops: BigInt(r.amount), amountXlm: fromStroops(r.amount),
+    requestedLedger: Number(r.requested_ledger),
+    expiresLedger: Number(r.expires_ledger),
+  }));
+}
+
 export class VaultClient {
   constructor({ contractId, agentKeypair }) {
     this.contractId = contractId;
@@ -178,6 +228,30 @@ export class VaultClient {
       throw new Error(`simulation failed: ${sim.error}`);
     }
     return { ok: true };
+  }
+
+  /** Queue a large spend for owner approval (request_spend). The
+   *  contract validates everything except the threshold up front, so
+   *  an unqualified request returns the usual {ok:false,denied}
+   *  instead of entering the queue. Success adds requestId. Filing
+   *  reserves no budget: approval re-validates at decision time. */
+  async requestSpend({ to, amountXlm }) {
+    const r = await invoke({
+      contractId: this.contractId,
+      method: "request_spend",
+      args: [addr(to), i128(toStroops(amountXlm))],
+      signer: this.agentKeypair,
+    });
+    if (r.ok) r.requestId = Number(StellarSdk.scValToNative(r.returnValue));
+    return r;
+  }
+
+  /** This vault's pending approval queue (see getPending). */
+  async getPending() {
+    return getPending({
+      contractId: this.contractId,
+      sourceAccount: this.agentKeypair.publicKey(),
+    });
   }
 }
 

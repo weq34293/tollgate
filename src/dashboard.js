@@ -33,9 +33,13 @@ function vaultCard(v) {
       ledger: e.ledger, html: `✅ spend <b>${amt(e.amount, v.asset)}</b> → ${short(e.to)} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
     ...v.events.filter((e) => e.kind === "owner").map((e) => ({
       ledger: e.ledger, html: `🛠 owner ${esc(e.action)}${e.merchant ? ` ${short(e.merchant)}` : ""}${e.cap != null ? ` cap ${amt(e.cap, v.asset)}` : ""}${e.newAgent ? ` → ${short(e.newAgent)}` : ""} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
+    ...v.events.filter((e) => e.kind === "approval").map((e) => ({
+      ledger: e.ledger, html: `${e.action === "requested" ? "🙋" : e.action === "approved" ? "✅" : "🚫"} approval ${esc(e.action)} #${e.id} <b>${amt(e.amount, v.asset)}</b> → ${short(e.to)} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
     ...v.denials.map((d) => ({
       ledger: d.ledger, html: `🚫 denied <b>${amt(d.amount, v.asset)}</b> → ${short(d.to)} · ${esc(d.reason?.code ?? "DENIED")} · <a href="${explorerTx(d.txHash)}">tx</a>` })),
   ].sort((a, b) => b.ledger - a.ledger).slice(0, 8);
+  const pending = (v.state?.pending ?? []).map((r) =>
+    `⏳ pending approval #${r.id}: <b>${amt(r.amount, v.asset)}</b> → ${short(r.to)} (expires ledger ${r.expiresLedger})`);
   const subBudgets = Object.entries(v.state?.merchantCaps ?? {})
     .filter(([, cap]) => BigInt(cap) > 0n)
     .map(([merchant, cap]) => {
@@ -49,8 +53,10 @@ function vaultCard(v) {
     (${pct}%) · budget left <b>${amt(v.budgetRemaining, v.asset)}</b> · vault balance <b>${amt(v.state.balance, v.asset)}</b>
     · allowlist ${v.state.allowlist.length} merchant(s) · txs this window ${w.tx_count}${p.max_txs_per_window ? `/${p.max_txs_per_window}` : ""}</p>
   <div class=bar><div style="width:${Math.min(100, pct)}%"></div></div>
+  ${p.approval_threshold > 0n ? `<p>human approval above <b>${amt(p.approval_threshold, v.asset)}</b> — small spends automatic, large spends queue for the owner</p>` : ""}
+  ${pending.length ? `<p>${pending.join("<br>")}</p>` : ""}
   ${subBudgets.length ? `<p>${subBudgets.join(" · ")}</p>` : ""}` : "<p>state unavailable</p>"}
-  <p>${v.spendCount} spends (${amt(v.spentTotal, v.asset)} total) · ${v.denialCount} denials indexed · ${v.ownerActionCount ?? 0} owner actions</p>
+  <p>${v.spendCount} spends (${amt(v.spentTotal, v.asset)} total) · ${v.denialCount} denials indexed · ${v.ownerActionCount ?? 0} owner actions · approvals ${v.approvalCounts?.requested ?? 0} requested / ${v.approvalCounts?.approved ?? 0} approved / ${v.approvalCounts?.rejected ?? 0} rejected · ${v.pendingCount ?? 0} pending</p>
   ${rows.map((r) => `<p class=row>${r.html}</p>`).join("") || "<p class=row>no activity indexed yet</p>"}
   </div>`;
 }
@@ -66,7 +72,7 @@ a{color:#7dd3fc}.mono{font-family:monospace;color:#94a3b8}.asset{background:#1e3
 <p>Owners fund on-chain policy vaults; agents can only spend inside the policy.
 Every spend and denial below is indexed live from Stellar testnet
 (Soroban events + failed transactions), indexed at ${esc(indexedAt)}.</p>
-<p><b>${totals.agents} agents</b> · ${totals.spends} spends · ${totals.denials} denials stopped by contract · ${totals.revoked} revoked</p>
+<p><b>${totals.agents} agents</b> · ${totals.spends} spends · ${totals.denials} denials stopped by contract · ${totals.revoked} revoked · ${totals.approvalsApproved ?? 0} owner-approved large spends · ${totals.pending ?? 0} pending approval</p>
 ${vaults.map(vaultCard).join("")}`;
 }
 

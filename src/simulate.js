@@ -8,6 +8,9 @@ import { toStroops } from "./vault.js";
  * policy: { perTxCap, windowLimit, windowLedgers, maxTxsPerWindow,
  *           allowlist: [address], expiresLedger, startLedger,
  *           merchantCaps?: { [address]: capXlm },  // sub-budgets, 0 = none
+ *           approvalThreshold?: xlm,  // #15: above this, direct spend
+ *           // denies APPROVAL_REQUIRED (agent would request_spend;
+ *           // the queue itself is not simulated, budget not consumed)
  *           owner?, agent?, vault?, token? }  // self-dealing guard
  * amounts in XLM decimal. traffic: [{ to, amount, ledger, label? }]
  * Returns per-payment verdicts + summary by denial code.
@@ -81,6 +84,12 @@ export function simulate(policy, traffic) {
       code = "MERCHANT_CAP_EXCEEDED";
     else if (policy.maxTxsPerWindow && effectiveTx >= policy.maxTxsPerWindow)
       code = "VELOCITY_EXCEEDED";
+    // Approval threshold last, mirroring validate(): #15 only fires
+    // when the spend is valid in every other respect.
+    else if (policy.approvalThreshold != null
+      && toStroops(policy.approvalThreshold) > 0n
+      && amount > toStroops(policy.approvalThreshold))
+      code = "APPROVAL_REQUIRED";
 
     if (code) {
       byCode[code] = (byCode[code] ?? 0) + 1;

@@ -90,3 +90,20 @@ test("merchant bucket decays with the rolling window", () => {
   assert.equal(r.allowed, 2);
   assert.deepEqual(r.byCode, { MERCHANT_CAP_EXCEEDED: 3 });
 });
+test("approval threshold denies direct spend #15 last, consumes no budget", () => {
+  const Q = { ...P, perTxCap: 2.5, approvalThreshold: 1 };
+  const r = simulate(Q, [
+    { to: "GM", amount: 1, ledger: 1000 },   // at threshold: automatic
+    { to: "GM", amount: 2, ledger: 1001 },   // valid but needs human: #15
+    { to: "GX", amount: 2, ledger: 1002 },   // stranger wins over #15
+    { to: "GM", amount: 1, ledger: 1003 },   // #15 consumed no budget
+  ]);
+  assert.equal(r.allowed, 2);
+  assert.deepEqual(r.byCode, { APPROVAL_REQUIRED: 1, MERCHANT_NOT_ALLOWED: 1 });
+  assert.equal(r.totalSpentStroops, "20000000");
+  // Threshold 0 = disabled, legacy behavior.
+  const off = simulate({ ...Q, approvalThreshold: 0 }, [
+    { to: "GM", amount: 2.5, ledger: 1000 },
+  ]);
+  assert.equal(off.allowed, 1);
+});

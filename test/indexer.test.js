@@ -135,3 +135,54 @@ test("decodeEvent parses m_cap owner event (merchant topic, cap data)", () => {
   const cleared = decodeEvent(mk([0n, 6224601]));
   assert.equal(cleared.cap, 0n);
 });
+
+test("decodeEvent parses approval queue events (requested/approved/rejected)", () => {
+  const mk = (action, value, types) => ({
+    contractId: VAULT,
+    topic: [
+      StellarSdk.nativeToScVal(action, { type: "symbol" }),
+      StellarSdk.Address.fromString(MERCHANT).toScVal(),
+    ].map((v) => v.toXDR("base64")),
+    value: StellarSdk.nativeToScVal(value, { type: types }).toXDR("base64"),
+    ledger: 6224700, txHash: "34".repeat(32), ledgerClosedAt: "2026-12-14T00:00:00Z",
+  });
+  const req = decodeEvent(mk("requested", [1n, 20000000n, 6241980, 6224700], ["u64", "i128", "u32", "u32"]));
+  assert.equal(req.kind, "approval");
+  assert.equal(req.action, "requested");
+  assert.equal(req.id, 1);
+  assert.equal(req.to, MERCHANT);
+  assert.equal(req.amount, 20000000n);
+  assert.equal(req.expiresLedger, 6241980);
+  assert.equal(req.ledger, 6224700);
+  const app = decodeEvent(mk("approved", [1n, 20000000n, 6224701], ["u64", "i128", "u32"]));
+  assert.equal(app.action, "approved");
+  assert.equal(app.expiresLedger, null);
+  assert.equal(app.ledger, 6224701);
+  const rej = decodeEvent(mk("rejected", [2n, 20000000n, 6224702], ["u64", "i128", "u32"]));
+  assert.equal(rej.action, "rejected");
+  assert.equal(rej.id, 2);
+});
+
+test("summarizeFleet counts approvals and pending queue", () => {
+  const vaults = [{
+    name: "a", asset: "XLM",
+    events: [
+      { kind: "approval", action: "requested", amount: 20000000n },
+      { kind: "approval", action: "approved", amount: 20000000n },
+      { kind: "approval", action: "requested", amount: 20000000n },
+      { kind: "approval", action: "rejected", amount: 20000000n },
+    ],
+    denials: [],
+    state: {
+      policy: { window_limit: 50000000n, revoked: false },
+      window: { spent: 20000000n },
+      pending: [{ id: 3 }],
+    },
+  }];
+  const totals = summarizeFleet(vaults);
+  assert.equal(totals.approvalsRequested, 2);
+  assert.equal(totals.approvalsApproved, 1);
+  assert.equal(totals.approvalsRejected, 1);
+  assert.equal(totals.pending, 1);
+  assert.equal(vaults[0].pendingCount, 1);
+});

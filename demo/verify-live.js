@@ -2,8 +2,8 @@
 // Reads the live fleet vaults on Stellar testnet and dry-runs spends
 // against the deployed contracts via check_spend simulation. The
 // contract itself answers: compliant spend passes, over-cap,
-// stranger, self-dealing and merchant-sub-budget spends are denied
-// with typed codes. Nothing is signed,
+// stranger, self-dealing, merchant-sub-budget and over-approval-
+// threshold spends are denied with typed codes. Nothing is signed,
 // no money moves.
 //
 //   npm install && npm run verify-live
@@ -111,6 +111,57 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
       }
     } catch {
       console.log("SKIP  latest deployment predates merchant caps (no get_merchant_cap)");
+    }
+  }
+
+  if (v.name === "latest-deployment") {
+    // Human-in-the-loop: dry-run the largest spend that stays inside
+    // per-tx cap / window / balance / velocity yet exceeds the
+    // approval threshold, so #15 is the only denial that can fire.
+    // Vaults predating approvals, threshold 0, or a window/balance
+    // that has since moved so #15 cannot be isolated skip, not fail.
+    try {
+      const [policy, window, balance] = await Promise.all([
+        readCall(v.contractId, "get_policy", v.agent),
+        readCall(v.contractId, "window_state", v.agent),
+        readCall(v.contractId, "vault_balance", v.agent),
+      ]);
+      const threshold = BigInt(policy.approval_threshold ?? 0);
+      if (threshold === 0n) {
+        console.log("SKIP  no approval threshold set on latest deployment");
+      } else {
+        const room = [BigInt(policy.per_tx_cap),
+          BigInt(policy.window_limit) - BigInt(window.effective_spent),
+          BigInt(balance)].reduce((a, b) => (a < b ? a : b));
+        // Velocity headroom: effective tx count with the same decay.
+        let velocityFull = false;
+        if (policy.max_txs_per_window) {
+          const latest = await rpc.getLatestLedger();
+          const w = Number(policy.window_ledgers);
+          const elapsed = Math.min(
+            Math.max(latest.sequence - Number(window.window_start_ledger), 0), w);
+          const effTx = Number(window.tx_count)
+            + Math.ceil(Number(window.prev_tx_count) * (w - elapsed) / w);
+          velocityFull = effTx >= Number(policy.max_txs_per_window);
+        }
+        if (room <= threshold || velocityFull) {
+          console.log("SKIP  approval threshold no longer isolable (window/balance/velocity binds first)");
+        } else {
+          const overThreshold = await client.checkSpend(
+            { to: merchant, amountXlm: fromStroops(room) });
+          expect("spend over approval threshold denied (needs owner approval)",
+            overThreshold.ok === false
+              && overThreshold.denied?.code === "APPROVAL_REQUIRED",
+            overThreshold.denied
+              ? `#${overThreshold.denied.errorCode} ${overThreshold.denied.code}`
+              : "not denied");
+        }
+        const pending = await readCall(v.contractId, "get_pending", v.agent);
+        expect("pending approval queue readable on-chain", Array.isArray(pending),
+          `${pending.length} pending`);
+      }
+    } catch {
+      console.log("SKIP  latest deployment predates approvals (no approval_threshold/get_pending)");
     }
   }
 
