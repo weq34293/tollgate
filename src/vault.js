@@ -8,7 +8,7 @@ export const SOROBAN_RPC = "https://soroban-testnet.stellar.org";
 export const rpc = new StellarSdk.rpc.Server(SOROBAN_RPC);
 
 export const DENY_REASONS = {
-  1: { code: "REVOKED", message: "policy revoked by owner", fix: "stop spending; ask the owner for a new vault" },
+  1: { code: "REVOKED", message: "policy revoked by owner", fix: "stop spending; ask the owner for a new vault (agent rotation cannot un-revoke)" },
   2: { code: "PAUSED", message: "policy paused by owner", fix: "wait for the owner to unpause" },
   3: { code: "EXPIRED", message: "policy expired", fix: "ask the owner to extend or replace the policy" },
   4: { code: "NON_POSITIVE_AMOUNT", message: "amount must be positive", fix: "send a positive amount" },
@@ -88,6 +88,21 @@ async function invoke({ contractId, method, args, signer }) {
 
 const addr = (a) => StellarSdk.Address.fromString(a).toScVal();
 const i128 = (v) => StellarSdk.nativeToScVal(BigInt(v), { type: "i128" });
+
+/** Owner rotates the agent key (compromised or routine rotation)
+ *  without redeploying or resetting the window budget: the new agent
+ *  inherits the old agent's spent/tx counts, and a revoked vault
+ *  cannot be resurrected by rotating (#1 REVOKED). Rotating to the
+ *  owner, token, or vault is #10 INVALID_POLICY. Returns the same
+ *  shape as spend: {ok:true,hash,ledger} or {ok:false,denied:{...}}. */
+export async function rotateAgent({ contractId, ownerKeypair, newAgent }) {
+  return invoke({
+    contractId,
+    method: "rotate_agent",
+    args: [addr(newAgent)],
+    signer: ownerKeypair,
+  });
+}
 
 export class VaultClient {
   constructor({ contractId, agentKeypair }) {

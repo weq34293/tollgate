@@ -557,3 +557,86 @@ fn spend_and_check_spend_to_self_dealing_addresses_denied() {
     // Normal merchant spend unaffected.
     f.vault.spend(&f.merchant, &XLM);
 }
+
+#[test]
+fn rotate_agent_new_agent_spends_and_inherits_window_spent() {
+    let f = setup(); // ledger 1_000, per-tx 2 XLM, window 5 XLM
+    f.vault.spend(&f.merchant, &XLM);
+    assert_eq!(f.vault.window_state().spent, XLM);
+    let new_agent = Address::generate(&f.env);
+    f.vault.rotate_agent(&new_agent);
+    assert_vault_event(
+        &f,
+        vec![
+            &f.env,
+            symbol_short!("agent_rot").into_val(&f.env),
+            new_agent.clone().into_val(&f.env),
+        ],
+        (f.agent.clone(), 1_000u32).into_val(&f.env),
+    );
+    assert_eq!(f.vault.get_policy().agent, new_agent);
+    // Rotation does not reset the budget: the old agent's 1 XLM stays
+    // counted, so after the new agent spends 1 XLM the window is 2.
+    // (mock_all_auths cannot prove the old key is rejected; that is
+    // verified on testnet, not faked here.)
+    assert_eq!(f.vault.window_state().spent, XLM);
+    assert_eq!(f.vault.window_state().tx_count, 1);
+    f.vault.spend(&f.merchant, &XLM);
+    assert_eq!(f.vault.window_state().spent, 2 * XLM);
+    assert_eq!(f.vault.window_state().tx_count, 2);
+    assert_eq!(f.token.balance(&f.merchant), 2 * XLM);
+}
+
+#[test]
+fn rotate_agent_to_owner_token_or_vault_rejected_and_revoked_stays_revoked() {
+    let f = setup();
+    for bad in [&f.owner, &f.token_id, &f.vault_id] {
+        assert_eq!(
+            f.vault.try_rotate_agent(bad),
+            Err(Ok(Error::InvalidPolicy))
+        );
+        assert_eq!(f.vault.get_policy().agent, f.agent);
+    }
+    // Paused state is untouched by a successful rotation.
+    f.vault.pause();
+    let new_agent = Address::generate(&f.env);
+    f.vault.rotate_agent(&new_agent);
+    assert!(f.vault.get_policy().paused);
+    assert_eq!(
+        f.vault.try_spend(&f.merchant, &XLM),
+        Err(Ok(Error::Paused))
+    );
+    f.vault.unpause();
+    // Rotation cannot resurrect a revoked vault.
+    f.vault.revoke();
+    let another = Address::generate(&f.env);
+    assert_eq!(
+        f.vault.try_rotate_agent(&another),
+        Err(Ok(Error::Revoked))
+    );
+    assert_eq!(f.vault.get_policy().agent, new_agent);
+    assert!(f.vault.get_policy().revoked);
+}
+
+#[test]
+fn rotate_agent_removes_new_agent_from_allowlist() {
+    let f = setup(); // allowlist = [merchant]
+    let new_agent = Address::generate(&f.env);
+    f.vault.add_merchant(&new_agent);
+    assert_eq!(f.vault.get_allowlist().len(), 2);
+    f.vault.rotate_agent(&new_agent);
+    // New agent auto-removed; the real merchant stays.
+    assert_eq!(f.vault.get_allowlist().len(), 1);
+    assert_eq!(f.vault.get_allowlist().get(0).unwrap(), f.merchant);
+    // Paying the (new) agent is self-dealing, not a merchant spend.
+    assert_eq!(
+        f.vault.try_spend(&new_agent, &XLM),
+        Err(Ok(Error::SelfDealing))
+    );
+    assert_eq!(
+        f.vault.try_check_spend(&new_agent, &XLM),
+        Err(Ok(Error::SelfDealing))
+    );
+    // Normal merchant spend unaffected.
+    f.vault.spend(&f.merchant, &XLM);
+}

@@ -3,7 +3,8 @@
 AI agents can pay now (x402, MPP) — but owners have no brakes. Tollgate is
 the brake: the owner funds an on-chain **policy vault**, and the agent can
 only spend inside the policy — per-transaction cap, weighted rolling-window budget,
-merchant allowlist (default-deny), velocity limit, expiry, one-way revoke.
+merchant allowlist (default-deny), velocity limit, expiry, one-way revoke,
+and agent key rotation.
 The agent never holds a key that can move the money on its own; the
 Soroban contract checks every spend before any token moves, and every
 denial is a typed, machine-readable error code so the agent can
@@ -15,13 +16,20 @@ real limits, and an agent payments dashboard).
 
 ## Live on Stellar testnet
 
-- Latest hardened policy vault: `CC4K3WFL7HUVNDRPUYM43ABSN2M6QIN6K23AKDV7A6D3SBYK35FYEQKM`
-  ([explorer](https://stellar.expert/explorer/testnet/contract/CC4K3WFL7HUVNDRPUYM43ABSN2M6QIN6K23AKDV7A6D3SBYK35FYEQKM))
+- Latest hardened policy vault: `CAWQCYEOL7LVHCS4BPOQ2RMUAGNLFZEWO3IYGOMTOG6M5L7BQPOGDBZS`
+  ([explorer](https://stellar.expert/explorer/testnet/contract/CAWQCYEOL7LVHCS4BPOQ2RMUAGNLFZEWO3IYGOMTOG6M5L7BQPOGDBZS))
   — self-dealing guard (#13: the agent can never pay itself, the owner,
   the vault, or the token contract, and none of them can be allowlisted;
   owner == agent is rejected at construction), allowlist capped at 64
   merchants, past-expiry policies rejected at construction/update, every
-  owner action emits an audit event.
+  owner action emits an audit event. The owner can rotate a compromised
+  agent key without redeploying or resetting the budget: rotation tx
+  `29aeb09dce37a97713b142adb3e623150153adad0dedaaf5ba66670ee8902db0`,
+  the old agent's next spend failed on-chain (auth, tx
+  `ac8c095866d58dbdfd581a05f64c829cb402603a55ceb7b0e394a8781f56d332`),
+  and the new agent's spend landed with the window total inherited
+  (1 + 1 = 2 XLM, tx
+  `36c74bffe32c2420fc50f21f50029171e463d9412783bef97e656c25c2496bde`).
   First vault: `CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL`
 - Compliant agent spend: tx `2f733f179bc2ea654bab305e199bbc7b1a29f6f10cc189fdb81df386b28b2323`
 - x402 merchant paid through the vault: tx `c2393acc2e6d179dab17d04771013c10855012bee643ebf20c431d20e038cd15`
@@ -41,9 +49,9 @@ real limits, and an agent payments dashboard).
 npm install
 npm run verify-live         # 3s, no keys/toolchain: live contracts deny
                             # over-cap + stranger spends, right now
-npm test                    # 22 JS tests: policy, stroops, simulator, indexer
+npm test                    # 23 JS tests: policy, stroops, simulator, indexer
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
-cd contracts/policy-vault && cargo test   # 24 contract tests
+cd contracts/policy-vault && cargo test   # 27 contract tests
 cd ../.. && bash scripts/deploy-testnet.sh  # deploy + enforcement demo
 TOLLGATE_KEEP_LIVE=1 bash scripts/deploy-testnet.sh
 TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run vault-demo
@@ -60,7 +68,10 @@ npm run dashboard           # http://localhost:4020 (fleet, live-indexed)
   first failure is the returned error code (1–13; #12 = allowlist over
   the 64-merchant cap, duplicates deduped). Owner actions (deposit,
   withdraw, pause/unpause, limit updates, allowlist edits) all emit
-  audit events, and an expiry ledger in the past is rejected at
+  audit events (incl. `agent_rot` on agent key rotation — window spent
+  and paused state carry over, a revoked vault cannot be resurrected by
+  rotating, and the new agent is auto-removed from the allowlist), and
+  an expiry ledger in the past is rejected at
   construction and on update instead of bricking the vault. The window is
   ledger-based (~17,280 ledgers/day) and weighted-rolling: the previous
   window's spend decays linearly across the current one, so spending the
@@ -92,4 +103,5 @@ A JS guard is a gentleman's agreement: the agent holds the key and can
 bypass the check, parallel payments race the budget, and a restart zeroes
 the counters. Tollgate moves enforcement into the vault contract — the
 brake holds even against a buggy or compromised agent. The owner can
-pause, tighten limits, or revoke (one-way) and withdraw at any time.
+pause, tighten limits, rotate a compromised agent key, or revoke
+(one-way) and withdraw at any time.

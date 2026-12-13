@@ -3,7 +3,8 @@
 // Two on-chain sources, merged per vault:
 //  1. Soroban RPC getEvents — successful `spend` / `revoked` events plus
 //     owner audit events (paused/unpaused/limits/allowlist/m_added/
-//     m_removed/deposit/withdraw), so the fleet view has a full trail.
+//     m_removed/deposit/withdraw/agent_rot), so the fleet view has a
+//     full trail.
 //  2. Horizon account transactions (include_failed) — denied spends never
 //     emit events (the tx fails), so denials are recovered by decoding the
 //     agent's failed invokeHostFunction transactions and their error code.
@@ -18,7 +19,7 @@ const rpc = new StellarSdk.rpc.Server(SOROBAN_RPC);
 /** Owner audit-event topics emitted by the vault (see lib.rs). */
 export const OWNER_EVENTS = new Set([
   "paused", "unpaused", "limits", "allowlist",
-  "m_added", "m_removed", "deposit", "withdraw",
+  "m_added", "m_removed", "deposit", "withdraw", "agent_rot",
 ]);
 
 /** Decode one RPC event into a spend/revoked/owner record, or null. */
@@ -48,7 +49,12 @@ export function decodeEvent(ev) {
     const ledger = Array.isArray(data) ? data[data.length - 1] : data;
     return {
       kind: "owner", action: topics[0], contractId: contractIdOf(ev),
-      merchant: topics[1] ?? null, data,
+      // topics[1] is a merchant for m_added/m_removed, the new agent
+      // for agent_rot (whose data is [old_agent, ledger]).
+      merchant: topics[0] === "agent_rot" ? null : (topics[1] ?? null),
+      newAgent: topics[0] === "agent_rot" ? (topics[1] ?? null) : null,
+      oldAgent: topics[0] === "agent_rot" && Array.isArray(data) ? data[0] : null,
+      data,
       ledger: Number(ledger ?? ev.ledger), txHash: ev.txHash,
       at: ev.ledgerClosedAt ?? null,
     };

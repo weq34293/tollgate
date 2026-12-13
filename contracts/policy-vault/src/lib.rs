@@ -446,8 +446,54 @@ impl PolicyVault {
         Ok(())
     }
 
-    /// One-way kill switch. There is deliberately no un-revoke: a
-    /// compromised agent gets a fresh vault, not a second chance.
+    /// Rotate the agent key: owner can replace a compromised (or
+    /// routinely rotated) agent without redeploying the vault or
+    /// resetting the budget. The window state (spent / tx_count /
+    /// prev buckets) and the paused flag are deliberately untouched —
+    /// rotation must not launder the old agent's spent budget, so the
+    /// new agent inherits exactly what the old one left. If the new
+    /// agent was allowlisted as a merchant it is removed, preserving
+    /// the invariant that the allowlist never contains the agent.
+    /// Rotating to the owner, token, or vault itself is InvalidPolicy
+    /// (same code as owner == agent at construction), and a revoked
+    /// vault stays revoked: rotation is not an un-revoke.
+    pub fn rotate_agent(env: Env, new_agent: Address) -> Result<(), Error> {
+        let mut policy = load_policy(&env);
+        policy.owner.require_auth();
+        if policy.revoked {
+            return Err(Error::Revoked);
+        }
+        if new_agent == policy.owner
+            || new_agent == policy.token
+            || new_agent == env.current_contract_address()
+        {
+            return Err(Error::InvalidPolicy);
+        }
+        let old_agent = policy.agent.clone();
+        policy.agent = new_agent.clone();
+        save_policy(&env, &policy);
+        // Keep "allowlist never contains the agent" after rotation.
+        let list = load_allowlist(&env);
+        if list.contains(&new_agent) {
+            let mut next = Vec::new(&env);
+            for m in list.iter() {
+                if m != new_agent {
+                    next.push_back(m);
+                }
+            }
+            env.storage().instance().set(&DataKey::Allowlist, &next);
+        }
+        env.events().publish(
+            (symbol_short!("agent_rot"), new_agent),
+            (old_agent, env.ledger().sequence()),
+        );
+        bump_ttl(&env);
+        Ok(())
+    }
+
+    /// One-way kill switch. There is deliberately no un-revoke, and
+    /// rotate_agent cannot resurrect a revoked vault either: rotate a
+    /// compromised agent key before revoking, or deploy a fresh vault.
     pub fn revoke(env: Env) {
         let mut policy = load_policy(&env);
         policy.owner.require_auth();

@@ -93,3 +93,25 @@ test("decodeEvent parses owner audit events, foreign events stay null", () => {
   assert.equal(deposit.data[0], 200000000n);
   assert.equal(decodeEvent(mk("transfer", [], 1n, "i128")), null);
 });
+
+test("decodeEvent parses agent_rot owner event (new agent topic, old agent data)", () => {
+  const mk = (action, topics2, value, types) => ({
+    contractId: VAULT,
+    topic: [StellarSdk.nativeToScVal(action, { type: "symbol" }), ...topics2]
+      .map((v) => v.toXDR("base64")),
+    value: StellarSdk.nativeToScVal(value, { type: types }).toXDR("base64"),
+    ledger: 6224500, txHash: "ef".repeat(32), ledgerClosedAt: "2026-12-13T00:00:00Z",
+  });
+  const NEW_AGENT = "GBWNYY5C6Y3ZD46TOOBLF7ZL2KUPGPTD63KRYIEH3YIHN3TEZHMDA4B6";
+  const OLD_AGENT = "GAAGIY7J4VZM2LG63TJ43OGR2ZNNGKFFSEXLQW7HW2VILUXMXWHZXHKW";
+  const rot = decodeEvent(mk("agent_rot",
+    [StellarSdk.Address.fromString(NEW_AGENT).toScVal()],
+    [OLD_AGENT, 6224500], ["address", "u32"]));
+  assert.equal(rot.kind, "owner");
+  assert.equal(rot.action, "agent_rot");
+  assert.equal(rot.newAgent, NEW_AGENT);
+  assert.equal(rot.oldAgent, OLD_AGENT);
+  assert.equal(rot.merchant, null);
+  assert.deepEqual(rot.data, [OLD_AGENT, 6224500]);
+  assert.equal(rot.ledger, 6224500);
+});

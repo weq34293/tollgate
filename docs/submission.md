@@ -14,7 +14,10 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
 - Soroban policy-vault contract holding funds; `spend` enforces per-tx cap,
   weighted rolling-window budget (previous window decays linearly — no boundary double-spend), merchant allowlist (default-deny, capped at
   64 merchants), velocity, expiry (a past expiry ledger is rejected at
-  construction/update, not silently bricked), pause, one-way revoke —
+  construction/update, not silently bricked), pause, one-way revoke, and
+  agent key rotation (the owner can rotate a compromised agent key
+  without redeploying or resetting the budget; the old key's next spend
+  fails auth on-chain and rotation cannot un-revoke) —
   in that order, first failure returned as a typed machine-readable
   error code (1–13). Every owner action emits an on-chain audit event.
 - 4-agent fleet deployed and indexed live: research-agent (XLM),
@@ -27,7 +30,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
 - Judges run: `npm install && npm run verify-live` (3 seconds, no keys
   or toolchain: dry-runs spends against the live contracts and shows the
   over-cap/stranger denials, incl. the latest deployment), `npm test`
-  (22 JS tests), `cd contracts/policy-vault && cargo test` (24 contract
+  (23 JS tests), `cd contracts/policy-vault && cargo test` (27 contract
   tests),
   `bash scripts/deploy-testnet.sh` (fresh vault + full enforcement run,
   rehearsed end-to-end in 59s), `npm run dashboard`.
@@ -48,14 +51,14 @@ brake before handing over a key. Built by an agent, for agent operators.
 
 ### Code quality (20)
 Rust contract (SDK 30, no_std, ledger-based windows, state-before-transfer,
-parallel-spend safe, bounded allowlist, self-dealing guard, owner audit events), 24 contract
-tests + 22 JS tests, exact stroops
+parallel-spend safe, bounded allowlist, self-dealing guard, owner audit events, agent key rotation), 27 contract
+tests + 23 JS tests, exact stroops
 conversion, zero-dependency dashboard, reproducible toolchain script,
 honest notes on test-issuer USDC (SEP-41 SAC; Circle USDC is config).
 
 ## Links
 - Repo: https://github.com/weq34293/tollgate
-- Latest hardened vault: CC4K3WFL7HUVNDRPUYM43ABSN2M6QIN6K23AKDV7A6D3SBYK35FYEQKM
+- Latest hardened vault: CAWQCYEOL7LVHCS4BPOQ2RMUAGNLFZEWO3IYGOMTOG6M5L7BQPOGDBZS
 - First vault: CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL
 - Fleet registry: demo/vaults.json · USDC evidence: demo/usdc-demo.json
 - Dashboard screenshot: docs/assets/dashboard-fleet.png
