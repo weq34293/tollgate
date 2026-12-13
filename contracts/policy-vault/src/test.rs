@@ -14,6 +14,7 @@ struct Fixture {
     vault: PolicyVaultClient<'static>,
     vault_id: Address,
     token: TokenClient<'static>,
+    token_id: Address,
     owner: Address,
     agent: Address,
     merchant: Address,
@@ -57,6 +58,7 @@ fn setup() -> Fixture {
         vault,
         vault_id,
         token,
+        token_id: sac.address(),
         owner,
         agent,
         merchant,
@@ -473,4 +475,85 @@ fn owner_actions_emit_audit_events() {
         vec![&f.env, symbol_short!("allowlist").into_val(&f.env)],
         (2u32, 1_000u32).into_val(&f.env),
     );
+}
+
+#[test]
+fn constructor_rejects_owner_equal_agent() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let owner = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(owner.clone());
+    // register() panics on constructor error in testutils.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        env.register(
+            PolicyVault,
+            (
+                owner.clone(),
+                owner, // agent == owner: spender is policy author
+                sac.address(),
+                2 * XLM,
+                5 * XLM,
+                100u32,
+                3u32,
+                0u32,
+            ),
+        )
+    }));
+    assert!(result.is_err());
+}
+
+#[test]
+fn allowlist_rejects_self_dealing_addresses_and_keeps_old_list() {
+    let f = setup(); // allowlist = [merchant]
+    for bad in [&f.agent, &f.owner, &f.vault_id, &f.token_id] {
+        // set_allowlist: whole list rejected, old list unchanged,
+        // even when the bad entry hides among good merchants.
+        let mut list = Vec::new(&f.env);
+        list.push_back(f.merchant.clone());
+        list.push_back(bad.clone());
+        assert_eq!(
+            f.vault.try_set_allowlist(&list),
+            Err(Ok(Error::SelfDealing))
+        );
+        assert_eq!(f.vault.get_allowlist().len(), 1);
+        assert_eq!(f.vault.get_allowlist().get(0).unwrap(), f.merchant);
+        // add_merchant: same rejection, list unchanged.
+        assert_eq!(
+            f.vault.try_add_merchant(bad),
+            Err(Ok(Error::SelfDealing))
+        );
+        assert_eq!(f.vault.get_allowlist().len(), 1);
+    }
+    // A normal merchant still adds fine afterwards.
+    f.vault.add_merchant(&f.stranger);
+    assert_eq!(f.vault.get_allowlist().len(), 2);
+}
+
+#[test]
+fn spend_and_check_spend_to_self_dealing_addresses_denied() {
+    let f = setup();
+    // The allowlist layer above makes it impossible to list these
+    // addresses, so validate() is exercised directly: paying any of
+    // them must return SelfDealing (#13), not MerchantNotAllowed
+    // (#6) — proving the guard runs before the allowlist check and
+    // would hold even against a legacy/fat-fingered allowlist.
+    for bad in [&f.agent, &f.owner, &f.vault_id, &f.token_id] {
+        assert_eq!(
+            f.vault.try_spend(bad, &XLM),
+            Err(Ok(Error::SelfDealing))
+        );
+        assert_eq!(
+            f.vault.try_check_spend(bad, &XLM),
+            Err(Ok(Error::SelfDealing))
+        );
+    }
+    assert_eq!(f.token.balance(&f.agent), 0);
+    assert_eq!(f.vault.vault_balance(), 20 * XLM);
+    // Order: over-cap still wins over self-dealing (cap checked first).
+    assert_eq!(
+        f.vault.try_spend(&f.agent, &(2 * XLM + 1)),
+        Err(Ok(Error::PerTxCapExceeded))
+    );
+    // Normal merchant spend unaffected.
+    f.vault.spend(&f.merchant, &XLM);
 }

@@ -4,6 +4,7 @@
 // BEFORE anything is signed; a denial never touches the network.
 export function createPolicy({ id, owner, agent, asset = "XLM", dailyBudget, perTxCap, allowlist = [], expiresAt = null, velocityPerHour = null }) {
   if (!id || !owner || !agent) throw new Error("policy needs id, owner, agent");
+  if (owner === agent) throw new Error("owner and agent must differ: the spender cannot also be the policy owner (self-dealing)");
   if (!(dailyBudget > 0) || !(perTxCap > 0)) throw new Error("budgets must be positive");
   if (perTxCap > dailyBudget) throw new Error("perTxCap cannot exceed dailyBudget");
   return { id, owner, agent, asset, dailyBudget, perTxCap, allowlist, expiresAt, velocityPerHour, revoked: false, createdAt: new Date().toISOString() };
@@ -16,6 +17,10 @@ export function evaluate(policy, spends, { to, amount }, now = new Date()) {
   if (policy.expiresAt && now > new Date(policy.expiresAt)) return deny("policy expired");
   if (!(amount > 0)) return deny("amount must be positive");
   if (amount > policy.perTxCap) return deny(`amount ${amount} exceeds per-transaction cap ${policy.perTxCap}`);
+  // Self-dealing guard (contract error #13): the agent can never pay
+  // itself or the owner, even if the allowlist somehow contains them.
+  if (to === policy.agent) return deny("self-dealing: agent cannot pay itself");
+  if (to === policy.owner) return deny("self-dealing: agent cannot pay the owner");
   // Default-deny, same as the on-chain vault: empty allowlist = nobody.
   if (!policy.allowlist.length) return deny("allowlist is empty (default-deny)");
   if (!policy.allowlist.includes(to)) return deny(`merchant ${to} not on allowlist`);

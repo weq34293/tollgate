@@ -20,10 +20,22 @@ test("velocity limit", () => {
 });
 test("revoked and expired deny", () => {
   assert.equal(evaluate(revoke(P), [], { to: "GMERCHANT", amount: 1 }, now).allowed, false);
-  const E = createPolicy({ id: "p2", owner: "G", agent: "G", dailyBudget: 1, perTxCap: 1, expiresAt: "2026-12-01T00:00:00Z" });
+  const E = createPolicy({ id: "p2", owner: "GOWNER2", agent: "GAGENT2", dailyBudget: 1, perTxCap: 1, expiresAt: "2026-12-01T00:00:00Z" });
   assert.equal(evaluate(E, [], { to: "GX", amount: 0.5 }, now).allowed, false);
 });
 test("empty allowlist denies everyone (default-deny)", () => {
-  const E = createPolicy({ id: "p3", owner: "G", agent: "G", dailyBudget: 10, perTxCap: 2 });
+  const E = createPolicy({ id: "p3", owner: "GOWNER2", agent: "GAGENT2", dailyBudget: 10, perTxCap: 2 });
   assert.match(evaluate(E, [], { to: "GMERCHANT", amount: 1 }, now).reason, /default-deny/);
+});
+test("createPolicy rejects owner == agent (self-dealing)", () => {
+  assert.throws(
+    () => createPolicy({ id: "px", owner: "GSAME", agent: "GSAME", dailyBudget: 10, perTxCap: 2 }),
+    /self-dealing/);
+});
+test("evaluate denies paying agent or owner even if allowlisted", () => {
+  const Q = createPolicy({ id: "p4", owner: "GOWNER", agent: "GAGENT", dailyBudget: 10, perTxCap: 2,
+                           allowlist: ["GMERCHANT", "GAGENT", "GOWNER"] });
+  assert.match(evaluate(Q, [], { to: "GAGENT", amount: 1 }, now).reason, /self-dealing.*itself/);
+  assert.match(evaluate(Q, [], { to: "GOWNER", amount: 1 }, now).reason, /self-dealing.*owner/);
+  assert.equal(evaluate(Q, [], { to: "GMERCHANT", amount: 1 }, now).allowed, true);
 });

@@ -6,7 +6,8 @@ import { toStroops } from "./vault.js";
 
 /**
  * policy: { perTxCap, windowLimit, windowLedgers, maxTxsPerWindow,
- *           allowlist: [address], expiresLedger, startLedger }
+ *           allowlist: [address], expiresLedger, startLedger,
+ *           owner?, agent?, vault?, token? }  // self-dealing guard
  * amounts in XLM decimal. traffic: [{ to, amount, ledger, label? }]
  * Returns per-payment verdicts + summary by denial code.
  */
@@ -43,6 +44,10 @@ export function simulate(policy, traffic) {
     if (policy.expiresLedger && p.ledger > policy.expiresLedger) code = "EXPIRED";
     else if (amount <= 0n) code = "NON_POSITIVE_AMOUNT";
     else if (amount > cap) code = "PER_TX_CAP_EXCEEDED";
+    // Self-dealing, same position as the contract: after cap, before
+    // allowlist. Only checked for identity fields the caller supplies.
+    else if ([policy.agent, policy.owner, policy.vault, policy.token].some((a) => a && a === p.to))
+      code = "SELF_DEALING";
     else if (!policy.allowlist?.length) code = "ALLOWLIST_EMPTY";
     else if (!policy.allowlist.includes(p.to)) code = "MERCHANT_NOT_ALLOWED";
     else if (effectiveSpent + amount > limit) code = "WINDOW_BUDGET_EXCEEDED";

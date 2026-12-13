@@ -15,12 +15,15 @@ real limits, and an agent payments dashboard).
 
 ## Live on Stellar testnet
 
-- Latest hardened policy vault: `CBUSVXDPXXMQJLIGYDFGXQE6DLTVZASUTCHUUL5UKEXWDMAMRYFJKDYU`
-  ([explorer](https://stellar.expert/explorer/testnet/contract/CBUSVXDPXXMQJLIGYDFGXQE6DLTVZASUTCHUUL5UKEXWDMAMRYFJKDYU))
-  — allowlist capped at 64 merchants, past-expiry policies rejected at
-  construction/update, every owner action emits an audit event.
+- Latest hardened policy vault: `CC4K3WFL7HUVNDRPUYM43ABSN2M6QIN6K23AKDV7A6D3SBYK35FYEQKM`
+  ([explorer](https://stellar.expert/explorer/testnet/contract/CC4K3WFL7HUVNDRPUYM43ABSN2M6QIN6K23AKDV7A6D3SBYK35FYEQKM))
+  — self-dealing guard (#13: the agent can never pay itself, the owner,
+  the vault, or the token contract, and none of them can be allowlisted;
+  owner == agent is rejected at construction), allowlist capped at 64
+  merchants, past-expiry policies rejected at construction/update, every
+  owner action emits an audit event.
   First vault: `CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL`
-- Compliant agent spend: tx `4b9c71256728ddc8abb79f351a3e6d999cdc6307a84152c5dc0e8a5436371499`
+- Compliant agent spend: tx `2f733f179bc2ea654bab305e199bbc7b1a29f6f10cc189fdb81df386b28b2323`
 - x402 merchant paid through the vault: tx `c2393acc2e6d179dab17d04771013c10855012bee643ebf20c431d20e038cd15`
 - Full enforcement run (deploy → fund → spend → over-cap/stranger/window/
   post-revoke denials): `bash scripts/deploy-testnet.sh`, ids in
@@ -38,9 +41,9 @@ real limits, and an agent payments dashboard).
 npm install
 npm run verify-live         # 3s, no keys/toolchain: live contracts deny
                             # over-cap + stranger spends, right now
-npm test                    # 19 JS tests: policy, stroops, simulator, indexer
+npm test                    # 22 JS tests: policy, stroops, simulator, indexer
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
-cd contracts/policy-vault && cargo test   # 21 contract tests
+cd contracts/policy-vault && cargo test   # 24 contract tests
 cd ../.. && bash scripts/deploy-testnet.sh  # deploy + enforcement demo
 TOLLGATE_KEEP_LIVE=1 bash scripts/deploy-testnet.sh
 TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run vault-demo
@@ -53,8 +56,8 @@ npm run dashboard           # http://localhost:4020 (fleet, live-indexed)
 
 - `contracts/policy-vault/` — Soroban contract (Rust, SDK 30). Vault holds
   funds; `spend` checks revoked → paused → expired → amount → per-tx cap →
-  allowlist → window budget → velocity → balance, in that order, and the
-  first failure is the returned error code (1–12; #12 = allowlist over
+  self-dealing (#13) → allowlist → window budget → velocity → balance, in that order, and the
+  first failure is the returned error code (1–13; #12 = allowlist over
   the 64-merchant cap, duplicates deduped). Owner actions (deposit,
   withdraw, pause/unpause, limit updates, allowlist edits) all emit
   audit events, and an expiry ledger in the past is rejected at

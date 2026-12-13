@@ -29,3 +29,25 @@ test("empty allowlist denies all", () => {
   const r = simulate({ ...P, allowlist: [] }, [{ to: "GM", amount: 1, ledger: 1000 }]);
   assert.equal(r.byCode.ALLOWLIST_EMPTY, 1);
 });
+test("self-dealing denied after cap, before allowlist", () => {
+  // Allowlist (fat-fingered) even contains the agent: still denied.
+  const Q = { ...P, owner: "GOWNER", agent: "GAGENT", vault: "CVAULT", token: "CTOKEN",
+              allowlist: ["GM", "GAGENT", "GOWNER", "CVAULT", "CTOKEN"] };
+  const r = simulate(Q, [
+    { to: "GAGENT", amount: 1, ledger: 1000 },
+    { to: "GOWNER", amount: 1, ledger: 1001 },
+    { to: "CVAULT", amount: 1, ledger: 1002 },
+    { to: "CTOKEN", amount: 1, ledger: 1003 },
+    { to: "GAGENT", amount: 3, ledger: 1004 }, // over cap wins (checked first)
+    { to: "GM", amount: 1, ledger: 1005 },
+  ]);
+  assert.equal(r.byCode.SELF_DEALING, 4);
+  assert.equal(r.byCode.PER_TX_CAP_EXCEEDED, 1);
+  assert.equal(r.allowed, 1);
+  // Before ALLOWLIST_EMPTY too, mirroring the contract order.
+  const empty = simulate({ ...Q, allowlist: [] }, [{ to: "GAGENT", amount: 1, ledger: 1000 }]);
+  assert.equal(empty.byCode.SELF_DEALING, 1);
+  // Identity fields are optional: without them, old behavior stands.
+  const legacy = simulate(P, [{ to: "GAGENT", amount: 1, ledger: 1000 }]);
+  assert.equal(legacy.byCode.MERCHANT_NOT_ALLOWED, 1);
+});

@@ -44,6 +44,12 @@ invoke --source tollgate-agent -- spend --to "$MERCHANT" --amount 30000000 || ec
 echo "3) agent tries paying a stranger — contract must deny"
 invoke --source tollgate-agent -- spend --to "$STRANGER" --amount 5000000 || echo "   denied as expected"
 
+echo "3b) agent tries paying ITSELF (self-dealing cash-out) — contract must deny #13"
+invoke --source tollgate-agent -- spend --to "$AGENT" --amount 1000000 || echo "   denied as expected (self-dealing)"
+
+echo "3c) owner tries allowlisting the agent — contract must deny #13, list unchanged"
+invoke --source tollgate-owner -- set_allowlist --merchants "[\"$MERCHANT\",\"$AGENT\"]" || echo "   denied as expected (self-dealing)"
+
 if [ "${TOLLGATE_KEEP_LIVE:-0}" = "1" ]; then
   echo "4) skipped window-fill (vault left with budget for JS demo)"
 else

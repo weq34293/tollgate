@@ -52,6 +52,13 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
   expect("100 XLM denied by contract", overCap.ok === false,
     overCap.denied ? `#${overCap.denied.errorCode} ${overCap.denied.code}` : "not denied");
 
+  if (v.name === "latest-deployment") {
+    const selfPay = await client.checkSpend({ to: v.agent, amountXlm: "0.1" });
+    expect("agent paying itself denied (self-dealing guard)",
+      selfPay.ok === false && selfPay.denied?.code === "SELF_DEALING",
+      selfPay.denied ? `#${selfPay.denied.errorCode} ${selfPay.denied.code}` : "not denied");
+  }
+
   const strangerSpend = await client.checkSpend({ to: stranger, amountXlm: "0.1" });
   expect("stranger denied by contract (default-deny allowlist)",
     strangerSpend.ok === false && strangerSpend.denied?.code === "MERCHANT_NOT_ALLOWED",

@@ -35,6 +35,9 @@ pub enum Error {
     InvalidPolicy = 10,
     AllowlistEmpty = 11,
     AllowlistTooLarge = 12,
+    /// Payee is the agent, owner, vault itself, or token contract:
+    /// self-dealing that would cash the agent out past the brakes.
+    SelfDealing = 13,
 }
 
 #[contracttype]
@@ -172,6 +175,18 @@ fn effective_tx_count(env: &Env, policy: &Policy, window: &WindowState) -> u32 {
     window.tx_count.saturating_add(decayed_prev as u32)
 }
 
+/// Addresses a spend may never pay: the agent (cash-out to itself),
+/// the owner (agent draining back / collusion loop), the vault itself
+/// (funds vanish into its own balance accounting), and the token
+/// contract. Checked in `validate` and at allowlist-write time, so the
+/// guard holds even if the owner fat-fingers the allowlist.
+fn is_self_dealing(env: &Env, policy: &Policy, to: &Address) -> bool {
+    *to == policy.agent
+        || *to == policy.owner
+        || *to == policy.token
+        || *to == env.current_contract_address()
+}
+
 /// Shared policy check for `spend` and `check_spend`, so the dry-run can
 /// never drift from enforcement. Returns the normalized window on success.
 fn validate(env: &Env, policy: &Policy, to: &Address, amount: i128) -> Result<WindowState, Error> {
@@ -190,6 +205,11 @@ fn validate(env: &Env, policy: &Policy, to: &Address, amount: i128) -> Result<Wi
     }
     if amount > policy.per_tx_cap {
         return Err(Error::PerTxCapExceeded);
+    }
+    // Self-dealing before the allowlist check: even a (legacy or
+    // fat-fingered) allowlist containing the agent cannot cash it out.
+    if is_self_dealing(env, policy, to) {
+        return Err(Error::SelfDealing);
     }
     let allowlist = load_allowlist(env);
     if allowlist.is_empty() {
@@ -232,6 +252,11 @@ impl PolicyVault {
         expires_ledger: u32,
     ) -> Result<(), Error> {
         if per_tx_cap <= 0 || window_limit < per_tx_cap || window_ledgers == 0 {
+            return Err(Error::InvalidPolicy);
+        }
+        // Owner == agent collapses the whole model: the spender would
+        // also be the policy author / withdrawer.
+        if owner == agent {
             return Err(Error::InvalidPolicy);
         }
         // Deploying an already-expired vault is a config error: reject it
@@ -314,12 +339,18 @@ impl PolicyVault {
 
     /// Replace the allowlist. Duplicates are dropped; more than
     /// MAX_MERCHANTS unique merchants is rejected (AllowlistTooLarge)
-    /// and the previous list stays in place.
+    /// and the previous list stays in place. Listing the agent, owner,
+    /// vault, or token is rejected (SelfDealing), list unchanged.
     pub fn set_allowlist(env: Env, merchants: Vec<Address>) -> Result<(), Error> {
         let policy = load_policy(&env);
         policy.owner.require_auth();
         let mut deduped = Vec::new(&env);
         for m in merchants.iter() {
+            // Whole-list rejection: a self-dealing entry anywhere
+            // leaves the previous allowlist untouched.
+            if is_self_dealing(&env, &policy, &m) {
+                return Err(Error::SelfDealing);
+            }
             if !deduped.contains(&m) {
                 deduped.push_back(m);
             }
@@ -342,6 +373,9 @@ impl PolicyVault {
     pub fn add_merchant(env: Env, merchant: Address) -> Result<(), Error> {
         let policy = load_policy(&env);
         policy.owner.require_auth();
+        if is_self_dealing(&env, &policy, &merchant) {
+            return Err(Error::SelfDealing);
+        }
         let mut list = load_allowlist(&env);
         if !list.contains(&merchant) {
             if list.len() >= MAX_MERCHANTS {
