@@ -1,0 +1,25 @@
+import { test } from "node:test";
+import assert from "node:assert";
+import { createPolicy, evaluate, revoke } from "../src/policy.js";
+const P = createPolicy({ id: "p1", owner: "GOWNER", agent: "GAGENT", dailyBudget: 10, perTxCap: 2, allowlist: ["GMERCHANT"], velocityPerHour: 3 });
+const now = new Date("2026-12-13T12:00:00Z");
+test("allows within limits", () => assert.equal(evaluate(P, [], { to: "GMERCHANT", amount: 1 }, now).allowed, true));
+test("denies over per-tx cap", () => assert.match(evaluate(P, [], { to: "GMERCHANT", amount: 3 }, now).reason, /cap/));
+test("denies non-allowlisted merchant", () => assert.match(evaluate(P, [], { to: "GSTRANGER", amount: 1 }, now).reason, /allowlist/));
+test("denies over daily budget", () => {
+  const spends = [{ policyId: "p1", to: "GMERCHANT", amount: 9.5, at: now.toISOString() }];
+  assert.match(evaluate(P, spends, { to: "GMERCHANT", amount: 1 }, now).reason, /daily/);
+});
+test("yesterday does not count", () => {
+  const spends = [{ policyId: "p1", to: "GMERCHANT", amount: 10, at: "2026-12-12T12:00:00Z" }];
+  assert.equal(evaluate(P, spends, { to: "GMERCHANT", amount: 1 }, now).allowed, true);
+});
+test("velocity limit", () => {
+  const spends = [0,1,2].map(() => ({ policyId: "p1", to: "GMERCHANT", amount: 0.1, at: now.toISOString() }));
+  assert.match(evaluate(P, spends, { to: "GMERCHANT", amount: 0.1 }, now).reason, /velocity/);
+});
+test("revoked and expired deny", () => {
+  assert.equal(evaluate(revoke(P), [], { to: "GMERCHANT", amount: 1 }, now).allowed, false);
+  const E = createPolicy({ id: "p2", owner: "G", agent: "G", dailyBudget: 1, perTxCap: 1, expiresAt: "2026-12-01T00:00:00Z" });
+  assert.equal(evaluate(E, [], { to: "GX", amount: 0.5 }, now).allowed, false);
+});

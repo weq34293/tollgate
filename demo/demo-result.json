@@ -1,0 +1,43 @@
+{
+  "policy": {
+    "id": "demo-1",
+    "owner": "GAEZAAXUHEYVPFWK2QFSXITD42V2P2ZJHDWH7BLDWRTQAX5TCA4WYCDM",
+    "agent": "GB2QKOW2PKUO6WV32FU27EL6DXFCOENJ5UGRNYKVXGR76K5HQWI3K2NO",
+    "asset": "XLM",
+    "dailyBudget": 5,
+    "perTxCap": 2,
+    "allowlist": [
+      "GCMEFGA7XYEH7XZVILM72WHAUTO3RU3R3OIOCHRZZMTL5MBSEPBGVDCX"
+    ],
+    "expiresAt": null,
+    "velocityPerHour": 10,
+    "revoked": false,
+    "createdAt": "2026-12-13T06:35:58.147Z"
+  },
+  "agent": "GB2QKOW2PKUO6WV32FU27EL6DXFCOENJ5UGRNYKVXGR76K5HQWI3K2NO",
+  "merchant": "GCMEFGA7XYEH7XZVILM72WHAUTO3RU3R3OIOCHRZZMTL5MBSEPBGVDCX",
+  "spends": [
+    {
+      "policyId": "demo-1",
+      "to": "GCMEFGA7XYEH7XZVILM72WHAUTO3RU3R3OIOCHRZZMTL5MBSEPBGVDCX",
+      "amount": 1.5,
+      "note": "api-call",
+      "at": "2026-12-13T06:36:02.289Z",
+      "txHash": "afb1b33327baa46080280ebce62686c9cc9499c2fb08ef99d26412af1b996125",
+      "ledger": 6224022
+    },
+    {
+      "policyId": "demo-1",
+      "to": "GCMEFGA7XYEH7XZVILM72WHAUTO3RU3R3OIOCHRZZMTL5MBSEPBGVDCX",
+      "amount": 2,
+      "note": "",
+      "at": "2026-12-13T06:36:06.892Z",
+      "txHash": "133e3a939e54d1558bf2ee4fb4732b18738a36175a7b9f42a29307f2a5b9a0e5",
+      "ledger": 6224023
+    }
+  ],
+  "explorer": [
+    "https://stellar.expert/explorer/testnet/tx/afb1b33327baa46080280ebce62686c9cc9499c2fb08ef99d26412af1b996125",
+    "https://stellar.expert/explorer/testnet/tx/133e3a939e54d1558bf2ee4fb4732b18738a36175a7b9f42a29307f2a5b9a0e5"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "name": "tollgate",
+  "version": "1.0.0",
+  "description": "Agent spend guard for Stellar: policy-bound wallets for AI agents paying over x402/MPP",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test test/policy.test.js",
+    "demo": "node demo/run.js",
+    "dashboard": "node src/dashboard.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "@stellar/mpp": "^0.7.1",
+    "@stellar/stellar-sdk": "^17.5.0",
+    "mppx": "^0.22.14"
+  },
+  "type": "module"
+}
