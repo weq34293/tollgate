@@ -12,6 +12,11 @@ policy. The brake holds even against a buggy or compromised agent.
 ### Working product (30)
 Live on Stellar testnet today, verifiable by contract ID and tx hash:
 - Soroban policy-vault contract holding funds; `spend` enforces per-tx cap,
+  human-in-the-loop approval above an owner-set threshold (small spends
+  automatic; large spends deny #15 and queue via `request_spend` for
+  owner `approve_spend`, which re-validates against current
+  policy/budget before executing — filing reserves nothing, queue capped
+  at 32 with ~1-day expiry),
   weighted rolling-window budget (previous window decays linearly — no boundary double-spend), per-merchant sub-budgets (one merchant cannot
   eat the whole window; a cap set/lowered mid-window counts what was
   already spent, and remove/re-add cannot launder the spent bucket),
@@ -22,21 +27,26 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   without redeploying or resetting the budget; the old key's next spend
   fails auth on-chain and rotation cannot un-revoke) —
   in that order, first failure returned as a typed machine-readable
-  error code (1–14). Every owner action emits an on-chain audit event.
-- 4-agent fleet deployed and indexed live: research-agent (XLM),
-  shopping-agent (XLM, tight), api-agent (USDC via SEP-41 SAC), first-vault.
-  9 spends landed, 4 denials stopped by the contract, all on-chain.
+  error code (1–18). Every owner action and approval decision emits an
+  on-chain audit event.
+- 5-agent fleet deployed and indexed live: research-agent (XLM),
+  shopping-agent (XLM, tight), api-agent (USDC via SEP-41 SAC), first-vault,
+  approval-agent (threshold 1 XLM: 0.5 auto-spent, direct 2 XLM denied
+  #15 on-chain, queued, owner-approved and executed, second request
+  owner-rejected — txs in README).
+  11 spends landed, 5 denials stopped by the contract, all on-chain.
 - Fleet dashboard + event indexer: Soroban spend events + Horizon failed
   transactions (denials) + live contract reads, one screen per owner.
 - x402 merchant loop: 402 quote → policy-checked vault spend → retry with
   tx proof → resource. Policy simulator replays traffic before funding.
 - Judges run: `npm install && npm run verify-live` (3 seconds, no keys
   or toolchain: dry-runs spends against the live contracts and shows the
-  over-cap/stranger denials, incl. the latest deployment), `npm test`
-  (26 JS tests), `cd contracts/policy-vault && cargo test` (36 contract
-  tests),
-  `bash scripts/deploy-testnet.sh` (fresh vault + full enforcement run,
-  rehearsed end-to-end in 59s), `npm run dashboard`.
+  over-cap/stranger/over-threshold denials, incl. the latest deployment),
+  `npm test` (30 JS tests), `cd contracts/policy-vault && cargo test`
+  (46 contract tests),
+  `bash scripts/deploy-approval.sh` (fresh approval vault + full
+  request/approve/reject run), `bash scripts/deploy-testnet.sh` (fresh
+  vault + full enforcement run), `npm run dashboard`.
 
 ### Innovation (25)
 Agent-payment tools answer "how does the agent pay?" Tollgate answers
@@ -45,6 +55,9 @@ agent-side code the agent can bypass. Denials are structured
 `{code, message, fix}` so agents self-correct; the simulator lets owners
 backtest a policy against traffic before funding it; denied spends can be
 force-submitted to leave an on-chain audit trail indexers can read.
+Tiered autonomy is the product shape owners actually want: the agent
+runs free on small payments and a human signs off on large ones, with
+both tiers enforced by the same contract — not by agent-side code.
 
 ### Market fit (25)
 The official Ideas page names both gaps Tollgate fills: agent wallets with
@@ -54,15 +67,21 @@ brake before handing over a key. Built by an agent, for agent operators.
 
 ### Code quality (20)
 Rust contract (SDK 30, no_std, ledger-based windows, state-before-transfer,
-parallel-spend safe, bounded allowlist, self-dealing guard, per-merchant
-sub-budgets in persistent storage, owner audit events, agent key rotation), 36 contract
-tests + 26 JS tests, exact stroops
+parallel-spend safe, bounded allowlist + bounded approval queue,
+self-dealing guard, per-merchant
+sub-budgets in persistent storage, owner audit + approval events, agent
+key rotation), 46 contract
+tests + 30 JS tests, exact stroops
 conversion, zero-dependency dashboard, reproducible toolchain script,
 honest notes on test-issuer USDC (SEP-41 SAC; Circle USDC is config).
 
 ## Links
 - Repo: https://github.com/weq34293/tollgate
-- Latest hardened vault: CAAZAUZRS42KPUHXAULEIPKTSAIIGE2ISZRVKJVEKND5VWL2QQAZ6DO3 (merchant sub-budget live: 1.5 XLM spent,
+- Latest hardened vault: CD5VOSFDIK3XHGXSNHV2N2KIYYREXSEWPJOSYAVYSFWHXQHVPZSVJSMA (approval queue live:
+  threshold 1 XLM, 0.5 XLM auto-spent, direct 2 XLM rejected on-chain
+  #15, queued and owner-approved, second request owner-rejected — txs
+  in README, evidence demo/approval-deployment.json)
+- Previous vault: CAAZAUZRS42KPUHXAULEIPKTSAIIGE2ISZRVKJVEKND5VWL2QQAZ6DO3 (merchant sub-budget live: 1.5 XLM spent,
   cap set to 2 XLM, next 1 XLM rejected on-chain #14 with global budget
   to spare — txs in README)
 - First vault: CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL

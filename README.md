@@ -2,7 +2,9 @@
 
 AI agents can pay now (x402, MPP) — but owners have no brakes. Tollgate is
 the brake: the owner funds an on-chain **policy vault**, and the agent can
-only spend inside the policy — per-transaction cap, weighted rolling-window budget,
+only spend inside the policy — per-transaction cap, human-in-the-loop
+approval for large spends (small spends automatic, large ones queue for
+the owner's on-chain approval), weighted rolling-window budget,
 per-merchant sub-budgets (no single merchant can eat the whole window),
 merchant allowlist (default-deny), velocity limit, expiry, one-way revoke,
 and agent key rotation.
@@ -17,8 +19,24 @@ real limits, and an agent payments dashboard).
 
 ## Live on Stellar testnet
 
-- Latest hardened policy vault: `CAAZAUZRS42KPUHXAULEIPKTSAIIGE2ISZRVKJVEKND5VWL2QQAZ6DO3`
-  ([explorer](https://stellar.expert/explorer/testnet/contract/CAAZAUZRS42KPUHXAULEIPKTSAIIGE2ISZRVKJVEKND5VWL2QQAZ6DO3))
+- Latest hardened policy vault: `CD5VOSFDIK3XHGXSNHV2N2KIYYREXSEWPJOSYAVYSFWHXQHVPZSVJSMA`
+  ([explorer](https://stellar.expert/explorer/testnet/contract/CD5VOSFDIK3XHGXSNHV2N2KIYYREXSEWPJOSYAVYSFWHXQHVPZSVJSMA))
+  — human-in-the-loop approval queue (#15: threshold 1 XLM, per-tx cap
+  2.5 XLM, window 5 XLM; small spends automatic, large spends need the
+  owner's on-chain approval). Live proof: 0.5 XLM auto-spend tx
+  `3615e83e54423e494c7c2a6ec1b8c43b55a535b8ed7aa9fc0b20a4f9f18b0bdd`,
+  the agent's direct 2 XLM spend rejected on-chain with #15
+  APPROVAL_REQUIRED (failed tx
+  `c84611ddebee1c6cecbde04bcf7571e3672dbbc5de1346a02700a33fd8568661`),
+  queued via `request_spend` (tx
+  `35af7b6497454ca4ae961e9d9f22539878a80481d201a3438acbe99d85de1bde`),
+  executed by owner `approve_spend` (tx
+  `872c105ddcb8d3da089d4938f4d25d639de1a07efe77b1935bc9e777dbd528f5`),
+  and a second 2 XLM request owner-rejected (tx
+  `7251f1efa4b9f7d294c47d11623f3f049e2bc98c4398e67f5f06ffd8f7f32a27`).
+  Reproduce: `bash scripts/deploy-approval.sh`, evidence in
+  `demo/approval-deployment.json`.
+  Previous hardened vault: `CAAZAUZRS42KPUHXAULEIPKTSAIIGE2ISZRVKJVEKND5VWL2QQAZ6DO3`
   — per-merchant sub-budgets (#14: the owner caps what one merchant may
   take per rolling window inside the global budget; spends already made
   count against a cap set/lowered mid-window, and removing/re-adding a
@@ -49,8 +67,9 @@ real limits, and an agent payments dashboard).
 - Full enforcement run (deploy → fund → spend → over-cap/stranger/window/
   post-revoke denials): `bash scripts/deploy-testnet.sh`, ids in
   `demo/vault-deployment.json`
-- 4-agent fleet (research / shopping / api-USDC / first-vault) indexed
-  live by the dashboard: 9 spends landed, 4 denials stopped on-chain.
+- 5-agent fleet (research / shopping / api-USDC / first-vault /
+  approval-agent) indexed live by the dashboard: 11 spends landed,
+  5 denials stopped on-chain, 1 owner-approved large spend.
   Registry `demo/vaults.json`, USDC evidence `demo/usdc-demo.json`,
   redeploy with `bash scripts/deploy-fleet.sh`.
 
@@ -61,11 +80,12 @@ real limits, and an agent payments dashboard).
 ```bash
 npm install
 npm run verify-live         # 3s, no keys/toolchain: live contracts deny
-                            # over-cap + stranger spends, right now
-npm test                    # 26 JS tests: policy, stroops, simulator, indexer
+                            # over-cap, stranger + over-threshold spends
+npm test                    # 30 JS tests: policy, stroops, simulator, indexer
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
-cd contracts/policy-vault && cargo test   # 36 contract tests
-cd ../.. && bash scripts/deploy-testnet.sh  # deploy + enforcement demo
+cd contracts/policy-vault && cargo test   # 46 contract tests
+cd ../.. && bash scripts/deploy-approval.sh # approval-queue demo (above)
+bash scripts/deploy-testnet.sh  # deploy + enforcement demo
 TOLLGATE_KEEP_LIVE=1 bash scripts/deploy-testnet.sh
 TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run vault-demo
 TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run x402-demo
@@ -78,9 +98,17 @@ npm run dashboard           # http://localhost:4020 (fleet, live-indexed)
 - `contracts/policy-vault/` — Soroban contract (Rust, SDK 30). Vault holds
   funds; `spend` checks revoked → paused → expired → amount → per-tx cap →
   self-dealing (#13) → allowlist → window budget → merchant sub-budget
-  (#14) → velocity → balance, in that order, and the
-  first failure is the returned error code (1–14; #12 = allowlist over
-  the 64-merchant cap, duplicates deduped). Per-merchant buckets live in
+  (#14) → velocity → balance → approval threshold (#15), in that order,
+  and the first failure is the returned error code (1–18; #12 =
+  allowlist over the 64-merchant cap, duplicates deduped; #16/#17/#18 =
+  pending request not found / expired / queue full). The threshold is
+  checked last so #15 means "valid in every other respect, a human
+  just has to say yes": the agent then calls `request_spend`, which
+  re-runs every other check before queueing (max 32 pending, ~1 day
+  expiry, monotonic ids, reserves no budget), and owner `approve_spend`
+  re-validates against current policy/budget before executing with
+  exactly the same accounting as an automatic spend. Threshold 0
+  disables approvals (legacy behavior). Per-merchant buckets live in
   persistent storage with their own TTL bumps and decay with the same
   weighted two-bucket rule as the global window. Owner actions (deposit,
   withdraw, pause/unpause, limit updates, allowlist edits, merchant
@@ -96,22 +124,29 @@ npm run dashboard           # http://localhost:4020 (fleet, live-indexed)
   ledger later. Amounts are i128 stroops, state updates before
   transfer, and the chain serializes calls — parallel spends cannot both
   pass against a stale total, and a restart cannot reset the budget.
-- `src/vault.js` — JS client. Structured denials `{code, message, fix}`,
-  exact stroops conversion (rejects >7 decimals), `checkSpend` dry-run,
-  `setMerchantCap` / `getMerchantCap` sub-budget helpers.
+- `src/vault.js` — JS client. Structured denials `{code, message, fix}`
+  (#15's fix routes the agent to `requestSpend`), exact stroops
+  conversion (rejects >7 decimals), `checkSpend` dry-run,
+  `requestSpend` / `approveSpend` / `rejectSpend` / `getPending`
+  approval helpers, `setMerchantCap` / `getMerchantCap` sub-budget
+  helpers.
 - `src/simulate.js` — policy simulator: replay historical/simulated agent
   traffic against a policy before funding it; mirrors contract semantics
-  including per-merchant sub-budgets (`policy.merchantCaps`).
+  including per-merchant sub-budgets (`policy.merchantCaps`) and the
+  approval threshold (`policy.approvalThreshold`).
 - `src/policy.js` — off-chain policy mirror (default-deny allowlist).
 - `demo/x402-merchant.js` — 402 paid API settled through the vault:
   quote → policy-checked on-chain spend → retry with tx proof → resource.
 - `src/indexer.js` — event indexer: Soroban spend + owner audit events
-  (incl. `m_cap`) + Horizon failed
+  (incl. `m_cap`) + approval trail (`requested`/`approved`/`rejected`)
+  + Horizon failed
   transactions (denials, with typed codes replayed via `check_spend`) +
-  live policy/window/balance/merchant-cap reads per vault (pre-cap
-  vaults read as no sub-budgets, never an error).
+  live policy/window/balance/merchant-cap/pending-queue reads per
+  vault (older vaults read as no sub-budgets / empty queue, never an
+  error).
 - `src/dashboard.js` — zero-dependency fleet dashboard (HTML + /api/fleet),
-  showing each capped merchant's sub-budget used / cap.
+  showing each capped merchant's sub-budget used / cap, the approval
+  threshold, the live pending queue, and approval outcomes.
 - `demo/force-denials.js` — force-submit denied spends so enforcement
   leaves an on-chain audit trail (normal clients simulate and never send).
 - USDC runs through the SEP-41 Stellar Asset Contract; the demo uses a
@@ -124,6 +159,7 @@ A JS guard is a gentleman's agreement: the agent holds the key and can
 bypass the check, parallel payments race the budget, and a restart zeroes
 the counters. Tollgate moves enforcement into the vault contract — the
 brake holds even against a buggy or compromised agent. The owner can
-pause, tighten limits, cap a single merchant's sub-budget, rotate a
+pause, tighten limits, cap a single merchant's sub-budget, require
+human approval above a threshold, rotate a
 compromised agent key, or revoke
 (one-way) and withdraw at any time.

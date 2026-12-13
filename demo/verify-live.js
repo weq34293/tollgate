@@ -66,14 +66,14 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
   expect("100 XLM denied by contract", overCap.ok === false,
     overCap.denied ? `#${overCap.denied.errorCode} ${overCap.denied.code}` : "not denied");
 
-  if (v.name === "latest-deployment") {
+  if (v.name === "latest-deployment" || v.name === "approval-agent") {
     const selfPay = await client.checkSpend({ to: v.agent, amountXlm: "0.1" });
     expect("agent paying itself denied (self-dealing guard)",
       selfPay.ok === false && selfPay.denied?.code === "SELF_DEALING",
       selfPay.denied ? `#${selfPay.denied.errorCode} ${selfPay.denied.code}` : "not denied");
   }
 
-  if (v.name === "latest-deployment") {
+  if (v.name === "latest-deployment" || v.name === "approval-agent") {
     // Merchant sub-budget: dry-run the smallest spend that would break
     // the merchant's cap while staying inside the per-tx cap and the
     // global window, so #14 is the only denial that can fire. Vaults
@@ -114,7 +114,7 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
     }
   }
 
-  if (v.name === "latest-deployment") {
+  if (v.name === "latest-deployment" || v.name === "approval-agent") {
     // Human-in-the-loop: dry-run the largest spend that stays inside
     // per-tx cap / window / balance / velocity yet exceeds the
     // approval threshold, so #15 is the only denial that can fire.
