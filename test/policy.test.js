@@ -23,3 +23,7 @@ test("revoked and expired deny", () => {
   const E = createPolicy({ id: "p2", owner: "G", agent: "G", dailyBudget: 1, perTxCap: 1, expiresAt: "2026-12-01T00:00:00Z" });
   assert.equal(evaluate(E, [], { to: "GX", amount: 0.5 }, now).allowed, false);
 });
+test("empty allowlist denies everyone (default-deny)", () => {
+  const E = createPolicy({ id: "p3", owner: "G", agent: "G", dailyBudget: 10, perTxCap: 2 });
+  assert.match(evaluate(E, [], { to: "GMERCHANT", amount: 1 }, now).reason, /default-deny/);
+});

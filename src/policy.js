@@ -16,7 +16,9 @@ export function evaluate(policy, spends, { to, amount }, now = new Date()) {
   if (policy.expiresAt && now > new Date(policy.expiresAt)) return deny("policy expired");
   if (!(amount > 0)) return deny("amount must be positive");
   if (amount > policy.perTxCap) return deny(`amount ${amount} exceeds per-transaction cap ${policy.perTxCap}`);
-  if (policy.allowlist.length && !policy.allowlist.includes(to)) return deny(`merchant ${to} not on allowlist`);
+  // Default-deny, same as the on-chain vault: empty allowlist = nobody.
+  if (!policy.allowlist.length) return deny("allowlist is empty (default-deny)");
+  if (!policy.allowlist.includes(to)) return deny(`merchant ${to} not on allowlist`);
   const mine = spends.filter((s) => s.policyId === policy.id);
   const today = mine.filter((s) => dayKey(new Date(s.at)) === dayKey(now)).reduce((a, s) => a + s.amount, 0);
   if (today + amount > policy.dailyBudget) return deny(`daily budget exceeded: spent ${today} + ${amount} > ${policy.dailyBudget}`);

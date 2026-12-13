@@ -1,0 +1,131 @@
+// Tollgate policy-vault client: the enforcement layer lives on-chain.
+// The agent's key can only call `spend`; the contract holds the money and
+// checks the owner's policy before any token moves. Denials come back as
+// typed error codes — machine-readable, so an agent can self-correct.
+import * as StellarSdk from "@stellar/stellar-sdk";
+
+export const SOROBAN_RPC = "https://soroban-testnet.stellar.org";
+export const rpc = new StellarSdk.rpc.Server(SOROBAN_RPC);
+
+export const DENY_REASONS = {
+  1: { code: "REVOKED", message: "policy revoked by owner", fix: "stop spending; ask the owner for a new vault" },
+  2: { code: "PAUSED", message: "policy paused by owner", fix: "wait for the owner to unpause" },
+  3: { code: "EXPIRED", message: "policy expired", fix: "ask the owner to extend or replace the policy" },
+  4: { code: "NON_POSITIVE_AMOUNT", message: "amount must be positive", fix: "send a positive amount" },
+  5: { code: "PER_TX_CAP_EXCEEDED", message: "amount exceeds per-transaction cap", fix: "split the payment or lower the amount" },
+  6: { code: "MERCHANT_NOT_ALLOWED", message: "merchant not on allowlist", fix: "pay an allowlisted merchant or ask the owner to add this one" },
+  7: { code: "WINDOW_BUDGET_EXCEEDED", message: "rolling window budget exceeded", fix: "wait for the window to roll or spend less" },
+  8: { code: "VELOCITY_EXCEEDED", message: "too many payments in this window", fix: "slow down until the window rolls" },
+  9: { code: "INSUFFICIENT_VAULT_BALANCE", message: "vault balance too low", fix: "ask the owner to top up the vault" },
+  10: { code: "INVALID_POLICY", message: "invalid policy parameters", fix: "check policy limits" },
+  11: { code: "ALLOWLIST_EMPTY", message: "allowlist is empty (default-deny)", fix: "ask the owner to allowlist a merchant first" },
+};
+
+/** XLM decimal string/number -> stroops BigInt, rejecting >7 decimals. */
+export function toStroops(amount) {
+  const s = String(amount);
+  if (!/^\d+(\.\d{1,7})?$/.test(s)) {
+    throw new Error(`amount ${s} is not a valid XLM amount (max 7 decimals)`);
+  }
+  const [whole, frac = ""] = s.split(".");
+  return BigInt(whole) * 10_000_000n + BigInt(frac.padEnd(7, "0"));
+}
+
+export function fromStroops(stroops) {
+  const v = BigInt(stroops);
+  const whole = v / 10_000_000n;
+  const frac = (v % 10_000_000n).toString().padStart(7, "0").replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : `${whole}`;
+}
+
+function parseContractError(text) {
+  const m = String(text).match(/Error\(Contract, #(\d+)\)/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return DENY_REASONS[n] ? { errorCode: n, ...DENY_REASONS[n] } : { errorCode: n, code: "UNKNOWN", message: text };
+}
+
+async function invoke({ contractId, method, args, signer }) {
+  const account = await rpc.getAccount(signer.publicKey());
+  const contract = new StellarSdk.Contract(contractId);
+  const tx = new StellarSdk.TransactionBuilder(account, {
+    fee: StellarSdk.BASE_FEE,
+    networkPassphrase: StellarSdk.Networks.TESTNET,
+  })
+    .addOperation(contract.call(method, ...args))
+    .setTimeout(60)
+    .build();
+  const sim = await rpc.simulateTransaction(tx);
+  if (StellarSdk.rpc.Api.isSimulationError(sim)) {
+    const denied = parseContractError(sim.error);
+    if (denied) return { ok: false, denied };
+    throw new Error(`simulation failed: ${sim.error}`);
+  }
+  const prepared = StellarSdk.rpc.assembleTransaction(tx, sim).build();
+  prepared.sign(signer);
+  const sent = await rpc.sendTransaction(prepared);
+  if (sent.status === "ERROR") {
+    const denied = parseContractError(JSON.stringify(sent.errorResult ?? sent));
+    if (denied) return { ok: false, denied };
+    throw new Error(`send failed: ${JSON.stringify(sent).slice(0, 400)}`);
+  }
+  for (let i = 0; i < 30; i++) {
+    const got = await rpc.getTransaction(sent.hash);
+    if (got.status === "SUCCESS") {
+      return { ok: true, hash: sent.hash, ledger: got.ledger, returnValue: got.returnValue };
+    }
+    if (got.status === "FAILED") {
+      const denied = parseContractError(JSON.stringify(got.resultXdr ?? got));
+      if (denied) return { ok: false, denied, hash: sent.hash };
+      throw new Error(`tx failed: ${sent.hash}`);
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  throw new Error(`tx not confirmed in time: ${sent.hash}`);
+}
+
+const addr = (a) => StellarSdk.Address.fromString(a).toScVal();
+const i128 = (v) => StellarSdk.nativeToScVal(BigInt(v), { type: "i128" });
+
+export class VaultClient {
+  constructor({ contractId, agentKeypair }) {
+    this.contractId = contractId;
+    this.agentKeypair = agentKeypair;
+  }
+
+  /** Spend from the vault. Returns {ok:true,hash,ledger} or
+   *  {ok:false,denied:{errorCode,code,message,fix}}. Never throws on a
+   *  policy denial — denial is a normal, structured answer. */
+  async spend({ to, amountXlm }) {
+    return invoke({
+      contractId: this.contractId,
+      method: "spend",
+      args: [addr(to), i128(toStroops(amountXlm))],
+      signer: this.agentKeypair,
+    });
+  }
+
+  /** Dry-run via check_spend simulation: same denial shape, no money moves. */
+  async checkSpend({ to, amountXlm }) {
+    const account = await rpc.getAccount(this.agentKeypair.publicKey());
+    const contract = new StellarSdk.Contract(this.contractId);
+    const tx = new StellarSdk.TransactionBuilder(account, {
+      fee: StellarSdk.BASE_FEE,
+      networkPassphrase: StellarSdk.Networks.TESTNET,
+    })
+      .addOperation(contract.call("check_spend", addr(to), i128(toStroops(amountXlm))))
+      .setTimeout(60)
+      .build();
+    const sim = await rpc.simulateTransaction(tx);
+    if (StellarSdk.rpc.Api.isSimulationError(sim)) {
+      const denied = parseContractError(sim.error);
+      if (denied) return { ok: false, denied };
+      throw new Error(`simulation failed: ${sim.error}`);
+    }
+    return { ok: true };
+  }
+}
+
+export const explorerTx = (h) => `https://stellar.expert/explorer/testnet/tx/${h}`;
+export const explorerContract = (id) =>
+  `https://stellar.expert/explorer/testnet/contract/${id}`;

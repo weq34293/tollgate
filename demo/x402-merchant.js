@@ -1,0 +1,68 @@
+// x402-style paid API, settled through the Tollgate vault:
+//   GET /data            -> 402 + payment instructions (merchant, amount)
+//   agent checks policy, spends from vault on-chain
+//   GET /data + X-Payment-Tx: <hash> -> 200 + resource
+// The merchant verifies the tx succeeded on testnet and that its own
+// balance rose by at least the price since the quote was issued.
+// Denials come back structured, so the agent can self-correct.
+import { createServer } from "node:http";
+import * as StellarSdk from "@stellar/stellar-sdk";
+import { readFileSync } from "node:fs";
+import { VaultClient, rpc, explorerTx } from "../src/vault.js";
+
+const dep = JSON.parse(readFileSync(new URL("./vault-deployment.json", import.meta.url)));
+const PRICE_XLM = "0.25";
+const horizon = new StellarSdk.Horizon.Server("https://horizon-testnet.stellar.org");
+
+async function merchantBalance() {
+  const acct = await horizon.loadAccount(dep.merchant);
+  return Number(acct.balances.find((b) => b.asset_type === "native").balance);
+}
+
+let quoteBalance = null;
+const server = createServer(async (req, res) => {
+  const send = (code, obj) => {
+    res.writeHead(code, { "content-type": "application/json" });
+    res.end(JSON.stringify(obj));
+  };
+  if (req.url !== "/data") return send(404, { error: "not found" });
+  const txHash = req.headers["x-payment-tx"];
+  if (!txHash) {
+    quoteBalance = await merchantBalance();
+    return send(402, {
+      error: "payment required",
+      accepts: [{ scheme: "tollgate-vault", network: "stellar-testnet",
+        vault: dep.contractId, payTo: dep.merchant, amount: PRICE_XLM, asset: "XLM" }],
+    });
+  }
+  const tx = await rpc.getTransaction(txHash);
+  if (tx.status !== "SUCCESS") return send(402, { error: "payment tx not successful" });
+  const now = await merchantBalance();
+  if (quoteBalance === null || now - quoteBalance < Number(PRICE_XLM) - 1e-9) {
+    return send(402, { error: "merchant balance did not rise by the price" });
+  }
+  return send(200, { data: "premium agent dataset", paidTx: txHash, explorer: explorerTx(txHash) });
+});
+await new Promise((r) => server.listen(0, r));
+const base = `http://localhost:${server.address().port}`;
+
+const secret = process.env.TOLLGATE_AGENT_SECRET;
+if (!secret) throw new Error("set TOLLGATE_AGENT_SECRET (stellar keys secret tollgate-agent)");
+const vault = new VaultClient({
+  contractId: dep.contractId,
+  agentKeypair: StellarSdk.Keypair.fromSecret(secret),
+});
+
+console.log("1) agent requests /data");
+const quote = await (await fetch(`${base}/data`)).json();
+console.log("   402:", JSON.stringify(quote.accepts[0]));
+
+console.log("2) agent pays through the vault (policy enforced on-chain)");
+const pay = await vault.spend({ to: quote.accepts[0].payTo, amountXlm: quote.accepts[0].amount });
+console.log("  ", JSON.stringify(pay));
+if (!pay.ok) { server.close(); process.exit(1); }
+
+console.log("3) agent retries with payment proof");
+const res = await fetch(`${base}/data`, { headers: { "x-payment-tx": pay.hash } });
+console.log("  ", res.status, JSON.stringify(await res.json()));
+server.close();

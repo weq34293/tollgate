@@ -1,0 +1,20 @@
+import { test } from "node:test";
+import assert from "node:assert";
+import { toStroops, fromStroops, DENY_REASONS } from "../src/vault.js";
+test("stroops conversion is exact", () => {
+  assert.equal(toStroops("1.5"), 15000000n);
+  assert.equal(toStroops(2), 20000000n);
+  assert.equal(toStroops("0.0000001"), 1n);
+  assert.equal(fromStroops(15000000n), "1.5");
+  assert.equal(fromStroops(20000000n), "2");
+});
+test("rejects more than 7 decimals and junk", () => {
+  assert.throws(() => toStroops("0.00000001"));
+  assert.throws(() => toStroops("abc"));
+  assert.throws(() => toStroops("-1"));
+});
+test("every contract error code has a machine-readable reason", () => {
+  for (let i = 1; i <= 11; i++) {
+    assert.ok(DENY_REASONS[i].code && DENY_REASONS[i].fix, `code ${i}`);
+  }
+});

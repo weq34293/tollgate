@@ -1,40 +1,64 @@
 # Tollgate — policy-bound wallets for AI agents on Stellar
 
-AI agents can pay now (x402, MPP) — but owners have no brakes. Tollgate is the
-spend guard: a human grants an agent a **policy** (daily budget, per-transaction
-cap, merchant allowlist, velocity limit, expiry, instant revoke), and every
-payment is checked against that policy **before anything is signed**. Allowed
-payments settle on Stellar with the policy id in the memo, so every agent spend
-is attributable and verifiable on-chain by tx hash.
+AI agents can pay now (x402, MPP) — but owners have no brakes. Tollgate is
+the brake: the owner funds an on-chain **policy vault**, and the agent can
+only spend inside the policy — per-transaction cap, rolling window budget,
+merchant allowlist (default-deny), velocity limit, expiry, one-way revoke.
+The agent never holds a key that can move the money on its own; the
+Soroban contract checks every spend before any token moves, and every
+denial is a typed, machine-readable error code so the agent can
+self-correct instead of guessing.
 
-Built for **Stellar Hacks: Full Orbit** (connects two '26 mixtape tracks:
-agent payments × smart-account policy).
+Built for **Stellar Hacks: Full Orbit** (agent payments × smart-account
+policy — the two gaps the official Ideas page names: agent wallets with
+real limits, and an agent payments dashboard).
+
+## Live on Stellar testnet
+
+- Policy vault contract: `CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL`
+  ([explorer](https://stellar.expert/explorer/testnet/contract/CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL))
+- Compliant agent spend: tx `4b9c71256728ddc8abb79f351a3e6d999cdc6307a84152c5dc0e8a5436371499`
+- x402 merchant paid through the vault: tx `c2393acc2e6d179dab17d04771013c10855012bee643ebf20c431d20e038cd15`
+- Full enforcement run (deploy → fund → spend → over-cap/stranger/window/
+  post-revoke denials): `bash scripts/deploy-testnet.sh`, ids in
+  `demo/vault-deployment.json`
 
 ## How to run
+
 ```bash
 npm install
-npm test          # policy engine tests (7)
-npm run demo      # end-to-end on Stellar testnet: fund, pay, deny x3
-npm run dashboard # http://localhost:4020
+npm test                    # 14 JS tests: policy, stroops, simulator
+bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
+cd contracts/policy-vault && cargo test   # 16 contract tests
+cd ../.. && bash scripts/deploy-testnet.sh  # deploy + enforcement demo
+TOLLGATE_KEEP_LIVE=1 bash scripts/deploy-testnet.sh
+TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run vault-demo
+TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run x402-demo
+npm run dashboard           # http://localhost:4020
 ```
-No secrets needed; the demo creates fresh testnet accounts via friendbot.
-
-## What the demo proves (Stellar testnet)
-- Agent pays merchant 1.5 XLM within policy → settles, tx hash + ledger printed
-- 3 XLM payment → denied (per-tx cap), never signed
-- Payment to non-allowlisted merchant → denied
-- Second 2 XLM payment → denied (daily budget)
-See `demo/demo-result.json` for the recorded run with explorer links.
 
 ## Architecture
-- `src/policy.js` — pure policy engine (deterministic, fully unit-tested)
-- `src/tollgate.js` — the guard: evaluate first, sign only if allowed
-- `src/stellar.js` — testnet settlement (classic payment + policy memo)
-- `src/dashboard.js` — zero-dependency owner dashboard
 
-## Roadmap (hackathon window)
-- Soroban policy-vault contract: enforcement moves on-chain (owner deposits,
-  agent key can only spend within policy, owner revokes) — JS guard becomes
-  the client, contract is the judge-proof enforcement layer
-- x402/MPP merchant integration: agent pays 402 endpoints through Tollgate
-- USDC (SEP-41) support, multi-agent policies, spend indexer dashboard
+- `contracts/policy-vault/` — Soroban contract (Rust, SDK 30). Vault holds
+  funds; `spend` checks revoked → paused → expired → amount → per-tx cap →
+  allowlist → window budget → velocity → balance, in that order, and the
+  first failure is the returned error code (1–11). Window is ledger-based
+  (~17,280 ledgers/day), amounts are i128 stroops, state updates before
+  transfer, and the chain serializes calls — parallel spends cannot both
+  pass against a stale total, and a restart cannot reset the budget.
+- `src/vault.js` — JS client. Structured denials `{code, message, fix}`,
+  exact stroops conversion (rejects >7 decimals), `checkSpend` dry-run.
+- `src/simulate.js` — policy simulator: replay historical/simulated agent
+  traffic against a policy before funding it; mirrors contract semantics.
+- `src/policy.js` — off-chain policy mirror (default-deny allowlist).
+- `demo/x402-merchant.js` — 402 paid API settled through the vault:
+  quote → policy-checked on-chain spend → retry with tx proof → resource.
+- `src/dashboard.js` — zero-dependency spend dashboard.
+
+## Why on-chain enforcement
+
+A JS guard is a gentleman's agreement: the agent holds the key and can
+bypass the check, parallel payments race the budget, and a restart zeroes
+the counters. Tollgate moves enforcement into the vault contract — the
+brake holds even against a buggy or compromised agent. The owner can
+pause, tighten limits, or revoke (one-way) and withdraw at any time.
