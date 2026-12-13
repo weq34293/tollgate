@@ -127,19 +127,62 @@ fn velocity_limit_denied_after_max_txs() {
 }
 
 #[test]
-fn window_roll_restores_budget() {
+fn window_roll_decays_previous_spend_instead_of_resetting() {
     let f = setup();
     f.vault.spend(&f.merchant, &(2 * XLM));
     f.vault.spend(&f.merchant, &(2 * XLM));
     f.vault.spend(&f.merchant, &XLM);
+    // One ledger into the next window the full 5 XLM still counts
+    // (weighted rolling window): no boundary double-spend.
+    f.env.ledger().with_mut(|l| l.sequence_number += 100);
+    assert_eq!(f.vault.window_state().effective_spent, 5 * XLM);
     assert_eq!(
         f.vault.try_spend(&f.merchant, &1),
         Err(Ok(Error::WindowBudgetExceeded))
     );
-    // Advance past the 100-ledger window: budget and velocity reset.
-    f.env.ledger().with_mut(|l| l.sequence_number += 100);
+    // Halfway through, half of the previous window has decayed:
+    // effective 2.5 XLM, so 2 XLM passes and 0.6 XLM more does not.
+    f.env.ledger().with_mut(|l| l.sequence_number += 50);
+    assert_eq!(f.vault.window_state().effective_spent, 5 * XLM / 2);
     f.vault.spend(&f.merchant, &(2 * XLM));
-    assert_eq!(f.vault.window_state().spent, 2 * XLM);
+    assert_eq!(
+        f.vault.try_spend(&f.merchant, &(XLM * 3 / 5)),
+        Err(Ok(Error::WindowBudgetExceeded))
+    );
+    // Two full windows later everything has decayed.
+    f.env.ledger().with_mut(|l| l.sequence_number += 200);
+    assert_eq!(f.vault.window_state().effective_spent, 0);
+    f.vault.spend(&f.merchant, &(2 * XLM));
+}
+
+#[test]
+fn velocity_also_decays_across_the_boundary() {
+    let f = setup();
+    for _ in 0..3 {
+        f.vault.spend(&f.merchant, &(XLM / 10));
+    }
+    f.env.ledger().with_mut(|l| l.sequence_number += 100);
+    // Previous window's 3 txs still count in full at the boundary.
+    assert_eq!(
+        f.vault.try_spend(&f.merchant, &(XLM / 10)),
+        Err(Ok(Error::VelocityExceeded))
+    );
+    // At 2/3 through, decayed prev count is ceil(3 * 1/3) = 1 < 3.
+    f.env.ledger().with_mut(|l| l.sequence_number += 67);
+    f.vault.spend(&f.merchant, &(XLM / 10));
+}
+
+#[test]
+fn check_spend_mirrors_boundary_denial() {
+    let f = setup();
+    f.vault.spend(&f.merchant, &(2 * XLM));
+    f.vault.spend(&f.merchant, &(2 * XLM));
+    f.vault.spend(&f.merchant, &XLM);
+    f.env.ledger().with_mut(|l| l.sequence_number += 100);
+    assert_eq!(
+        f.vault.try_check_spend(&f.merchant, &1),
+        Err(Ok(Error::WindowBudgetExceeded))
+    );
 }
 
 #[test]

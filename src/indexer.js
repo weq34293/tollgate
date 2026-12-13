@@ -166,7 +166,7 @@ export function summarizeFleet(vaults) {
     v.spendCount = v.events.filter((e) => e.kind === "spend").length;
     v.denialCount = v.denials.length;
     v.budgetRemaining = v.state
-      ? BigInt(v.state.policy.window_limit) - BigInt(v.state.window.spent) : null;
+      ? BigInt(v.state.policy.window_limit) - BigInt(v.state.window.effective_spent ?? v.state.window.spent) : null;
     totals.spent += v.spentTotal;
     totals.spends += v.spendCount;
     totals.denials += v.denialCount;

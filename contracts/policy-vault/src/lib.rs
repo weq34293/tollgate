@@ -60,8 +60,16 @@ pub struct Policy {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WindowState {
     pub window_start_ledger: u32,
+    /// Spent in the current fixed window.
     pub spent: i128,
+    /// Spent in the previous fixed window; decays linearly to zero
+    /// across the current window (weighted rolling window).
+    pub prev_spent: i128,
     pub tx_count: u32,
+    pub prev_tx_count: u32,
+    /// spent + decayed prev_spent at read time. Only meaningful on the
+    /// value returned by `window_state`; stored value is ignored.
+    pub effective_spent: i128,
 }
 
 #[contracttype]
@@ -90,7 +98,10 @@ fn load_window(env: &Env) -> WindowState {
         .unwrap_or(WindowState {
             window_start_ledger: env.ledger().sequence(),
             spent: 0,
+            prev_spent: 0,
             tx_count: 0,
+            prev_tx_count: 0,
+            effective_spent: 0,
         })
 }
 
@@ -107,17 +118,95 @@ fn bump_ttl(env: &Env) {
         .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
 }
 
-/// Roll the window forward if it has fully elapsed. Fixed windows anchored
-/// at the first spend after a roll: simple, predictable, and the anchor is
-/// on-chain state, so a restart cannot reset the budget.
+/// Normalize the window to the current ledger. The budget is a weighted
+/// rolling window (two-bucket): the previous fixed window's spend decays
+/// linearly across the current one, so spending the full limit at the end
+/// of one window does not restore a full limit one ledger later — the
+/// classic fixed-window boundary double-spend. Anchor and totals are
+/// on-chain state, so a restart cannot reset the budget either.
 fn rolled_window(env: &Env, policy: &Policy, mut window: WindowState) -> WindowState {
     let now = env.ledger().sequence();
-    if now >= window.window_start_ledger.saturating_add(policy.window_ledgers) {
+    let w = policy.window_ledgers;
+    if now >= window.window_start_ledger.saturating_add(w.saturating_mul(2)) {
         window.window_start_ledger = now;
+        window.spent = 0;
+        window.prev_spent = 0;
+        window.tx_count = 0;
+        window.prev_tx_count = 0;
+    } else if now >= window.window_start_ledger.saturating_add(w) {
+        window.window_start_ledger = window.window_start_ledger.saturating_add(w);
+        window.prev_spent = window.spent;
+        window.prev_tx_count = window.tx_count;
         window.spent = 0;
         window.tx_count = 0;
     }
+    window.effective_spent = effective_spent(env, policy, &window);
     window
+}
+
+/// Current-window spend plus the not-yet-decayed share of the previous
+/// window. The previous share rounds up (conservative: never under-counts
+/// by a stroop). Overflow saturates to i128::MAX, which denies.
+fn effective_spent(env: &Env, policy: &Policy, window: &WindowState) -> i128 {
+    let w = policy.window_ledgers as i128;
+    let elapsed = (env.ledger().sequence() - window.window_start_ledger).min(policy.window_ledgers) as i128;
+    let remaining = w - elapsed;
+    let decayed_prev = match window.prev_spent.checked_mul(remaining) {
+        Some(n) => (n + w - 1) / w,
+        None => i128::MAX,
+    };
+    window.spent.saturating_add(decayed_prev)
+}
+
+fn effective_tx_count(env: &Env, policy: &Policy, window: &WindowState) -> u32 {
+    let w = policy.window_ledgers as u64;
+    let elapsed = (env.ledger().sequence() - window.window_start_ledger).min(policy.window_ledgers) as u64;
+    let remaining = w - elapsed;
+    let decayed_prev = (window.prev_tx_count as u64 * remaining + w - 1) / w;
+    window.tx_count.saturating_add(decayed_prev as u32)
+}
+
+/// Shared policy check for `spend` and `check_spend`, so the dry-run can
+/// never drift from enforcement. Returns the normalized window on success.
+fn validate(env: &Env, policy: &Policy, to: &Address, amount: i128) -> Result<WindowState, Error> {
+    if policy.revoked {
+        return Err(Error::Revoked);
+    }
+    if policy.paused {
+        return Err(Error::Paused);
+    }
+    let now = env.ledger().sequence();
+    if policy.expires_ledger != 0 && now > policy.expires_ledger {
+        return Err(Error::Expired);
+    }
+    if amount <= 0 {
+        return Err(Error::NonPositiveAmount);
+    }
+    if amount > policy.per_tx_cap {
+        return Err(Error::PerTxCapExceeded);
+    }
+    let allowlist = load_allowlist(env);
+    if allowlist.is_empty() {
+        return Err(Error::AllowlistEmpty);
+    }
+    if !allowlist.contains(to) {
+        return Err(Error::MerchantNotAllowed);
+    }
+    let window = rolled_window(env, policy, load_window(env));
+    // checked: an absurd owner-set limit must deny, never wrap or panic.
+    match window.effective_spent.checked_add(amount) {
+        Some(total) if total <= policy.window_limit => {}
+        _ => return Err(Error::WindowBudgetExceeded),
+    }
+    if policy.max_txs_per_window != 0
+        && effective_tx_count(env, policy, &window) >= policy.max_txs_per_window
+    {
+        return Err(Error::VelocityExceeded);
+    }
+    if token::Client::new(env, &policy.token).balance(&env.current_contract_address()) < amount {
+        return Err(Error::InsufficientVaultBalance);
+    }
+    Ok(window)
 }
 
 #[contract]
@@ -157,7 +246,10 @@ impl PolicyVault {
             &WindowState {
                 window_start_ledger: env.ledger().sequence(),
                 spent: 0,
+                prev_spent: 0,
                 tx_count: 0,
+                prev_tx_count: 0,
+                effective_spent: 0,
             },
         );
         // Default-deny: an empty allowlist allows nobody. The owner must
@@ -290,52 +382,20 @@ impl PolicyVault {
     pub fn spend(env: Env, to: Address, amount: i128) -> Result<(), Error> {
         let policy = load_policy(&env);
         policy.agent.require_auth();
-
-        if policy.revoked {
-            return Err(Error::Revoked);
-        }
-        if policy.paused {
-            return Err(Error::Paused);
-        }
-        let now = env.ledger().sequence();
-        if policy.expires_ledger != 0 && now > policy.expires_ledger {
-            return Err(Error::Expired);
-        }
-        if amount <= 0 {
-            return Err(Error::NonPositiveAmount);
-        }
-        if amount > policy.per_tx_cap {
-            return Err(Error::PerTxCapExceeded);
-        }
-        let allowlist = load_allowlist(&env);
-        if allowlist.is_empty() {
-            return Err(Error::AllowlistEmpty);
-        }
-        if !allowlist.contains(&to) {
-            return Err(Error::MerchantNotAllowed);
-        }
-
-        let mut window = rolled_window(&env, &policy, load_window(&env));
-        if window.spent + amount > policy.window_limit {
-            return Err(Error::WindowBudgetExceeded);
-        }
-        if policy.max_txs_per_window != 0 && window.tx_count >= policy.max_txs_per_window {
-            return Err(Error::VelocityExceeded);
-        }
-
-        let client = token::Client::new(&env, &policy.token);
-        if client.balance(&env.current_contract_address()) < amount {
-            return Err(Error::InsufficientVaultBalance);
-        }
+        let mut window = validate(&env, &policy, &to, amount)?;
 
         window.spent += amount;
         window.tx_count += 1;
         env.storage().instance().set(&DataKey::Window, &window);
 
-        client.transfer(&env.current_contract_address(), &to, &amount);
+        token::Client::new(&env, &policy.token).transfer(
+            &env.current_contract_address(),
+            &to,
+            &amount,
+        );
         env.events().publish(
             (symbol_short!("spend"), to.clone()),
-            (amount, window.spent, now),
+            (amount, window.spent, env.ledger().sequence()),
         );
         bump_ttl(&env);
         Ok(())
@@ -364,41 +424,7 @@ impl PolicyVault {
     /// Agents call this (simulation) to get the exact denial reason first.
     pub fn check_spend(env: Env, to: Address, amount: i128) -> Result<(), Error> {
         let policy = load_policy(&env);
-        if policy.revoked {
-            return Err(Error::Revoked);
-        }
-        if policy.paused {
-            return Err(Error::Paused);
-        }
-        let now = env.ledger().sequence();
-        if policy.expires_ledger != 0 && now > policy.expires_ledger {
-            return Err(Error::Expired);
-        }
-        if amount <= 0 {
-            return Err(Error::NonPositiveAmount);
-        }
-        if amount > policy.per_tx_cap {
-            return Err(Error::PerTxCapExceeded);
-        }
-        let allowlist = load_allowlist(&env);
-        if allowlist.is_empty() {
-            return Err(Error::AllowlistEmpty);
-        }
-        if !allowlist.contains(&to) {
-            return Err(Error::MerchantNotAllowed);
-        }
-        let window = rolled_window(&env, &policy, load_window(&env));
-        if window.spent + amount > policy.window_limit {
-            return Err(Error::WindowBudgetExceeded);
-        }
-        if policy.max_txs_per_window != 0 && window.tx_count >= policy.max_txs_per_window {
-            return Err(Error::VelocityExceeded);
-        }
-        if token::Client::new(&env, &policy.token).balance(&env.current_contract_address()) < amount
-        {
-            return Err(Error::InsufficientVaultBalance);
-        }
-        Ok(())
+        validate(&env, &policy, &to, amount).map(|_| ())
     }
 }
 

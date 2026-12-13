@@ -2,7 +2,7 @@
 
 AI agents can pay now (x402, MPP) — but owners have no brakes. Tollgate is
 the brake: the owner funds an on-chain **policy vault**, and the agent can
-only spend inside the policy — per-transaction cap, rolling window budget,
+only spend inside the policy — per-transaction cap, weighted rolling-window budget,
 merchant allowlist (default-deny), velocity limit, expiry, one-way revoke.
 The agent never holds a key that can move the money on its own; the
 Soroban contract checks every spend before any token moves, and every
@@ -37,7 +37,7 @@ npm run verify-live         # 3s, no keys/toolchain: live contracts deny
                             # over-cap + stranger spends, right now
 npm test                    # 18 JS tests: policy, stroops, simulator, indexer
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
-cd contracts/policy-vault && cargo test   # 16 contract tests
+cd contracts/policy-vault && cargo test   # 18 contract tests
 cd ../.. && bash scripts/deploy-testnet.sh  # deploy + enforcement demo
 TOLLGATE_KEEP_LIVE=1 bash scripts/deploy-testnet.sh
 TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run vault-demo
@@ -51,8 +51,11 @@ npm run dashboard           # http://localhost:4020 (fleet, live-indexed)
 - `contracts/policy-vault/` — Soroban contract (Rust, SDK 30). Vault holds
   funds; `spend` checks revoked → paused → expired → amount → per-tx cap →
   allowlist → window budget → velocity → balance, in that order, and the
-  first failure is the returned error code (1–11). Window is ledger-based
-  (~17,280 ledgers/day), amounts are i128 stroops, state updates before
+  first failure is the returned error code (1–11). The window is
+  ledger-based (~17,280 ledgers/day) and weighted-rolling: the previous
+  window's spend decays linearly across the current one, so spending the
+  full limit at a window boundary does not restore a full limit one
+  ledger later. Amounts are i128 stroops, state updates before
   transfer, and the chain serializes calls — parallel spends cannot both
   pass against a stale total, and a restart cannot reset the budget.
 - `src/vault.js` — JS client. Structured denials `{code, message, fix}`,

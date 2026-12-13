@@ -15,13 +15,15 @@ test("replays contract check order", () => {
   assert.deepEqual(r.byCode, { PER_TX_CAP_EXCEEDED: 1, MERCHANT_NOT_ALLOWED: 1, WINDOW_BUDGET_EXCEEDED: 1 });
   assert.equal(r.totalSpentStroops, "50000000");
 });
-test("window roll restores budget in simulation", () => {
+test("rolling window decays instead of resetting at the boundary", () => {
   const r = simulate(P, [
     { to: "GM", amount: 2, ledger: 1000 },
     { to: "GM", amount: 2, ledger: 1001 },
-    { to: "GM", amount: 2, ledger: 1100 },
+    { to: "GM", amount: 2, ledger: 1100 }, // prev 4 XLM still counts in full: denied
+    { to: "GM", amount: 2, ledger: 1150 }, // half decayed (eff. 2): allowed
   ]);
   assert.equal(r.allowed, 3);
+  assert.equal(r.byCode.WINDOW_BUDGET_EXCEEDED, 1);
 });
 test("empty allowlist denies all", () => {
   const r = simulate({ ...P, allowlist: [] }, [{ to: "GM", amount: 1, ledger: 1000 }]);

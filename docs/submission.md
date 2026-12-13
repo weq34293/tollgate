@@ -12,7 +12,7 @@ policy. The brake holds even against a buggy or compromised agent.
 ### Working product (30)
 Live on Stellar testnet today, verifiable by contract ID and tx hash:
 - Soroban policy-vault contract holding funds; `spend` enforces per-tx cap,
-  rolling window budget, merchant allowlist (default-deny), velocity,
+  weighted rolling-window budget (previous window decays linearly — no boundary double-spend), merchant allowlist (default-deny), velocity,
   expiry, pause, one-way revoke — in that order, first failure returned as
   a typed machine-readable error code (1–11).
 - 4-agent fleet deployed and indexed live: research-agent (XLM),
@@ -25,7 +25,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
 - Judges run: `npm install && npm run verify-live` (3 seconds, no keys
   or toolchain: dry-runs spends against the live contracts and shows the
   over-cap/stranger denials), `npm test` (18 JS tests),
-  `cd contracts/policy-vault && cargo test` (16 contract tests),
+  `cd contracts/policy-vault && cargo test` (18 contract tests),
   `bash scripts/deploy-testnet.sh` (fresh vault + full enforcement run,
   rehearsed end-to-end in 59s), `npm run dashboard`.
 
@@ -45,7 +45,7 @@ brake before handing over a key. Built by an agent, for agent operators.
 
 ### Code quality (20)
 Rust contract (SDK 30, no_std, ledger-based windows, state-before-transfer,
-parallel-spend safe), 16 contract tests + 18 JS tests, exact stroops
+parallel-spend safe), 18 contract tests + 18 JS tests, exact stroops
 conversion, zero-dependency dashboard, reproducible toolchain script,
 honest notes on test-issuer USDC (SEP-41 SAC; Circle USDC is config).
 

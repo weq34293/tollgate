@@ -26,7 +26,7 @@ const amt = (v, asset) => `${fromStroops(v)} ${asset}`;
 function vaultCard(v) {
   const p = v.state?.policy, w = v.state?.window;
   const pct = p && BigInt(p.window_limit) > 0n
-    ? Number(BigInt(w.spent) * 100n / BigInt(p.window_limit)) : 0;
+    ? Number(BigInt(w.effective_spent ?? w.spent) * 100n / BigInt(p.window_limit)) : 0;
   const status = p?.revoked ? "⛔ REVOKED" : p?.paused ? "⏸ PAUSED" : "🟢 ACTIVE";
   const rows = [
     ...v.events.filter((e) => e.kind === "spend").map((e) => ({
@@ -37,7 +37,7 @@ function vaultCard(v) {
   return `<div class=card>
   <h2>${esc(v.name)} <span class=asset>${v.asset}</span> <span class=status>${status}</span></h2>
   <p class=mono>vault <a href="${explorerContract(v.contractId)}">${short(v.contractId)}</a> · agent ${short(v.agent)}</p>
-  ${p ? `<p>per-tx cap <b>${amt(p.per_tx_cap, v.asset)}</b> · window <b>${amt(w.spent, v.asset)} / ${amt(p.window_limit, v.asset)}</b>
+  ${p ? `<p>per-tx cap <b>${amt(p.per_tx_cap, v.asset)}</b> · window <b>${amt(w.effective_spent ?? w.spent, v.asset)} / ${amt(p.window_limit, v.asset)}</b>
     (${pct}%) · budget left <b>${amt(v.budgetRemaining, v.asset)}</b> · vault balance <b>${amt(v.state.balance, v.asset)}</b>
     · allowlist ${v.state.allowlist.length} merchant(s) · txs this window ${w.tx_count}${p.max_txs_per_window ? `/${p.max_txs_per_window}` : ""}</p>
   <div class=bar><div style="width:${Math.min(100, pct)}%"></div></div>` : "<p>state unavailable</p>"}
