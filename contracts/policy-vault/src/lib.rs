@@ -1,8 +1,10 @@
 //! Tollgate policy-vault: on-chain spending brakes for AI agents.
 //!
 //! The vault holds the money. The agent never holds a key that can move
-//! funds on its own — it may only call `spend`, and the contract checks
-//! the owner's policy (per-tx cap, rolling window budget, merchant
+//! funds on its own — it may only call `spend` (small amounts, fully
+//! automatic) or `request_spend` (large amounts, queued for the owner's
+//! on-chain approval), and the contract checks the owner's policy
+//! (per-tx cap, approval threshold, rolling window budget, merchant
 //! allowlist, velocity, expiry, revocation) before any token moves.
 //! Every denial is a typed, machine-readable error so an agent can
 //! self-correct instead of guessing.
@@ -42,6 +44,20 @@ pub enum Error {
     /// though the global window budget still has room: one merchant
     /// cannot eat the whole window.
     MerchantCapExceeded = 14,
+    /// Amount is above the owner's approval threshold: everything else
+    /// about the spend is valid, but a human must approve it first.
+    /// The agent's fix is `request_spend`, not a smaller retry loop.
+    ApprovalRequired = 15,
+    /// No pending approval request with this id (never existed, or
+    /// already approved/rejected — ids are never reused).
+    PendingNotFound = 16,
+    /// The pending request outlived its approval window; it can no
+    /// longer be approved (the owner may still reject it to clean up,
+    /// and the agent may file a fresh request).
+    PendingExpired = 17,
+    /// The pending-approval queue is full (MAX_PENDING): storage-abuse
+    /// bound. Owner must approve/reject some before new requests.
+    ApprovalQueueFull = 18,
 }
 
 #[contracttype]
@@ -52,6 +68,11 @@ pub struct Policy {
     pub token: Address,
     /// Max base units per single spend. Must be > 0.
     pub per_tx_cap: i128,
+    /// Human-in-the-loop threshold: spends above this need owner
+    /// approval via request_spend/approve_spend. 0 = disabled (every
+    /// spend inside the per-tx cap is automatic, the pre-approval
+    /// behavior). Above per_tx_cap it simply never triggers.
+    pub approval_threshold: i128,
     /// Max base units per rolling window. Must be >= per_tx_cap.
     pub window_limit: i128,
     /// Window length in ledgers (a day is ~17_280). Must be > 0.
@@ -99,6 +120,22 @@ pub struct MerchantWindowState {
     pub effective_spent: i128,
 }
 
+/// One queued large spend awaiting the owner's decision. Filing a
+/// request reserves nothing: approve_spend re-runs the full policy
+/// validation, so a request filed while budget was free cannot spend
+/// budget that has since been eaten or a policy that has tightened.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingRequest {
+    /// Monotonically increasing, never reused (starts at 1).
+    pub id: u64,
+    pub to: Address,
+    pub amount: i128,
+    pub requested_ledger: u32,
+    /// Last ledger at which approve_spend may still execute it.
+    pub expires_ledger: u32,
+}
+
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
@@ -110,12 +147,27 @@ enum DataKey {
     /// own schedule, so each entry bumps its own TTL when written.
     MerchantCap(Address),
     MerchantWindow(Address),
+    /// Vec<PendingRequest>, bounded by MAX_PENDING.
+    Pending,
+    /// Next request id (u64), monotonic across approve/reject.
+    NextRequestId,
 }
 
 /// Hard cap on allowlist size: `spend` scans the list linearly, so an
 /// unbounded list would let a fat-fingered (or hostile) owner config blow
 /// up every spend's fees and the instance storage footprint.
 pub const MAX_MERCHANTS: u32 = 64;
+
+/// Hard cap on queued approval requests: an agent spamming requests
+/// cannot grow instance storage (or the owner's review queue) without
+/// bound. 32 is far above a human's plausible review backlog.
+pub const MAX_PENDING: u32 = 32;
+
+/// How long a pending request stays approvable, in ledgers (~5s each):
+/// ~1 day. Long enough for a human to notice and decide, short enough
+/// that a stale request cannot execute against a changed world —
+/// approve re-validates anyway, expiry is the second lock.
+pub const APPROVAL_WINDOW_LEDGERS: u32 = 17_280;
 
 const TTL_THRESHOLD: u32 = 17_280; // ~1 day
 const TTL_EXTEND_TO: u32 = 518_400; // ~30 days
@@ -147,6 +199,17 @@ fn load_allowlist(env: &Env) -> Vec<Address> {
         .instance()
         .get(&DataKey::Allowlist)
         .unwrap_or_else(|| Vec::new(env))
+}
+
+fn load_pending(env: &Env) -> Vec<PendingRequest> {
+    env.storage()
+        .instance()
+        .get(&DataKey::Pending)
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+fn save_pending(env: &Env, pending: &Vec<PendingRequest>) {
+    env.storage().instance().set(&DataKey::Pending, pending);
 }
 
 fn bump_ttl(env: &Env) {
@@ -316,6 +379,7 @@ fn validate(
     policy: &Policy,
     to: &Address,
     amount: i128,
+    enforce_approval: bool,
 ) -> Result<(WindowState, MerchantWindowState), Error> {
     if policy.revoked {
         return Err(Error::Revoked);
@@ -372,7 +436,56 @@ fn validate(
     if token::Client::new(env, &policy.token).balance(&env.current_contract_address()) < amount {
         return Err(Error::InsufficientVaultBalance);
     }
+    // Approval threshold LAST, on purpose: #15 must mean "this spend is
+    // valid in every other respect, a human just has to say yes" — so
+    // the agent files request_spend instead of discovering a stranger
+    // merchant / eaten budget only after the owner approves. The
+    // request/approve paths pass enforce_approval = false (they ARE
+    // the approval path) but run every other check identically.
+    if enforce_approval && policy.approval_threshold > 0 && amount > policy.approval_threshold {
+        return Err(Error::ApprovalRequired);
+    }
     Ok((window, merchant_window))
+}
+
+/// Record a validated spend into both windows and move the token.
+/// Shared by `spend` (automatic) and `approve_spend` (owner-approved)
+/// so an approved spend is accounted exactly like an automatic one —
+/// window, merchant bucket, and velocity all count it. State updates
+/// before the transfer; the chain serializes calls.
+fn execute_spend(
+    env: &Env,
+    policy: &Policy,
+    to: &Address,
+    amount: i128,
+    mut window: WindowState,
+    mut merchant_window: MerchantWindowState,
+) {
+    window.spent += amount;
+    window.tx_count += 1;
+    env.storage().instance().set(&DataKey::Window, &window);
+    // Record into the merchant bucket whether or not a cap is set
+    // right now: a cap set/lowered later this window must count
+    // this spend, not start from zero.
+    merchant_window.spent += amount;
+    let bucket_key = DataKey::MerchantWindow(to.clone());
+    env.storage()
+        .persistent()
+        .set(&bucket_key, &merchant_window);
+    bump_persistent_ttl(env, &bucket_key);
+    let cap_key = DataKey::MerchantCap(to.clone());
+    if env.storage().persistent().has(&cap_key) {
+        bump_persistent_ttl(env, &cap_key);
+    }
+    token::Client::new(env, &policy.token).transfer(
+        &env.current_contract_address(),
+        to,
+        &amount,
+    );
+    env.events().publish(
+        (symbol_short!("spend"), to.clone()),
+        (amount, window.spent, env.ledger().sequence()),
+    );
 }
 
 #[contract]
@@ -390,8 +503,13 @@ impl PolicyVault {
         window_ledgers: u32,
         max_txs_per_window: u32,
         expires_ledger: u32,
+        approval_threshold: i128,
     ) -> Result<(), Error> {
-        if per_tx_cap <= 0 || window_limit < per_tx_cap || window_ledgers == 0 {
+        if per_tx_cap <= 0
+            || window_limit < per_tx_cap
+            || window_ledgers == 0
+            || approval_threshold < 0
+        {
             return Err(Error::InvalidPolicy);
         }
         // Owner == agent collapses the whole model: the spender would
@@ -409,6 +527,7 @@ impl PolicyVault {
             agent,
             token,
             per_tx_cap,
+            approval_threshold,
             window_limit,
             window_ledgers,
             max_txs_per_window,
@@ -433,6 +552,8 @@ impl PolicyVault {
         env.storage()
             .instance()
             .set(&DataKey::Allowlist, &Vec::<Address>::new(&env));
+        save_pending(&env, &Vec::new(&env));
+        env.storage().instance().set(&DataKey::NextRequestId, &1u64);
         bump_ttl(&env);
         Ok(())
     }
@@ -571,10 +692,11 @@ impl PolicyVault {
         window_limit: i128,
         max_txs_per_window: u32,
         expires_ledger: u32,
+        approval_threshold: i128,
     ) -> Result<(), Error> {
         let mut policy = load_policy(&env);
         policy.owner.require_auth();
-        if per_tx_cap <= 0 || window_limit < per_tx_cap {
+        if per_tx_cap <= 0 || window_limit < per_tx_cap || approval_threshold < 0 {
             return Err(Error::InvalidPolicy);
         }
         if expires_ledger != 0 && expires_ledger <= env.ledger().sequence() {
@@ -584,6 +706,7 @@ impl PolicyVault {
         policy.window_limit = window_limit;
         policy.max_txs_per_window = max_txs_per_window;
         policy.expires_ledger = expires_ledger;
+        policy.approval_threshold = approval_threshold;
         save_policy(&env, &policy);
         env.events().publish(
             (symbol_short!("limits"),),
@@ -592,6 +715,7 @@ impl PolicyVault {
                 window_limit,
                 max_txs_per_window,
                 expires_ledger,
+                approval_threshold,
                 env.ledger().sequence(),
             ),
         );
@@ -609,7 +733,10 @@ impl PolicyVault {
     /// the invariant that the allowlist never contains the agent.
     /// Rotating to the owner, token, or vault itself is InvalidPolicy
     /// (same code as owner == agent at construction), and a revoked
-    /// vault stays revoked: rotation is not an un-revoke.
+    /// vault stays revoked: rotation is not an un-revoke. Pending
+    /// approval requests survive rotation (the owner still decides;
+    /// approve re-validates, so a request paying the new agent is
+    /// caught as self-dealing at execution time).
     pub fn rotate_agent(env: Env, new_agent: Address) -> Result<(), Error> {
         let mut policy = load_policy(&env);
         policy.owner.require_auth();
@@ -687,36 +814,136 @@ impl PolicyVault {
     pub fn spend(env: Env, to: Address, amount: i128) -> Result<(), Error> {
         let policy = load_policy(&env);
         policy.agent.require_auth();
-        let (mut window, mut merchant_window) = validate(&env, &policy, &to, amount)?;
+        let (window, merchant_window) = validate(&env, &policy, &to, amount, true)?;
+        execute_spend(&env, &policy, &to, amount, window, merchant_window);
+        bump_ttl(&env);
+        Ok(())
+    }
 
-        window.spent += amount;
-        window.tx_count += 1;
-        env.storage().instance().set(&DataKey::Window, &window);
-        // Record into the merchant bucket whether or not a cap is set
-        // right now: a cap set/lowered later this window must count
-        // this spend, not start from zero.
-        merchant_window.spent += amount;
-        let bucket_key = DataKey::MerchantWindow(to.clone());
-        env.storage()
-            .persistent()
-            .set(&bucket_key, &merchant_window);
-        bump_persistent_ttl(&env, &bucket_key);
-        let cap_key = DataKey::MerchantCap(to.clone());
-        if env.storage().persistent().has(&cap_key) {
-            bump_persistent_ttl(&env, &cap_key);
+    /// File a large spend for owner approval. Agent only. Runs the
+    /// full validation except the approval threshold itself, so an
+    /// unqualified request (stranger, self-dealing, over per-tx cap,
+    /// window/merchant-cap/velocity/balance, paused/revoked/expired)
+    /// is denied on the spot with the same typed code `spend` would
+    /// return and never enters the queue. A qualified request is
+    /// queued (id returned, `requested` event) but reserves nothing:
+    /// approve_spend re-validates against the world at decision time.
+    /// Amounts at/below the threshold may also be requested (owner
+    /// review on demand); the queue is capped at MAX_PENDING (#18).
+    pub fn request_spend(env: Env, to: Address, amount: i128) -> Result<u64, Error> {
+        let policy = load_policy(&env);
+        policy.agent.require_auth();
+        validate(&env, &policy, &to, amount, false)?;
+        let mut pending = load_pending(&env);
+        if pending.len() >= MAX_PENDING {
+            return Err(Error::ApprovalQueueFull);
         }
-
-        token::Client::new(&env, &policy.token).transfer(
-            &env.current_contract_address(),
-            &to,
-            &amount,
-        );
+        let id: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::NextRequestId)
+            .unwrap_or(1);
+        env.storage()
+            .instance()
+            .set(&DataKey::NextRequestId, &(id + 1));
+        let now = env.ledger().sequence();
+        let expires_ledger = now.saturating_add(APPROVAL_WINDOW_LEDGERS);
+        pending.push_back(PendingRequest {
+            id,
+            to: to.clone(),
+            amount,
+            requested_ledger: now,
+            expires_ledger,
+        });
+        save_pending(&env, &pending);
         env.events().publish(
-            (symbol_short!("spend"), to.clone()),
-            (amount, window.spent, env.ledger().sequence()),
+            (symbol_short!("requested"), to),
+            (id, amount, expires_ledger, now),
+        );
+        bump_ttl(&env);
+        Ok(id)
+    }
+
+    /// Owner approves a pending request: re-runs the FULL validation
+    /// (except the threshold — this is the approval) against current
+    /// policy/budget, so tightening limits, removing the merchant,
+    /// pausing, revoking, rotating the agent onto the payee, or other
+    /// spends eating the window/merchant budget after the request was
+    /// filed all deny execution with the usual typed code. On any
+    /// denial the request stays queued (retryable until it expires;
+    /// a failed tx could not delete it anyway). On success the spend
+    /// executes and is accounted exactly like an automatic spend
+    /// (`spend` event), the request is removed, and an `approved`
+    /// event records the human decision. Expired requests deny #17,
+    /// unknown ids #16, a revoked vault #1 before anything else.
+    pub fn approve_spend(env: Env, id: u64) -> Result<(), Error> {
+        let policy = load_policy(&env);
+        policy.owner.require_auth();
+        if policy.revoked {
+            return Err(Error::Revoked);
+        }
+        let pending = load_pending(&env);
+        let req = pending
+            .iter()
+            .find(|r| r.id == id)
+            .ok_or(Error::PendingNotFound)?;
+        let now = env.ledger().sequence();
+        if now > req.expires_ledger {
+            return Err(Error::PendingExpired);
+        }
+        let (window, merchant_window) =
+            validate(&env, &policy, &req.to, req.amount, false)?;
+        let mut next = Vec::new(&env);
+        for r in pending.iter() {
+            if r.id != id {
+                next.push_back(r);
+            }
+        }
+        save_pending(&env, &next);
+        execute_spend(&env, &policy, &req.to, req.amount, window, merchant_window);
+        env.events().publish(
+            (symbol_short!("approved"), req.to.clone()),
+            (id, req.amount, now),
         );
         bump_ttl(&env);
         Ok(())
+    }
+
+    /// Owner rejects a pending request: removed, `rejected` event, no
+    /// money moves. Allowed while paused/revoked/expired — rejecting
+    /// is cleanup and can never move funds, so it stays available
+    /// exactly when the queue most needs clearing. Unknown id: #16.
+    pub fn reject_spend(env: Env, id: u64) -> Result<(), Error> {
+        let policy = load_policy(&env);
+        policy.owner.require_auth();
+        let pending = load_pending(&env);
+        let req = pending
+            .iter()
+            .find(|r| r.id == id)
+            .ok_or(Error::PendingNotFound)?;
+        let mut next = Vec::new(&env);
+        for r in pending.iter() {
+            if r.id != id {
+                next.push_back(r);
+            }
+        }
+        save_pending(&env, &next);
+        env.events().publish(
+            (symbol_short!("rejected"), req.to.clone()),
+            (id, req.amount, env.ledger().sequence()),
+        );
+        bump_ttl(&env);
+        Ok(())
+    }
+
+    /// The owner's review queue, oldest first.
+    pub fn get_pending(env: Env) -> Vec<PendingRequest> {
+        load_pending(&env)
+    }
+
+    /// One pending request by id, if it is still queued.
+    pub fn get_pending_request(env: Env, id: u64) -> Option<PendingRequest> {
+        load_pending(&env).iter().find(|r| r.id == id)
     }
 
     /// Set (or clear, cap = 0) one merchant's rolling-window
@@ -786,7 +1013,7 @@ impl PolicyVault {
     /// Agents call this (simulation) to get the exact denial reason first.
     pub fn check_spend(env: Env, to: Address, amount: i128) -> Result<(), Error> {
         let policy = load_policy(&env);
-        validate(&env, &policy, &to, amount).map(|_| ())
+        validate(&env, &policy, &to, amount, true).map(|_| ())
     }
 }
 

@@ -47,6 +47,7 @@ fn setup() -> Fixture {
             100u32,
             3u32,
             0u32,
+            0i128, // approval threshold disabled: legacy auto-spend
         ),
     );
     let vault = PolicyVaultClient::new(&env, &vault_id);
@@ -233,7 +234,7 @@ fn pause_and_unpause() {
 fn expiry_denied_after_ledger() {
     let f = setup();
     f.vault
-        .update_limits(&(2 * XLM), &(5 * XLM), &3, &1_050);
+        .update_limits(&(2 * XLM), &(5 * XLM), &3, &1_050, &0);
     f.vault.spend(&f.merchant, &XLM);
     f.env.ledger().with_mut(|l| l.sequence_number = 1_051);
     assert_eq!(
@@ -304,7 +305,7 @@ fn invalid_policy_rejected_at_construction() {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         env.register(
             PolicyVault,
-            (owner, agent, sac.address(), 5 * XLM, 2 * XLM, 100u32, 3u32, 0u32),
+            (owner, agent, sac.address(), 5 * XLM, 2 * XLM, 100u32, 3u32, 0u32, 0i128),
         )
     }));
     assert!(result.is_err());
@@ -364,15 +365,15 @@ fn expires_ledger_in_past_rejected_at_construction_and_update() {
     // update_limits: expiry at or before the current ledger is invalid,
     // 0 (never) and future ledgers are fine.
     assert_eq!(
-        f.vault.try_update_limits(&(2 * XLM), &(5 * XLM), &3, &1_000),
+        f.vault.try_update_limits(&(2 * XLM), &(5 * XLM), &3, &1_000, &0),
         Err(Ok(Error::InvalidPolicy))
     );
     assert_eq!(
-        f.vault.try_update_limits(&(2 * XLM), &(5 * XLM), &3, &999),
+        f.vault.try_update_limits(&(2 * XLM), &(5 * XLM), &3, &999, &0),
         Err(Ok(Error::InvalidPolicy))
     );
-    f.vault.update_limits(&(2 * XLM), &(5 * XLM), &3, &1_001);
-    f.vault.update_limits(&(2 * XLM), &(5 * XLM), &3, &0);
+    f.vault.update_limits(&(2 * XLM), &(5 * XLM), &3, &1_001, &0);
+    f.vault.update_limits(&(2 * XLM), &(5 * XLM), &3, &0, &0);
     // Constructor: same rule (register panics on constructor error).
     let env = Env::default();
     env.mock_all_auths();
@@ -392,6 +393,7 @@ fn expires_ledger_in_past_rejected_at_construction_and_update() {
                 100u32,
                 3u32,
                 1_000u32, // == current ledger: already dead on arrival
+                0i128,
             ),
         )
     }));
@@ -399,7 +401,7 @@ fn expires_ledger_in_past_rejected_at_construction_and_update() {
     // A future expiry deploys fine.
     env.register(
         PolicyVault,
-        (owner, agent, sac.address(), 2 * XLM, 5 * XLM, 100u32, 3u32, 1_001u32),
+        (owner, agent, sac.address(), 2 * XLM, 5 * XLM, 100u32, 3u32, 1_001u32, 0i128),
     );
 }
 
@@ -439,11 +441,11 @@ fn owner_actions_emit_audit_events() {
         vec![&f.env, symbol_short!("unpaused").into_val(&f.env)],
         1_000u32.into_val(&f.env),
     );
-    f.vault.update_limits(&(2 * XLM), &(5 * XLM), &3, &2_000);
+    f.vault.update_limits(&(2 * XLM), &(5 * XLM), &3, &2_000, &0);
     assert_vault_event(
         &f,
         vec![&f.env, symbol_short!("limits").into_val(&f.env)],
-        (2 * XLM, 5 * XLM, 3u32, 2_000u32, 1_000u32).into_val(&f.env),
+        (2 * XLM, 5 * XLM, 3u32, 2_000u32, 0i128, 1_000u32).into_val(&f.env),
     );
     let second = Address::generate(&f.env);
     f.vault.add_merchant(&second);
@@ -496,6 +498,7 @@ fn constructor_rejects_owner_equal_agent() {
                 100u32,
                 3u32,
                 0u32,
+                0i128,
             ),
         )
     }));
@@ -838,7 +841,7 @@ fn merchant_cap_checked_before_velocity_and_check_spend_mirrors() {
         f.vault.try_check_spend(&f.merchant, &(XLM / 10)),
         Err(Ok(Error::VelocityExceeded))
     );
-    f.vault.update_limits(&(2 * XLM), &(5 * XLM), &0, &0);
+    f.vault.update_limits(&(2 * XLM), &(5 * XLM), &0, &0, &0);
     assert_eq!(f.vault.check_spend(&f.merchant, &XLM), ());
     assert_eq!(f.token.balance(&f.merchant), 3 * XLM / 10);
     assert_eq!(f.vault.merchant_window_state(&f.merchant).spent, 3 * XLM / 10);
@@ -867,4 +870,377 @@ fn rotate_agent_clears_new_agents_merchant_cap_but_keeps_bucket() {
         Err(Ok(Error::MerchantCapExceeded))
     );
     f.vault.spend(&second, &(XLM / 2));
+}
+
+/// Fixture + approval threshold 1 XLM (per-tx cap stays 2, window 5).
+fn setup_approval() -> Fixture {
+    let f = setup();
+    f.vault.update_limits(&(2 * XLM), &(5 * XLM), &3, &0, &XLM);
+    f
+}
+
+#[test]
+fn over_threshold_spend_denied_15_at_threshold_auto_and_check_mirrors() {
+    let f = setup_approval();
+    // Exactly at the threshold: automatic, no human needed.
+    f.vault.spend(&f.merchant, &XLM);
+    assert_eq!(f.token.balance(&f.merchant), XLM);
+    // One stroop over: #15, no money moves, nothing recorded, and
+    // check_spend mirrors it exactly.
+    assert_eq!(
+        f.vault.try_spend(&f.merchant, &(XLM + 1)),
+        Err(Ok(Error::ApprovalRequired))
+    );
+    assert_eq!(
+        f.vault.try_check_spend(&f.merchant, &(XLM + 1)),
+        Err(Ok(Error::ApprovalRequired))
+    );
+    assert_eq!(f.token.balance(&f.merchant), XLM);
+    assert_eq!(f.vault.window_state().spent, XLM);
+    assert_eq!(f.vault.window_state().tx_count, 1);
+    assert_eq!(f.vault.get_pending().len(), 0);
+    // #15 is last: a stranger over the threshold is #6, not #15, so
+    // the agent never files a request that cannot qualify.
+    assert_eq!(
+        f.vault.try_spend(&f.stranger, &(2 * XLM)),
+        Err(Ok(Error::MerchantNotAllowed))
+    );
+    // Over the per-tx cap is still #5 even though it is also over
+    // the threshold.
+    assert_eq!(
+        f.vault.try_spend(&f.merchant, &(2 * XLM + 1)),
+        Err(Ok(Error::PerTxCapExceeded))
+    );
+}
+
+#[test]
+fn threshold_zero_is_legacy_behavior_and_negative_rejected() {
+    let f = setup(); // threshold 0
+    f.vault.spend(&f.merchant, &(2 * XLM)); // full per-tx cap, automatic
+    assert_eq!(f.vault.get_policy().approval_threshold, 0);
+    // Negative threshold via update_limits: #10, policy unchanged.
+    assert_eq!(
+        f.vault.try_update_limits(&(2 * XLM), &(5 * XLM), &3, &0, &-1),
+        Err(Ok(Error::InvalidPolicy))
+    );
+    assert_eq!(f.vault.get_policy().approval_threshold, 0);
+    // Raising then clearing the threshold toggles the queue on/off.
+    f.vault.update_limits(&(2 * XLM), &(5 * XLM), &3, &0, &XLM);
+    assert_eq!(
+        f.vault.try_spend(&f.merchant, &(2 * XLM)),
+        Err(Ok(Error::ApprovalRequired))
+    );
+    f.vault.update_limits(&(2 * XLM), &(5 * XLM), &3, &0, &0);
+    f.vault.spend(&f.merchant, &XLM);
+    // Negative threshold at construction does not deploy.
+    let env = Env::default();
+    env.mock_all_auths();
+    let owner = Address::generate(&env);
+    let agent = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(owner.clone());
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        env.register(
+            PolicyVault,
+            (owner, agent, sac.address(), 2 * XLM, 5 * XLM, 100u32, 3u32, 0u32, -1i128),
+        )
+    }));
+    assert!(result.is_err());
+}
+
+#[test]
+fn request_queues_and_approve_executes_with_full_accounting() {
+    let f = setup_approval();
+    let id = f.vault.request_spend(&f.merchant, &(2 * XLM));
+    assert_eq!(id, 1);
+    assert_vault_event(
+        &f,
+        vec![
+            &f.env,
+            symbol_short!("requested").into_val(&f.env),
+            f.merchant.clone().into_val(&f.env),
+        ],
+        (1u64, 2 * XLM, 1_000u32 + APPROVAL_WINDOW_LEDGERS, 1_000u32).into_val(&f.env),
+    );
+    // Queued, not spent: no money, no window/velocity accounting yet.
+    assert_eq!(f.token.balance(&f.merchant), 0);
+    assert_eq!(f.vault.window_state().spent, 0);
+    let pending = f.vault.get_pending();
+    assert_eq!(pending.len(), 1);
+    let req = pending.get(0).unwrap();
+    assert_eq!(req.id, 1);
+    assert_eq!(req.to, f.merchant);
+    assert_eq!(req.amount, 2 * XLM);
+    assert_eq!(req.requested_ledger, 1_000);
+    assert_eq!(req.expires_ledger, 1_000 + APPROVAL_WINDOW_LEDGERS);
+    assert_eq!(f.vault.get_pending_request(&1).unwrap().amount, 2 * XLM);
+
+    f.vault.approve_spend(&id);
+    // Both the spend and the human decision are on the audit trail.
+    assert_eq!(
+        f.env.events().all().filter_by_contract(&f.vault_id),
+        vec![
+            &f.env,
+            (
+                f.vault_id.clone(),
+                vec![
+                    &f.env,
+                    symbol_short!("spend").into_val(&f.env),
+                    f.merchant.clone().into_val(&f.env),
+                ],
+                (2 * XLM, 2 * XLM, 1_000u32).into_val(&f.env),
+            ),
+            (
+                f.vault_id.clone(),
+                vec![
+                    &f.env,
+                    symbol_short!("approved").into_val(&f.env),
+                    f.merchant.clone().into_val(&f.env),
+                ],
+                (1u64, 2 * XLM, 1_000u32).into_val(&f.env),
+            ),
+        ]
+    );
+    // Approved spend is accounted exactly like an automatic one:
+    // transfer, global window, tx count, merchant bucket.
+    assert_eq!(f.token.balance(&f.merchant), 2 * XLM);
+    assert_eq!(f.vault.vault_balance(), 18 * XLM);
+    assert_eq!(f.vault.window_state().spent, 2 * XLM);
+    assert_eq!(f.vault.window_state().tx_count, 1);
+    assert_eq!(f.vault.merchant_window_state(&f.merchant).spent, 2 * XLM);
+    assert_eq!(f.vault.get_pending().len(), 0);
+    assert!(f.vault.get_pending_request(&1).is_none());
+    // Double-approve: id is gone forever (#16), ids never reused.
+    assert_eq!(
+        f.vault.try_approve_spend(&id),
+        Err(Ok(Error::PendingNotFound))
+    );
+    assert_eq!(f.vault.request_spend(&f.merchant, &(2 * XLM)), 2);
+}
+
+#[test]
+fn request_unqualified_denied_on_the_spot_and_never_queued() {
+    let f = setup_approval();
+    // Stranger, self-dealing, over per-tx cap, non-positive: same
+    // typed codes spend would return, queue stays empty.
+    assert_eq!(
+        f.vault.try_request_spend(&f.stranger, &(2 * XLM)),
+        Err(Ok(Error::MerchantNotAllowed))
+    );
+    assert_eq!(
+        f.vault.try_request_spend(&f.agent, &(2 * XLM)),
+        Err(Ok(Error::SelfDealing))
+    );
+    assert_eq!(
+        f.vault.try_request_spend(&f.merchant, &(2 * XLM + 1)),
+        Err(Ok(Error::PerTxCapExceeded))
+    );
+    assert_eq!(
+        f.vault.try_request_spend(&f.merchant, &0),
+        Err(Ok(Error::NonPositiveAmount))
+    );
+    assert_eq!(f.vault.get_pending().len(), 0);
+    // Paused vault takes no requests either.
+    f.vault.pause();
+    assert_eq!(
+        f.vault.try_request_spend(&f.merchant, &(2 * XLM)),
+        Err(Ok(Error::Paused))
+    );
+    assert_eq!(f.vault.get_pending().len(), 0);
+}
+
+#[test]
+fn approve_revalidates_budget_eaten_and_policy_tightened() {
+    let f = setup();
+    // Threshold 1 XLM, unlimited velocity for this scenario.
+    f.vault.update_limits(&(2 * XLM), &(5 * XLM), &0, &0, &XLM);
+    let id = f.vault.request_spend(&f.merchant, &(2 * XLM));
+    // Filing reserved nothing: automatic spends eat the window first.
+    for _ in 0..4 {
+        f.vault.spend(&f.merchant, &XLM);
+    }
+    assert_eq!(
+        f.vault.try_approve_spend(&id),
+        Err(Ok(Error::WindowBudgetExceeded))
+    );
+    // Denied approval keeps the request queued (retryable), no money.
+    assert_eq!(f.vault.get_pending().len(), 1);
+    assert_eq!(f.token.balance(&f.merchant), 4 * XLM);
+    // Owner loosens the window: the same request now executes.
+    f.vault.update_limits(&(2 * XLM), &(6 * XLM), &0, &0, &XLM);
+    f.vault.approve_spend(&id);
+    assert_eq!(f.token.balance(&f.merchant), 6 * XLM);
+    assert_eq!(f.vault.get_pending().len(), 0);
+
+    // Merchant removed after filing: approve denies #6, re-adding
+    // the merchant makes the same request executable again.
+    let g = setup_approval();
+    g.vault.add_merchant(&g.stranger);
+    let id2 = g.vault.request_spend(&g.merchant, &(2 * XLM));
+    g.vault.remove_merchant(&g.merchant);
+    assert_eq!(
+        g.vault.try_approve_spend(&id2),
+        Err(Ok(Error::MerchantNotAllowed))
+    );
+    assert_eq!(g.vault.get_pending().len(), 1);
+    g.vault.add_merchant(&g.merchant);
+    g.vault.approve_spend(&id2);
+    assert_eq!(g.token.balance(&g.merchant), 2 * XLM);
+}
+
+#[test]
+fn reject_removes_request_and_it_can_never_be_approved() {
+    let f = setup_approval();
+    let id = f.vault.request_spend(&f.merchant, &(2 * XLM));
+    f.vault.reject_spend(&id);
+    assert_vault_event(
+        &f,
+        vec![
+            &f.env,
+            symbol_short!("rejected").into_val(&f.env),
+            f.merchant.clone().into_val(&f.env),
+        ],
+        (1u64, 2 * XLM, 1_000u32).into_val(&f.env),
+    );
+    assert_eq!(f.vault.get_pending().len(), 0);
+    assert_eq!(f.token.balance(&f.merchant), 0);
+    assert_eq!(
+        f.vault.try_approve_spend(&id),
+        Err(Ok(Error::PendingNotFound))
+    );
+    assert_eq!(
+        f.vault.try_reject_spend(&id),
+        Err(Ok(Error::PendingNotFound))
+    );
+    assert_eq!(
+        f.vault.try_approve_spend(&999),
+        Err(Ok(Error::PendingNotFound))
+    );
+}
+
+#[test]
+fn expired_request_cannot_be_approved_but_can_be_rejected() {
+    let f = setup_approval();
+    let id = f.vault.request_spend(&f.merchant, &(2 * XLM));
+    // Last approvable ledger still works for a second request...
+    let id2 = f.vault.request_spend(&f.merchant, &(2 * XLM));
+    f.env.ledger().with_mut(|l| {
+        l.sequence_number = 1_000 + APPROVAL_WINDOW_LEDGERS
+    });
+    f.vault.approve_spend(&id2);
+    assert_eq!(f.token.balance(&f.merchant), 2 * XLM);
+    // ...one ledger past expiry, approval is #17 and moves nothing.
+    f.env.ledger().with_mut(|l| l.sequence_number += 1);
+    assert_eq!(
+        f.vault.try_approve_spend(&id),
+        Err(Ok(Error::PendingExpired))
+    );
+    assert_eq!(f.token.balance(&f.merchant), 2 * XLM);
+    assert_eq!(f.vault.get_pending().len(), 1);
+    // Reject still cleans it up; the agent may file a fresh request.
+    f.vault.reject_spend(&id);
+    assert_eq!(f.vault.get_pending().len(), 0);
+    assert_eq!(f.vault.request_spend(&f.merchant, &(2 * XLM)), 3);
+}
+
+#[test]
+fn revoked_and_paused_block_request_and_approve_reject_still_cleans_up() {
+    let f = setup_approval();
+    let id = f.vault.request_spend(&f.merchant, &(2 * XLM));
+    // Paused: approve denies #2 and keeps the request; unpause frees it.
+    f.vault.pause();
+    assert_eq!(
+        f.vault.try_approve_spend(&id),
+        Err(Ok(Error::Paused))
+    );
+    assert_eq!(f.vault.get_pending().len(), 1);
+    f.vault.unpause();
+    // Revoked: request and approve both deny #1 — revocation cannot
+    // be bypassed through the approval queue, and rotation neither
+    // resurrects the vault nor clears the queue into execution.
+    f.vault.revoke();
+    assert_eq!(
+        f.vault.try_request_spend(&f.merchant, &(2 * XLM)),
+        Err(Ok(Error::Revoked))
+    );
+    assert_eq!(
+        f.vault.try_approve_spend(&id),
+        Err(Ok(Error::Revoked))
+    );
+    assert_eq!(f.token.balance(&f.merchant), 0);
+    // Reject is cleanup only (moves no money): still available.
+    f.vault.reject_spend(&id);
+    assert_eq!(f.vault.get_pending().len(), 0);
+}
+
+#[test]
+fn pending_queue_capped_at_32_and_ids_stay_monotonic() {
+    let f = setup_approval();
+    for expected in 1..=MAX_PENDING as u64 {
+        assert_eq!(f.vault.request_spend(&f.merchant, &(2 * XLM)), expected);
+    }
+    assert_eq!(f.vault.get_pending().len(), MAX_PENDING);
+    assert_eq!(
+        f.vault.try_request_spend(&f.merchant, &(2 * XLM)),
+        Err(Ok(Error::ApprovalQueueFull))
+    );
+    // Freeing one slot admits exactly one more, with a fresh id.
+    f.vault.reject_spend(&1);
+    assert_eq!(
+        f.vault.request_spend(&f.merchant, &(2 * XLM)),
+        MAX_PENDING as u64 + 1
+    );
+    assert_eq!(
+        f.vault.try_request_spend(&f.merchant, &(2 * XLM)),
+        Err(Ok(Error::ApprovalQueueFull))
+    );
+}
+
+#[test]
+fn approve_and_reject_require_owner_request_requires_agent() {
+    use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+    let f = setup_approval();
+    let id = f.vault.request_spend(&f.merchant, &(2 * XLM));
+    // Only the agent's auth is mocked: owner-only approve/reject must
+    // fail authorization (host error, not a typed denial).
+    f.env.mock_auths(&[MockAuth {
+        address: &f.agent,
+        invoke: &MockAuthInvoke {
+            contract: &f.vault_id,
+            fn_name: "approve_spend",
+            args: vec![&f.env, id.into_val(&f.env)],
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(f.vault.try_approve_spend(&id).is_err());
+    f.env.mock_auths(&[MockAuth {
+        address: &f.agent,
+        invoke: &MockAuthInvoke {
+            contract: &f.vault_id,
+            fn_name: "reject_spend",
+            args: vec![&f.env, id.into_val(&f.env)],
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(f.vault.try_reject_spend(&id).is_err());
+    // Only the owner's auth mocked: agent-only request must fail too.
+    f.env.mock_auths(&[MockAuth {
+        address: &f.owner,
+        invoke: &MockAuthInvoke {
+            contract: &f.vault_id,
+            fn_name: "request_spend",
+            args: vec![
+                &f.env,
+                f.merchant.clone().into_val(&f.env),
+                (2 * XLM).into_val(&f.env),
+            ],
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(f.vault.try_request_spend(&f.merchant, &(2 * XLM)).is_err());
+    // Nothing moved and the request is still queued for the real owner.
+    f.env.mock_all_auths();
+    assert_eq!(f.vault.get_pending().len(), 1);
+    assert_eq!(f.token.balance(&f.merchant), 0);
+    f.vault.approve_spend(&id);
+    assert_eq!(f.token.balance(&f.merchant), 2 * XLM);
 }
