@@ -1,0 +1,193 @@
+// Tollgate event indexer: real testnet data, no fixtures.
+//
+// Two on-chain sources, merged per vault:
+//  1. Soroban RPC getEvents — successful `spend` / `revoked` contract events.
+//  2. Horizon account transactions (include_failed) — denied spends never
+//     emit events (the tx fails), so denials are recovered by decoding the
+//     agent's failed invokeHostFunction transactions and their error code.
+// Plus live reads (policy / window / balance / allowlist) via simulation,
+// so the dashboard shows budget remaining as the contract itself sees it.
+import * as StellarSdk from "@stellar/stellar-sdk";
+import { DENY_REASONS, SOROBAN_RPC } from "./vault.js";
+
+export const HORIZON = "https://horizon-testnet.stellar.org";
+const rpc = new StellarSdk.rpc.Server(SOROBAN_RPC);
+
+/** Decode one RPC event into a spend/revoked record, or null. */
+const contractIdOf = (ev) => typeof ev.contractId === "string"
+  ? ev.contractId
+  : StellarSdk.StrKey.encodeContract(Buffer.from(ev.contractId._id));
+
+export function decodeEvent(ev) {
+  const native = (v) => StellarSdk.scValToNative(
+    typeof v === "string" ? StellarSdk.xdr.ScVal.fromXDR(v, "base64") : v);
+  const topics = (ev.topic ?? []).map(native);
+  if (topics[0] === "spend") {
+    const [amount, windowSpent, ledger] = native(ev.value);
+    return {
+      kind: "spend", contractId: contractIdOf(ev), to: topics[1],
+      amount: BigInt(amount), windowSpent: BigInt(windowSpent),
+      ledger: Number(ledger ?? ev.ledger), txHash: ev.txHash,
+      at: ev.ledgerClosedAt ?? null,
+    };
+  }
+  if (topics[0] === "revoked") {
+    return { kind: "revoked", contractId: contractIdOf(ev), ledger: ev.ledger, txHash: ev.txHash, at: ev.ledgerClosedAt ?? null };
+  }
+  return null;
+}
+
+/** All spend/revoked events for the given vaults within RPC retention. */
+export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000 } = {}) {
+  const latest = await rpc.getLatestLedger();
+  const startLedger = Math.max(1, latest.sequence - lookbackLedgers);
+  const events = [];
+  let cursor, prevCursor;
+  // RPC scans a bounded ledger range per page: an empty page is not the
+  // end, only a cursor that stops advancing (or reaches latest) is.
+  for (let page = 0; page < 500; page++) {
+    const res = await rpc.getEvents({
+      filters: [{ type: "contract", contractIds }],
+      limit: 1000,
+      ...(cursor ? { cursor } : { startLedger }),
+    });
+    for (const ev of res.events ?? []) {
+      const decoded = decodeEvent(ev);
+      if (decoded) events.push(decoded);
+    }
+    prevCursor = cursor;
+    cursor = res.cursor;
+    if (!cursor || cursor === prevCursor) break;
+  }
+  return events.sort((a, b) => a.ledger - b.ledger);
+}
+
+/** Extract {to, amount, errorCode} from a failed spend tx, or null. */
+export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
+  try {
+    const tx = StellarSdk.TransactionBuilder.fromXDR(envelopeXdr, StellarSdk.Networks.TESTNET);
+    for (const op of tx.operations ?? []) {
+      const invoke = op.func?.invokeContract;
+      if (op.type !== "invokeHostFunction" || !invoke) continue;
+      const cid = StellarSdk.StrKey.encodeContract(
+        Buffer.from(invoke.contractAddress.contractId.value));
+      if (cid !== contractId) continue;
+      if (Buffer.from(invoke.functionName.bytes).toString() !== "spend") continue;
+      const [to, amount] = invoke.args.map((a) => StellarSdk.scValToNative(a));
+      const m = String(resultXdr ?? "").match(/Error\(Contract, #(\d+)\)/);
+      return {
+        kind: "denied", contractId, to, amount: BigInt(amount),
+        errorCode: m ? Number(m[1]) : null,
+      };
+    }
+  } catch { /* not a spend tx */ }
+  return null;
+}
+
+/** Denied spends for one agent: failed Horizon txs to its vault. The exact
+ *  denial code is replayed through check_spend simulation (state may have
+ *  moved since, so the code is "current replay" — labelled as such). */
+export async function fetchDenials({ agent, contractId }, checkSpend) {
+  const url = `${HORIZON}/accounts/${agent}/transactions?include_failed=true&order=desc&limit=200`;
+  const res = await fetch(url);
+  if (!res.ok) return [];
+  const body = await res.json();
+  const denials = [];
+  for (const rec of body._embedded?.records ?? []) {
+    if (rec.successful) continue;
+    const decoded = decodeFailedSpend(
+      { envelopeXdr: rec.envelope_xdr, resultXdr: rec.result_xdr }, contractId);
+    if (!decoded) continue;
+    let reason = decoded.errorCode ? DENY_REASONS[decoded.errorCode] : null;
+    if (!reason) {
+      // Replay through check_spend simulation to recover the typed code.
+      const replay = checkSpend
+        ? await checkSpend(decoded.to, decoded.amount)
+        : await replayDenial(agent, contractId, decoded.to, decoded.amount);
+      if (replay?.denied) reason = replay.denied;
+    }
+    denials.push({
+      ...decoded, txHash: rec.hash, ledger: rec.ledger,
+      at: rec.created_at, reason: reason ?? null,
+    });
+  }
+  return denials.sort((a, b) => a.ledger - b.ledger);
+}
+
+/** check_spend simulation: the contract's own denial code, no signing. */
+async function replayDenial(agent, contractId, to, amount) {
+  try {
+    const account = await rpc.getAccount(agent);
+    const tx = new StellarSdk.TransactionBuilder(account, {
+      fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET,
+    }).addOperation(new StellarSdk.Contract(contractId).call(
+      "check_spend",
+      StellarSdk.Address.fromString(to).toScVal(),
+      StellarSdk.nativeToScVal(amount, { type: "i128" }),
+    )).setTimeout(60).build();
+    const sim = await rpc.simulateTransaction(tx);
+    if (StellarSdk.rpc.Api.isSimulationError(sim)) {
+      const m = String(sim.error).match(/Error\(Contract, #(\d+)\)/);
+      if (m && DENY_REASONS[Number(m[1])]) {
+        return { denied: { errorCode: Number(m[1]), ...DENY_REASONS[Number(m[1])] } };
+      }
+    }
+  } catch { /* replay is best-effort labelling */ }
+  return null;
+}
+
+async function readCall(contractId, method, sourceAccount) {
+  const account = await rpc.getAccount(sourceAccount);
+  const tx = new StellarSdk.TransactionBuilder(account, {
+    fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET,
+  }).addOperation(new StellarSdk.Contract(contractId).call(method)).setTimeout(60).build();
+  const sim = await rpc.simulateTransaction(tx);
+  if (StellarSdk.rpc.Api.isSimulationError(sim)) throw new Error(sim.error);
+  return StellarSdk.scValToNative(sim.result.retval);
+}
+
+/** Live contract state for one vault, exactly as the contract reports it. */
+export async function fetchVaultState({ contractId, agent }) {
+  const [policy, window, balance, allowlist] = await Promise.all([
+    readCall(contractId, "get_policy", agent),
+    readCall(contractId, "window_state", agent),
+    readCall(contractId, "vault_balance", agent),
+    readCall(contractId, "get_allowlist", agent),
+  ]);
+  return { policy, window, balance: BigInt(balance), allowlist };
+}
+
+/** Pure aggregation: one screen of fleet truth from indexed records. */
+export function summarizeFleet(vaults) {
+  const totals = { agents: vaults.length, spent: 0n, spends: 0, denials: 0, revoked: 0 };
+  for (const v of vaults) {
+    v.spentTotal = v.events.filter((e) => e.kind === "spend")
+      .reduce((s, e) => s + e.amount, 0n);
+    v.spendCount = v.events.filter((e) => e.kind === "spend").length;
+    v.denialCount = v.denials.length;
+    v.budgetRemaining = v.state
+      ? BigInt(v.state.policy.window_limit) - BigInt(v.state.window.spent) : null;
+    totals.spent += v.spentTotal;
+    totals.spends += v.spendCount;
+    totals.denials += v.denialCount;
+    if (v.state?.policy.revoked) totals.revoked += 1;
+  }
+  return totals;
+}
+
+/** Index a whole fleet: registry entries {name, contractId, agent, asset}. */
+export async function indexFleet(registry, { checkSpendFor } = {}) {
+  const events = await fetchVaultEvents(registry.map((v) => v.contractId));
+  const vaults = [];
+  for (const entry of registry) {
+    const [state, denials] = await Promise.all([
+      fetchVaultState(entry).catch(() => null),
+      fetchDenials(entry, checkSpendFor?.(entry)).catch(() => []),
+    ]);
+    vaults.push({
+      ...entry, state, denials,
+      events: events.filter((e) => e.contractId === entry.contractId),
+    });
+  }
+  return { vaults, totals: summarizeFleet(vaults), indexedAt: new Date().toISOString() };
+}

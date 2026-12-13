@@ -1,0 +1,72 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import * as StellarSdk from "@stellar/stellar-sdk";
+import { decodeEvent, decodeFailedSpend, summarizeFleet } from "../src/indexer.js";
+
+const MERCHANT = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
+const VAULT = "CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL";
+
+function spendEvent() {
+  const topic = [
+    StellarSdk.nativeToScVal("spend", { type: "symbol" }),
+    StellarSdk.Address.fromString(MERCHANT).toScVal(),
+  ].map((v) => v.toXDR("base64"));
+  const value = StellarSdk.nativeToScVal(
+    [15000000n, 15000000n, 6224345], { type: ["i128", "i128", "u32"] },
+  ).toXDR("base64");
+  return { contractId: VAULT, topic, value, ledger: 6224345, txHash: "ab".repeat(32), ledgerClosedAt: "2026-12-13T00:00:00Z" };
+}
+
+test("decodeEvent parses a spend event", () => {
+  const e = decodeEvent(spendEvent());
+  assert.equal(e.kind, "spend");
+  assert.equal(e.to, MERCHANT);
+  assert.equal(e.amount, 15000000n);
+  assert.equal(e.windowSpent, 15000000n);
+  assert.equal(e.ledger, 6224345);
+});
+
+test("decodeEvent ignores foreign events", () => {
+  const ev = spendEvent();
+  ev.topic[0] = StellarSdk.nativeToScVal("transfer", { type: "symbol" }).toXDR("base64");
+  assert.equal(decodeEvent(ev), null);
+});
+
+test("decodeFailedSpend extracts to/amount from a spend envelope", () => {
+  const agent = StellarSdk.Keypair.random();
+  const account = new StellarSdk.Account(agent.publicKey(), "1");
+  const tx = new StellarSdk.TransactionBuilder(account, {
+    fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET,
+  }).addOperation(new StellarSdk.Contract(VAULT).call(
+    "spend",
+    StellarSdk.Address.fromString(MERCHANT).toScVal(),
+    StellarSdk.nativeToScVal(30000000n, { type: "i128" }),
+  )).setTimeout(60).build();
+  const d = decodeFailedSpend({ envelopeXdr: tx.toXDR(), resultXdr: null }, VAULT);
+  assert.equal(d.kind, "denied");
+  assert.equal(d.to, MERCHANT);
+  assert.equal(d.amount, 30000000n);
+  assert.equal(decodeFailedSpend({ envelopeXdr: tx.toXDR() }, "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM"), null);
+});
+
+test("summarizeFleet aggregates spends, denials, budget left", () => {
+  const vaults = [{
+    name: "a", asset: "XLM",
+    events: [
+      { kind: "spend", amount: 15000000n },
+      { kind: "spend", amount: 5000000n },
+      { kind: "revoked" },
+    ],
+    denials: [{}, {}],
+    state: {
+      policy: { window_limit: 50000000n, revoked: false },
+      window: { spent: 20000000n },
+    },
+  }];
+  const totals = summarizeFleet(vaults);
+  assert.equal(totals.agents, 1);
+  assert.equal(totals.spends, 2);
+  assert.equal(totals.spent, 20000000n);
+  assert.equal(totals.denials, 2);
+  assert.equal(vaults[0].budgetRemaining, 30000000n);
+});
