@@ -15,8 +15,11 @@ real limits, and an agent payments dashboard).
 
 ## Live on Stellar testnet
 
-- Policy vault contract: `CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL`
-  ([explorer](https://stellar.expert/explorer/testnet/contract/CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL))
+- Latest hardened policy vault: `CBUSVXDPXXMQJLIGYDFGXQE6DLTVZASUTCHUUL5UKEXWDMAMRYFJKDYU`
+  ([explorer](https://stellar.expert/explorer/testnet/contract/CBUSVXDPXXMQJLIGYDFGXQE6DLTVZASUTCHUUL5UKEXWDMAMRYFJKDYU))
+  — allowlist capped at 64 merchants, past-expiry policies rejected at
+  construction/update, every owner action emits an audit event.
+  First vault: `CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL`
 - Compliant agent spend: tx `4b9c71256728ddc8abb79f351a3e6d999cdc6307a84152c5dc0e8a5436371499`
 - x402 merchant paid through the vault: tx `c2393acc2e6d179dab17d04771013c10855012bee643ebf20c431d20e038cd15`
 - Full enforcement run (deploy → fund → spend → over-cap/stranger/window/
@@ -35,9 +38,9 @@ real limits, and an agent payments dashboard).
 npm install
 npm run verify-live         # 3s, no keys/toolchain: live contracts deny
                             # over-cap + stranger spends, right now
-npm test                    # 18 JS tests: policy, stroops, simulator, indexer
+npm test                    # 19 JS tests: policy, stroops, simulator, indexer
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
-cd contracts/policy-vault && cargo test   # 18 contract tests
+cd contracts/policy-vault && cargo test   # 21 contract tests
 cd ../.. && bash scripts/deploy-testnet.sh  # deploy + enforcement demo
 TOLLGATE_KEEP_LIVE=1 bash scripts/deploy-testnet.sh
 TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run vault-demo
@@ -51,7 +54,11 @@ npm run dashboard           # http://localhost:4020 (fleet, live-indexed)
 - `contracts/policy-vault/` — Soroban contract (Rust, SDK 30). Vault holds
   funds; `spend` checks revoked → paused → expired → amount → per-tx cap →
   allowlist → window budget → velocity → balance, in that order, and the
-  first failure is the returned error code (1–11). The window is
+  first failure is the returned error code (1–12; #12 = allowlist over
+  the 64-merchant cap, duplicates deduped). Owner actions (deposit,
+  withdraw, pause/unpause, limit updates, allowlist edits) all emit
+  audit events, and an expiry ledger in the past is rejected at
+  construction and on update instead of bricking the vault. The window is
   ledger-based (~17,280 ledgers/day) and weighted-rolling: the previous
   window's spend decays linearly across the current one, so spending the
   full limit at a window boundary does not restore a full limit one
@@ -65,7 +72,8 @@ npm run dashboard           # http://localhost:4020 (fleet, live-indexed)
 - `src/policy.js` — off-chain policy mirror (default-deny allowlist).
 - `demo/x402-merchant.js` — 402 paid API settled through the vault:
   quote → policy-checked on-chain spend → retry with tx proof → resource.
-- `src/indexer.js` — event indexer: Soroban spend events + Horizon failed
+- `src/indexer.js` — event indexer: Soroban spend + owner audit events +
+  Horizon failed
   transactions (denials, with typed codes replayed via `check_spend`) +
   live policy/window/balance reads per vault.
 - `src/dashboard.js` — zero-dependency fleet dashboard (HTML + /api/fleet).

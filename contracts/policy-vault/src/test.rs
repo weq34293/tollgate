@@ -2,9 +2,9 @@ extern crate std;
 
 use super::*;
 use soroban_sdk::{
-    testutils::{Address as _, Ledger},
+    testutils::{Address as _, Events as _, Ledger},
     token::{StellarAssetClient, TokenClient},
-    Address, Env, Vec,
+    vec, Address, Env, IntoVal, Val, Vec,
 };
 
 const XLM: i128 = 10_000_000; // stroops
@@ -12,6 +12,7 @@ const XLM: i128 = 10_000_000; // stroops
 struct Fixture {
     env: Env,
     vault: PolicyVaultClient<'static>,
+    vault_id: Address,
     token: TokenClient<'static>,
     owner: Address,
     agent: Address,
@@ -54,6 +55,7 @@ fn setup() -> Fixture {
     Fixture {
         env,
         vault,
+        vault_id,
         token,
         owner,
         agent,
@@ -304,4 +306,171 @@ fn invalid_policy_rejected_at_construction() {
         )
     }));
     assert!(result.is_err());
+}
+
+fn merchants(env: &Env, n: u32) -> Vec<Address> {
+    let mut list = Vec::new(env);
+    for _ in 0..n {
+        list.push_back(Address::generate(env));
+    }
+    list
+}
+
+#[test]
+fn allowlist_cap_64_enforced_with_dedup() {
+    let f = setup(); // starts with 1 merchant
+    // Exactly 64 unique merchants is fine.
+    let full = merchants(&f.env, MAX_MERCHANTS);
+    f.vault.set_allowlist(&full);
+    assert_eq!(f.vault.get_allowlist().len(), MAX_MERCHANTS);
+    // A 65th new merchant via add_merchant is rejected...
+    let extra = Address::generate(&f.env);
+    assert_eq!(
+        f.vault.try_add_merchant(&extra),
+        Err(Ok(Error::AllowlistTooLarge))
+    );
+    // ...but re-adding an existing one is a no-op Ok even when full.
+    f.vault.add_merchant(&full.get(0).unwrap());
+    assert_eq!(f.vault.get_allowlist().len(), MAX_MERCHANTS);
+    // set_allowlist with 65 unique is rejected and keeps the old list.
+    let mut over = full.clone();
+    over.push_back(extra);
+    assert_eq!(
+        f.vault.try_set_allowlist(&over),
+        Err(Ok(Error::AllowlistTooLarge))
+    );
+    assert_eq!(f.vault.get_allowlist().len(), MAX_MERCHANTS);
+    // Duplicates don't count against the cap: 100 copies of one
+    // merchant dedupe to 1.
+    let mut dupes = Vec::new(&f.env);
+    for _ in 0..100 {
+        dupes.push_back(f.merchant.clone());
+    }
+    f.vault.set_allowlist(&dupes);
+    assert_eq!(f.vault.get_allowlist().len(), 1);
+    // 64 unique + duplicates of them still fits.
+    let mut with_dupes = full.clone();
+    with_dupes.push_back(full.get(0).unwrap());
+    with_dupes.push_back(full.get(1).unwrap());
+    f.vault.set_allowlist(&with_dupes);
+    assert_eq!(f.vault.get_allowlist().len(), MAX_MERCHANTS);
+}
+
+#[test]
+fn expires_ledger_in_past_rejected_at_construction_and_update() {
+    let f = setup(); // ledger 1_000
+    // update_limits: expiry at or before the current ledger is invalid,
+    // 0 (never) and future ledgers are fine.
+    assert_eq!(
+        f.vault.try_update_limits(&(2 * XLM), &(5 * XLM), &3, &1_000),
+        Err(Ok(Error::InvalidPolicy))
+    );
+    assert_eq!(
+        f.vault.try_update_limits(&(2 * XLM), &(5 * XLM), &3, &999),
+        Err(Ok(Error::InvalidPolicy))
+    );
+    f.vault.update_limits(&(2 * XLM), &(5 * XLM), &3, &1_001);
+    f.vault.update_limits(&(2 * XLM), &(5 * XLM), &3, &0);
+    // Constructor: same rule (register panics on constructor error).
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| l.sequence_number = 1_000);
+    let owner = Address::generate(&env);
+    let agent = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(owner.clone());
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        env.register(
+            PolicyVault,
+            (
+                owner.clone(),
+                agent.clone(),
+                sac.address(),
+                2 * XLM,
+                5 * XLM,
+                100u32,
+                3u32,
+                1_000u32, // == current ledger: already dead on arrival
+            ),
+        )
+    }));
+    assert!(result.is_err());
+    // A future expiry deploys fine.
+    env.register(
+        PolicyVault,
+        (owner, agent, sac.address(), 2 * XLM, 5 * XLM, 100u32, 3u32, 1_001u32),
+    );
+}
+
+/// Assert the last invocation emitted exactly one vault event with the
+/// given topics/data (token transfer events are filtered out).
+fn assert_vault_event(f: &Fixture, topics: Vec<Val>, data: Val) {
+    assert_eq!(
+        f.env.events().all().filter_by_contract(&f.vault_id),
+        vec![&f.env, (f.vault_id.clone(), topics, data)]
+    );
+}
+
+#[test]
+fn owner_actions_emit_audit_events() {
+    let f = setup(); // ledger 1_000, 1 merchant, 20 XLM deposited
+    f.vault.deposit(&XLM);
+    assert_vault_event(
+        &f,
+        vec![&f.env, symbol_short!("deposit").into_val(&f.env)],
+        (XLM, 1_000u32).into_val(&f.env),
+    );
+    f.vault.withdraw(&XLM);
+    assert_vault_event(
+        &f,
+        vec![&f.env, symbol_short!("withdraw").into_val(&f.env)],
+        (XLM, 1_000u32).into_val(&f.env),
+    );
+    f.vault.pause();
+    assert_vault_event(
+        &f,
+        vec![&f.env, symbol_short!("paused").into_val(&f.env)],
+        1_000u32.into_val(&f.env),
+    );
+    f.vault.unpause();
+    assert_vault_event(
+        &f,
+        vec![&f.env, symbol_short!("unpaused").into_val(&f.env)],
+        1_000u32.into_val(&f.env),
+    );
+    f.vault.update_limits(&(2 * XLM), &(5 * XLM), &3, &2_000);
+    assert_vault_event(
+        &f,
+        vec![&f.env, symbol_short!("limits").into_val(&f.env)],
+        (2 * XLM, 5 * XLM, 3u32, 2_000u32, 1_000u32).into_val(&f.env),
+    );
+    let second = Address::generate(&f.env);
+    f.vault.add_merchant(&second);
+    assert_vault_event(
+        &f,
+        vec![
+            &f.env,
+            symbol_short!("m_added").into_val(&f.env),
+            second.clone().into_val(&f.env),
+        ],
+        (2u32, 1_000u32).into_val(&f.env),
+    );
+    f.vault.remove_merchant(&second);
+    assert_vault_event(
+        &f,
+        vec![
+            &f.env,
+            symbol_short!("m_removed").into_val(&f.env),
+            second.into_val(&f.env),
+        ],
+        (1u32, 1_000u32).into_val(&f.env),
+    );
+    let mut list = Vec::new(&f.env);
+    list.push_back(f.merchant.clone());
+    list.push_back(f.stranger.clone());
+    f.vault.set_allowlist(&list);
+    assert_vault_event(
+        &f,
+        vec![&f.env, symbol_short!("allowlist").into_val(&f.env)],
+        (2u32, 1_000u32).into_val(&f.env),
+    );
 }

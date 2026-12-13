@@ -19,6 +19,7 @@ export const DENY_REASONS = {
   9: { code: "INSUFFICIENT_VAULT_BALANCE", message: "vault balance too low", fix: "ask the owner to top up the vault" },
   10: { code: "INVALID_POLICY", message: "invalid policy parameters", fix: "check policy limits" },
   11: { code: "ALLOWLIST_EMPTY", message: "allowlist is empty (default-deny)", fix: "ask the owner to allowlist a merchant first" },
+  12: { code: "ALLOWLIST_TOO_LARGE", message: "allowlist exceeds the 64-merchant cap", fix: "remove merchants or split agents across vaults (max 64 per vault)" },
 };
 
 /** XLM decimal string/number -> stroops BigInt, rejecting >7 decimals. */

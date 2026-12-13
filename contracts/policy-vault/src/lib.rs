@@ -34,6 +34,7 @@ pub enum Error {
     InsufficientVaultBalance = 9,
     InvalidPolicy = 10,
     AllowlistEmpty = 11,
+    AllowlistTooLarge = 12,
 }
 
 #[contracttype]
@@ -79,6 +80,11 @@ enum DataKey {
     Window,
     Allowlist,
 }
+
+/// Hard cap on allowlist size: `spend` scans the list linearly, so an
+/// unbounded list would let a fat-fingered (or hostile) owner config blow
+/// up every spend's fees and the instance storage footprint.
+pub const MAX_MERCHANTS: u32 = 64;
 
 const TTL_THRESHOLD: u32 = 17_280; // ~1 day
 const TTL_EXTEND_TO: u32 = 518_400; // ~30 days
@@ -228,6 +234,11 @@ impl PolicyVault {
         if per_tx_cap <= 0 || window_limit < per_tx_cap || window_ledgers == 0 {
             return Err(Error::InvalidPolicy);
         }
+        // Deploying an already-expired vault is a config error: reject it
+        // at construction instead of silently bricking every spend.
+        if expires_ledger != 0 && expires_ledger <= env.ledger().sequence() {
+            return Err(Error::InvalidPolicy);
+        }
         let policy = Policy {
             owner,
             agent,
@@ -273,6 +284,10 @@ impl PolicyVault {
             &env.current_contract_address(),
             &amount,
         );
+        env.events().publish(
+            (symbol_short!("deposit"),),
+            (amount, env.ledger().sequence()),
+        );
         bump_ttl(&env);
         Ok(())
     }
@@ -289,26 +304,58 @@ impl PolicyVault {
             return Err(Error::InsufficientVaultBalance);
         }
         client.transfer(&env.current_contract_address(), &policy.owner, &amount);
+        env.events().publish(
+            (symbol_short!("withdraw"),),
+            (amount, env.ledger().sequence()),
+        );
         bump_ttl(&env);
         Ok(())
     }
 
-    pub fn set_allowlist(env: Env, merchants: Vec<Address>) {
+    /// Replace the allowlist. Duplicates are dropped; more than
+    /// MAX_MERCHANTS unique merchants is rejected (AllowlistTooLarge)
+    /// and the previous list stays in place.
+    pub fn set_allowlist(env: Env, merchants: Vec<Address>) -> Result<(), Error> {
         let policy = load_policy(&env);
         policy.owner.require_auth();
-        env.storage().instance().set(&DataKey::Allowlist, &merchants);
+        let mut deduped = Vec::new(&env);
+        for m in merchants.iter() {
+            if !deduped.contains(&m) {
+                deduped.push_back(m);
+            }
+        }
+        if deduped.len() > MAX_MERCHANTS {
+            return Err(Error::AllowlistTooLarge);
+        }
+        let count = deduped.len();
+        env.storage().instance().set(&DataKey::Allowlist, &deduped);
+        env.events().publish(
+            (symbol_short!("allowlist"),),
+            (count, env.ledger().sequence()),
+        );
         bump_ttl(&env);
+        Ok(())
     }
 
-    pub fn add_merchant(env: Env, merchant: Address) {
+    /// Add one merchant. Re-adding an existing merchant is a no-op Ok
+    /// even when full; a new merchant past MAX_MERCHANTS is rejected.
+    pub fn add_merchant(env: Env, merchant: Address) -> Result<(), Error> {
         let policy = load_policy(&env);
         policy.owner.require_auth();
         let mut list = load_allowlist(&env);
         if !list.contains(&merchant) {
-            list.push_back(merchant);
+            if list.len() >= MAX_MERCHANTS {
+                return Err(Error::AllowlistTooLarge);
+            }
+            list.push_back(merchant.clone());
             env.storage().instance().set(&DataKey::Allowlist, &list);
         }
+        env.events().publish(
+            (symbol_short!("m_added"), merchant),
+            (list.len(), env.ledger().sequence()),
+        );
         bump_ttl(&env);
+        Ok(())
     }
 
     pub fn remove_merchant(env: Env, merchant: Address) {
@@ -321,7 +368,12 @@ impl PolicyVault {
                 next.push_back(m);
             }
         }
+        let count = next.len();
         env.storage().instance().set(&DataKey::Allowlist, &next);
+        env.events().publish(
+            (symbol_short!("m_removed"), merchant),
+            (count, env.ledger().sequence()),
+        );
         bump_ttl(&env);
     }
 
@@ -338,11 +390,24 @@ impl PolicyVault {
         if per_tx_cap <= 0 || window_limit < per_tx_cap {
             return Err(Error::InvalidPolicy);
         }
+        if expires_ledger != 0 && expires_ledger <= env.ledger().sequence() {
+            return Err(Error::InvalidPolicy);
+        }
         policy.per_tx_cap = per_tx_cap;
         policy.window_limit = window_limit;
         policy.max_txs_per_window = max_txs_per_window;
         policy.expires_ledger = expires_ledger;
         save_policy(&env, &policy);
+        env.events().publish(
+            (symbol_short!("limits"),),
+            (
+                per_tx_cap,
+                window_limit,
+                max_txs_per_window,
+                expires_ledger,
+                env.ledger().sequence(),
+            ),
+        );
         bump_ttl(&env);
         Ok(())
     }
@@ -364,6 +429,8 @@ impl PolicyVault {
         policy.owner.require_auth();
         policy.paused = true;
         save_policy(&env, &policy);
+        env.events()
+            .publish((symbol_short!("paused"),), env.ledger().sequence());
         bump_ttl(&env);
     }
 
@@ -372,6 +439,8 @@ impl PolicyVault {
         policy.owner.require_auth();
         policy.paused = false;
         save_policy(&env, &policy);
+        env.events()
+            .publish((symbol_short!("unpaused"),), env.ledger().sequence());
         bump_ttl(&env);
     }
 

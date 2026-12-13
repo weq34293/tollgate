@@ -70,3 +70,26 @@ test("summarizeFleet aggregates spends, denials, budget left", () => {
   assert.equal(totals.denials, 2);
   assert.equal(vaults[0].budgetRemaining, 30000000n);
 });
+
+test("decodeEvent parses owner audit events, foreign events stay null", () => {
+  const mk = (action, topics2, value, types) => ({
+    contractId: VAULT,
+    topic: [StellarSdk.nativeToScVal(action, { type: "symbol" }), ...topics2]
+      .map((v) => v.toXDR("base64")),
+    value: StellarSdk.nativeToScVal(value, { type: types }).toXDR("base64"),
+    ledger: 6224400, txHash: "cd".repeat(32), ledgerClosedAt: "2026-12-13T00:00:00Z",
+  });
+  const paused = decodeEvent(mk("paused", [], 6224400, "u32"));
+  assert.equal(paused.kind, "owner");
+  assert.equal(paused.action, "paused");
+  assert.equal(paused.ledger, 6224400);
+  const added = decodeEvent(mk("m_added",
+    [StellarSdk.Address.fromString(MERCHANT).toScVal()], [3, 6224401], ["u32", "u32"]));
+  assert.equal(added.kind, "owner");
+  assert.equal(added.merchant, MERCHANT);
+  assert.deepEqual(added.data, [3, 6224401]);
+  const deposit = decodeEvent(mk("deposit", [], [200000000n, 6224402], ["i128", "u32"]));
+  assert.equal(deposit.action, "deposit");
+  assert.equal(deposit.data[0], 200000000n);
+  assert.equal(decodeEvent(mk("transfer", [], 1n, "i128")), null);
+});

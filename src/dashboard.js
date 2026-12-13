@@ -31,6 +31,8 @@ function vaultCard(v) {
   const rows = [
     ...v.events.filter((e) => e.kind === "spend").map((e) => ({
       ledger: e.ledger, html: `✅ spend <b>${amt(e.amount, v.asset)}</b> → ${short(e.to)} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
+    ...v.events.filter((e) => e.kind === "owner").map((e) => ({
+      ledger: e.ledger, html: `🛠 owner ${esc(e.action)}${e.merchant ? ` ${short(e.merchant)}` : ""} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
     ...v.denials.map((d) => ({
       ledger: d.ledger, html: `🚫 denied <b>${amt(d.amount, v.asset)}</b> → ${short(d.to)} · ${esc(d.reason?.code ?? "DENIED")} · <a href="${explorerTx(d.txHash)}">tx</a>` })),
   ].sort((a, b) => b.ledger - a.ledger).slice(0, 8);
@@ -41,7 +43,7 @@ function vaultCard(v) {
     (${pct}%) · budget left <b>${amt(v.budgetRemaining, v.asset)}</b> · vault balance <b>${amt(v.state.balance, v.asset)}</b>
     · allowlist ${v.state.allowlist.length} merchant(s) · txs this window ${w.tx_count}${p.max_txs_per_window ? `/${p.max_txs_per_window}` : ""}</p>
   <div class=bar><div style="width:${Math.min(100, pct)}%"></div></div>` : "<p>state unavailable</p>"}
-  <p>${v.spendCount} spends (${amt(v.spentTotal, v.asset)} total) · ${v.denialCount} denials indexed</p>
+  <p>${v.spendCount} spends (${amt(v.spentTotal, v.asset)} total) · ${v.denialCount} denials indexed · ${v.ownerActionCount ?? 0} owner actions</p>
   ${rows.map((r) => `<p class=row>${r.html}</p>`).join("") || "<p class=row>no activity indexed yet</p>"}
   </div>`;
 }

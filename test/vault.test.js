@@ -14,7 +14,8 @@ test("rejects more than 7 decimals and junk", () => {
   assert.throws(() => toStroops("-1"));
 });
 test("every contract error code has a machine-readable reason", () => {
-  for (let i = 1; i <= 11; i++) {
-    assert.ok(DENY_REASONS[i].code && DENY_REASONS[i].fix, `code ${i}`);
+  for (let i = 1; i <= 12; i++) {
+    assert.ok(DENY_REASONS[i].code && DENY_REASONS[i].message && DENY_REASONS[i].fix, `code ${i}`);
   }
+  assert.equal(DENY_REASONS[12].code, "ALLOWLIST_TOO_LARGE");
 });

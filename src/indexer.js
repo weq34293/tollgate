@@ -1,7 +1,9 @@
 // Tollgate event indexer: real testnet data, no fixtures.
 //
 // Two on-chain sources, merged per vault:
-//  1. Soroban RPC getEvents — successful `spend` / `revoked` contract events.
+//  1. Soroban RPC getEvents — successful `spend` / `revoked` events plus
+//     owner audit events (paused/unpaused/limits/allowlist/m_added/
+//     m_removed/deposit/withdraw), so the fleet view has a full trail.
 //  2. Horizon account transactions (include_failed) — denied spends never
 //     emit events (the tx fails), so denials are recovered by decoding the
 //     agent's failed invokeHostFunction transactions and their error code.
@@ -13,7 +15,13 @@ import { DENY_REASONS, SOROBAN_RPC } from "./vault.js";
 export const HORIZON = "https://horizon-testnet.stellar.org";
 const rpc = new StellarSdk.rpc.Server(SOROBAN_RPC);
 
-/** Decode one RPC event into a spend/revoked record, or null. */
+/** Owner audit-event topics emitted by the vault (see lib.rs). */
+export const OWNER_EVENTS = new Set([
+  "paused", "unpaused", "limits", "allowlist",
+  "m_added", "m_removed", "deposit", "withdraw",
+]);
+
+/** Decode one RPC event into a spend/revoked/owner record, or null. */
 const contractIdOf = (ev) => typeof ev.contractId === "string"
   ? ev.contractId
   : StellarSdk.StrKey.encodeContract(Buffer.from(ev.contractId._id));
@@ -34,10 +42,21 @@ export function decodeEvent(ev) {
   if (topics[0] === "revoked") {
     return { kind: "revoked", contractId: contractIdOf(ev), ledger: ev.ledger, txHash: ev.txHash, at: ev.ledgerClosedAt ?? null };
   }
+  if (OWNER_EVENTS.has(topics[0])) {
+    // Data is (key values..., ledger), or a bare ledger for pause/unpause.
+    const data = native(ev.value);
+    const ledger = Array.isArray(data) ? data[data.length - 1] : data;
+    return {
+      kind: "owner", action: topics[0], contractId: contractIdOf(ev),
+      merchant: topics[1] ?? null, data,
+      ledger: Number(ledger ?? ev.ledger), txHash: ev.txHash,
+      at: ev.ledgerClosedAt ?? null,
+    };
+  }
   return null;
 }
 
-/** All spend/revoked events for the given vaults within RPC retention. */
+/** All spend/revoked/owner events for the vaults within RPC retention. */
 export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000 } = {}) {
   const latest = await rpc.getLatestLedger();
   const startLedger = Math.max(1, latest.sequence - lookbackLedgers);
@@ -159,17 +178,19 @@ export async function fetchVaultState({ contractId, agent }) {
 
 /** Pure aggregation: one screen of fleet truth from indexed records. */
 export function summarizeFleet(vaults) {
-  const totals = { agents: vaults.length, spent: 0n, spends: 0, denials: 0, revoked: 0 };
+  const totals = { agents: vaults.length, spent: 0n, spends: 0, denials: 0, revoked: 0, ownerActions: 0 };
   for (const v of vaults) {
     v.spentTotal = v.events.filter((e) => e.kind === "spend")
       .reduce((s, e) => s + e.amount, 0n);
     v.spendCount = v.events.filter((e) => e.kind === "spend").length;
     v.denialCount = v.denials.length;
+    v.ownerActionCount = v.events.filter((e) => e.kind === "owner").length;
     v.budgetRemaining = v.state
       ? BigInt(v.state.policy.window_limit) - BigInt(v.state.window.effective_spent ?? v.state.window.spent) : null;
     totals.spent += v.spentTotal;
     totals.spends += v.spendCount;
     totals.denials += v.denialCount;
+    totals.ownerActions += v.ownerActionCount;
     if (v.state?.policy.revoked) totals.revoked += 1;
   }
   return totals;
