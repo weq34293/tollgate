@@ -7,6 +7,7 @@ import { toStroops } from "./vault.js";
 /**
  * policy: { perTxCap, windowLimit, windowLedgers, maxTxsPerWindow,
  *           allowlist: [address], expiresLedger, startLedger,
+ *           merchantCaps?: { [address]: capXlm },  // sub-budgets, 0 = none
  *           owner?, agent?, vault?, token? }  // self-dealing guard
  * amounts in XLM decimal. traffic: [{ to, amount, ledger, label? }]
  * Returns per-payment verdicts + summary by denial code.
@@ -23,6 +24,28 @@ export function simulate(policy, traffic) {
   const verdicts = [];
   const byCode = {};
   let totalSpent = 0n;
+  // Per-merchant sub-budgets + buckets, mirroring the contract: every
+  // successful spend records into the merchant's bucket cap or no cap
+  // (so a cap in the policy counts earlier traffic), buckets decay
+  // with the same weighted two-bucket rule, and a bucket's roll is
+  // only persisted by a successful spend — a denial leaves the
+  // stored bucket untouched, exactly like a failed on-chain tx.
+  const merchantCaps = new Map(Object.entries(policy.merchantCaps ?? {})
+    .map(([addr, cap]) => [addr, toStroops(cap)]));
+  const merchantBuckets = new Map(); // addr -> {start, spent, prevSpent}
+  const rolledMerchant = (addr, ledger) => {
+    const b = merchantBuckets.get(addr)
+      ?? { start: windowStart, spent: 0n, prevSpent: 0n };
+    let { start, spent: mSpent, prevSpent: mPrev } = b;
+    if (ledger >= start + 2 * policy.windowLedgers) {
+      start = ledger; mSpent = 0n; mPrev = 0n;
+    } else if (ledger >= start + policy.windowLedgers) {
+      start += policy.windowLedgers; mPrev = mSpent; mSpent = 0n;
+    }
+    const mRemaining = W - BigInt(Math.min(ledger - start, policy.windowLedgers));
+    const effective = mSpent + (mPrev * mRemaining + W - 1n) / W;
+    return { start, spent: mSpent, prevSpent: mPrev, effective };
+  };
 
   for (const p of traffic) {
     const amount = toStroops(p.amount);
@@ -51,6 +74,11 @@ export function simulate(policy, traffic) {
     else if (!policy.allowlist?.length) code = "ALLOWLIST_EMPTY";
     else if (!policy.allowlist.includes(p.to)) code = "MERCHANT_NOT_ALLOWED";
     else if (effectiveSpent + amount > limit) code = "WINDOW_BUDGET_EXCEEDED";
+    // Merchant sub-budget after the global window, before velocity —
+    // same position as the contract's validate().
+    else if ((merchantCaps.get(p.to) ?? 0n) > 0n
+      && rolledMerchant(p.to, p.ledger).effective + amount > merchantCaps.get(p.to))
+      code = "MERCHANT_CAP_EXCEEDED";
     else if (policy.maxTxsPerWindow && effectiveTx >= policy.maxTxsPerWindow)
       code = "VELOCITY_EXCEEDED";
 
@@ -60,6 +88,12 @@ export function simulate(policy, traffic) {
     } else {
       spent += amount;
       txCount += 1;
+      const bucket = rolledMerchant(p.to, p.ledger);
+      merchantBuckets.set(p.to, {
+        start: bucket.start,
+        spent: bucket.spent + amount,
+        prevSpent: bucket.prevSpent,
+      });
       totalSpent += amount;
       verdicts.push({ ...p, allowed: true });
     }

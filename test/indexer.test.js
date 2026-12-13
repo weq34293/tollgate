@@ -115,3 +115,23 @@ test("decodeEvent parses agent_rot owner event (new agent topic, old agent data)
   assert.deepEqual(rot.data, [OLD_AGENT, 6224500]);
   assert.equal(rot.ledger, 6224500);
 });
+
+test("decodeEvent parses m_cap owner event (merchant topic, cap data)", () => {
+  const mk = (value) => ({
+    contractId: VAULT,
+    topic: [
+      StellarSdk.nativeToScVal("m_cap", { type: "symbol" }),
+      StellarSdk.Address.fromString(MERCHANT).toScVal(),
+    ].map((v) => v.toXDR("base64")),
+    value: StellarSdk.nativeToScVal(value, { type: ["i128", "u32"] }).toXDR("base64"),
+    ledger: 6224600, txHash: "12".repeat(32), ledgerClosedAt: "2026-12-13T00:00:00Z",
+  });
+  const set = decodeEvent(mk([20000000n, 6224600]));
+  assert.equal(set.kind, "owner");
+  assert.equal(set.action, "m_cap");
+  assert.equal(set.merchant, MERCHANT);
+  assert.equal(set.cap, 20000000n);
+  assert.equal(set.ledger, 6224600);
+  const cleared = decodeEvent(mk([0n, 6224601]));
+  assert.equal(cleared.cap, 0n);
+});

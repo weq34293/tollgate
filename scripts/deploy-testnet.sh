@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Deploy policy-vault to Stellar testnet and run the enforcement demo:
-# compliant spend lands on-chain; over-cap, stranger, over-window and
-# post-revoke spends are denied by the contract itself.
+# compliant spend lands on-chain; over-cap, stranger, self-dealing,
+# merchant-sub-budget, over-window and post-revoke spends are denied
+# by the contract itself.
 # Writes demo/vault-deployment.json (ids + tx hashes, no secrets).
 set -euo pipefail
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
@@ -50,10 +51,22 @@ invoke --source tollgate-agent -- spend --to "$AGENT" --amount 1000000 || echo "
 echo "3c) owner tries allowlisting the agent — contract must deny #13, list unchanged"
 invoke --source tollgate-owner -- set_allowlist --merchants "[\"$MERCHANT\",\"$AGENT\"]" || echo "   denied as expected (self-dealing)"
 
+echo "3d) owner sets merchant sub-budget 2 XLM (1.5 already spent counts against it)"
+invoke --source tollgate-owner -- set_merchant_cap --merchant "$MERCHANT" --cap 20000000 >/dev/null
+echo "3e) agent tries 1 XLM more to that merchant — global window has room"
+echo "    (1.5 + 1 = 2.5 of 5), merchant cap must deny #14"
+if invoke --source tollgate-agent -- spend --to "$MERCHANT" --amount 10000000; then
+  echo "ERROR: merchant-cap spend was not denied"; exit 1
+else
+  echo "   denied as expected (merchant cap #14)"
+fi
+
 if [ "${TOLLGATE_KEEP_LIVE:-0}" = "1" ]; then
   echo "4) skipped window-fill (vault left with budget for JS demo)"
 else
-  echo "4) agent spends 2 + 1.5 XLM (window total exactly 5), next stroop denied"
+  echo "4) owner clears the merchant cap, agent spends 2 + 1.5 XLM"
+  echo "   (window total exactly 5), next stroop denied"
+  invoke --source tollgate-owner -- set_merchant_cap --merchant "$MERCHANT" --cap 0 >/dev/null
   invoke --source tollgate-agent -- spend --to "$MERCHANT" --amount 20000000 >/dev/null
   invoke --source tollgate-agent -- spend --to "$MERCHANT" --amount 15000000 >/dev/null
   invoke --source tollgate-agent -- spend --to "$MERCHANT" --amount 1 || echo "   denied as expected (window)"
@@ -67,9 +80,13 @@ else
   invoke --source tollgate-agent -- spend --to "$MERCHANT" --amount 1000000 || echo "   denied as expected (revoked)"
 fi
 
+echo "merchant cap (stroops):"; invoke --source tollgate-owner -- get_merchant_cap --merchant "$MERCHANT"
+echo "merchant window state:"; invoke --source tollgate-owner -- merchant_window_state --merchant "$MERCHANT"
 echo "window state:"; invoke --source tollgate-owner -- window_state
 echo "vault balance (stroops):"; invoke --source tollgate-owner -- vault_balance
 
+MERCHANT_CAP=0
+[ "${TOLLGATE_KEEP_LIVE:-0}" = "1" ] && MERCHANT_CAP=20000000
 mkdir -p demo
 cat > demo/vault-deployment.json <<EOF
 {
@@ -80,7 +97,7 @@ cat > demo/vault-deployment.json <<EOF
   "agent": "$AGENT",
   "merchant": "$MERCHANT",
   "stranger": "$STRANGER",
-  "policy": { "perTxCapStroops": 20000000, "windowLimitStroops": 50000000, "windowLedgers": 17280, "maxTxsPerWindow": 10 },
+  "policy": { "perTxCapStroops": 20000000, "windowLimitStroops": 50000000, "windowLedgers": 17280, "maxTxsPerWindow": 10, "merchantCapStroops": $MERCHANT_CAP },
   "explorer": "https://stellar.expert/explorer/testnet/contract/$VAULT",
   "deployedAt": "$(date -u +%FT%TZ)"
 }

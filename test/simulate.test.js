@@ -51,3 +51,42 @@ test("self-dealing denied after cap, before allowlist", () => {
   const legacy = simulate(P, [{ to: "GAGENT", amount: 1, ledger: 1000 }]);
   assert.equal(legacy.byCode.MERCHANT_NOT_ALLOWED, 1);
 });
+test("merchant sub-budget denies one merchant while global has room", () => {
+  const Q = { ...P, allowlist: ["GM", "G2"], merchantCaps: { GM: 1 } };
+  const r = simulate(Q, [
+    { to: "GM", amount: 1, ledger: 1000 },   // exactly at sub-budget
+    { to: "GM", amount: 0.1, ledger: 1001 }, // #14: global only 1/5 used
+    { to: "G2", amount: 2, ledger: 1002 },   // other merchant unaffected
+    { to: "G2", amount: 2, ledger: 1003 },   // global window now full (5)
+    { to: "GM", amount: 0.1, ledger: 1004 }, // global checked before merchant
+  ]);
+  assert.equal(r.allowed, 3);
+  assert.deepEqual(r.byCode, { MERCHANT_CAP_EXCEEDED: 1, WINDOW_BUDGET_EXCEEDED: 1 });
+  // Cap 0 = no sub-budget (global window only), as on-chain.
+  const uncapped = simulate({ ...P, merchantCaps: { GM: 0 } }, [
+    { to: "GM", amount: 2, ledger: 1000 },
+    { to: "GM", amount: 2, ledger: 1001 },
+    { to: "GM", amount: 1, ledger: 1002 },
+  ]);
+  assert.equal(uncapped.allowed, 3);
+  // Merchant cap is checked before velocity, mirroring validate().
+  const vel = simulate({ ...P, merchantCaps: { GM: 0.3 } }, [
+    { to: "GM", amount: 0.1, ledger: 1000 },
+    { to: "GM", amount: 0.1, ledger: 1001 },
+    { to: "GM", amount: 0.1, ledger: 1002 },
+    { to: "GM", amount: 0.1, ledger: 1003 }, // cap and velocity both full
+  ]);
+  assert.deepEqual(vel.byCode, { MERCHANT_CAP_EXCEEDED: 1 });
+});
+test("merchant bucket decays with the rolling window", () => {
+  const Q = { ...P, merchantCaps: { GM: 2 } };
+  const r = simulate(Q, [
+    { to: "GM", amount: 2, ledger: 1000 },
+    { to: "GM", amount: 0.1, ledger: 1001 }, // sub-budget full
+    { to: "GM", amount: 0.1, ledger: 1100 }, // boundary: prev counts in full
+    { to: "GM", amount: 1, ledger: 1150 },   // half decayed: quota back
+    { to: "GM", amount: 0.1, ledger: 1151 }, // full again (1 + decayed 1)
+  ]);
+  assert.equal(r.allowed, 2);
+  assert.deepEqual(r.byCode, { MERCHANT_CAP_EXCEEDED: 3 });
+});

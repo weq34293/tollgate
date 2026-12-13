@@ -21,6 +21,7 @@ export const DENY_REASONS = {
   11: { code: "ALLOWLIST_EMPTY", message: "allowlist is empty (default-deny)", fix: "ask the owner to allowlist a merchant first" },
   12: { code: "ALLOWLIST_TOO_LARGE", message: "allowlist exceeds the 64-merchant cap", fix: "remove merchants or split agents across vaults (max 64 per vault)" },
   13: { code: "SELF_DEALING", message: "payee is the agent, owner, vault, or token contract (self-dealing)", fix: "pay an independent allowlisted merchant; the agent can never pay itself or the owner" },
+  14: { code: "MERCHANT_CAP_EXCEEDED", message: "merchant sub-budget for this window exceeded", fix: "pay a different merchant, spend less, or wait for the window to roll" },
 };
 
 /** XLM decimal string/number -> stroops BigInt, rejecting >7 decimals. */
@@ -102,6 +103,43 @@ export async function rotateAgent({ contractId, ownerKeypair, newAgent }) {
     args: [addr(newAgent)],
     signer: ownerKeypair,
   });
+}
+
+/** Owner sets (or clears, capXlm "0") one merchant's rolling-window
+ *  sub-budget inside the global window budget: no single merchant can
+ *  eat the whole window. Spends already made this window count
+ *  against a newly set/lowered cap. Cap on the agent/owner/vault/
+ *  token is #13 SELF_DEALING. Same return shape as rotateAgent. */
+export async function setMerchantCap({ contractId, ownerKeypair, merchant, capXlm }) {
+  return invoke({
+    contractId,
+    method: "set_merchant_cap",
+    args: [addr(merchant), i128(toStroops(capXlm))],
+    signer: ownerKeypair,
+  });
+}
+
+/** Read a merchant's sub-budget cap via simulation (no signing):
+ *  {ok:true, capStroops: BigInt, capXlm: string}; 0 = no cap.
+ *  Throws on vaults deployed before merchant caps existed (no such
+ *  method) — callers indexing old vaults should catch and treat as
+ *  no caps. sourceAccount is any funded public key for the sim tx. */
+export async function getMerchantCap({ contractId, merchant, sourceAccount }) {
+  const account = await rpc.getAccount(sourceAccount);
+  const contract = new StellarSdk.Contract(contractId);
+  const tx = new StellarSdk.TransactionBuilder(account, {
+    fee: StellarSdk.BASE_FEE,
+    networkPassphrase: StellarSdk.Networks.TESTNET,
+  })
+    .addOperation(contract.call("get_merchant_cap", addr(merchant)))
+    .setTimeout(60)
+    .build();
+  const sim = await rpc.simulateTransaction(tx);
+  if (StellarSdk.rpc.Api.isSimulationError(sim)) {
+    throw new Error(`simulation failed: ${sim.error}`);
+  }
+  const capStroops = BigInt(StellarSdk.scValToNative(sim.result.retval));
+  return { ok: true, capStroops, capXlm: fromStroops(capStroops) };
 }
 
 export class VaultClient {

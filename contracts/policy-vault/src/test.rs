@@ -640,3 +640,231 @@ fn rotate_agent_removes_new_agent_from_allowlist() {
     // Normal merchant spend unaffected.
     f.vault.spend(&f.merchant, &XLM);
 }
+
+#[test]
+fn merchant_cap_denies_one_merchant_while_global_budget_has_room() {
+    let f = setup(); // per-tx 2, global window 5 XLM, merchant allowlisted
+    assert_eq!(f.vault.get_merchant_cap(&f.merchant), 0); // no cap by default
+    f.vault.set_merchant_cap(&f.merchant, &XLM);
+    assert_vault_event(
+        &f,
+        vec![
+            &f.env,
+            symbol_short!("m_cap").into_val(&f.env),
+            f.merchant.clone().into_val(&f.env),
+        ],
+        (XLM, 1_000u32).into_val(&f.env),
+    );
+    assert_eq!(f.vault.get_merchant_cap(&f.merchant), XLM);
+    f.vault.spend(&f.merchant, &XLM); // exactly at the sub-budget: passes
+    // One stroop more: merchant cap denies (#14) even though the
+    // global window (1 XLM of 5) has plenty of room.
+    assert_eq!(
+        f.vault.try_spend(&f.merchant, &1),
+        Err(Ok(Error::MerchantCapExceeded))
+    );
+    assert_eq!(
+        f.vault.try_check_spend(&f.merchant, &1),
+        Err(Ok(Error::MerchantCapExceeded))
+    );
+    // The sub-budget is per-merchant: another merchant still spends.
+    f.vault.add_merchant(&f.stranger);
+    f.vault.spend(&f.stranger, &(2 * XLM));
+    // Order: once the global window is full, #7 wins over #14.
+    f.vault.spend(&f.stranger, &(2 * XLM)); // global total now 5 XLM
+    assert_eq!(
+        f.vault.try_spend(&f.merchant, &1),
+        Err(Ok(Error::WindowBudgetExceeded))
+    );
+}
+
+#[test]
+fn merchant_cap_set_mid_window_counts_already_spent() {
+    let f = setup();
+    // Spend first with no cap at all: the bucket still records it.
+    f.vault.spend(&f.merchant, &(3 * XLM / 2));
+    assert_eq!(f.vault.merchant_window_state(&f.merchant).effective_spent, 3 * XLM / 2);
+    // Setting the cap afterwards cannot be bypassed by the earlier
+    // spend: 1.5 already taken of a 2 XLM sub-budget.
+    f.vault.set_merchant_cap(&f.merchant, &(2 * XLM));
+    assert_eq!(
+        f.vault.try_spend(&f.merchant, &(3 * XLM / 5)),
+        Err(Ok(Error::MerchantCapExceeded))
+    );
+    f.vault.spend(&f.merchant, &(XLM / 2)); // lands exactly on the cap
+    // Lowering the cap below what is already spent denies immediately.
+    f.vault.set_merchant_cap(&f.merchant, &XLM);
+    assert_eq!(
+        f.vault.try_spend(&f.merchant, &1),
+        Err(Ok(Error::MerchantCapExceeded))
+    );
+}
+
+#[test]
+fn merchant_cap_zero_clears_the_sub_budget() {
+    let f = setup();
+    f.vault.set_merchant_cap(&f.merchant, &XLM);
+    f.vault.spend(&f.merchant, &XLM);
+    assert_eq!(
+        f.vault.try_spend(&f.merchant, &1),
+        Err(Ok(Error::MerchantCapExceeded))
+    );
+    f.vault.set_merchant_cap(&f.merchant, &0);
+    assert_eq!(f.vault.get_merchant_cap(&f.merchant), 0);
+    // Global window still applies, but the merchant cap no longer does.
+    f.vault.spend(&f.merchant, &(2 * XLM));
+    assert_eq!(f.vault.window_state().spent, 3 * XLM);
+}
+
+#[test]
+fn remove_and_readd_merchant_clears_cap_but_keeps_spent_bucket() {
+    let f = setup();
+    f.vault.set_merchant_cap(&f.merchant, &(2 * XLM));
+    f.vault.spend(&f.merchant, &(3 * XLM / 2));
+    f.vault.remove_merchant(&f.merchant);
+    assert_eq!(f.vault.get_merchant_cap(&f.merchant), 0); // cap cleared
+    f.vault.add_merchant(&f.merchant);
+    // Uncapped spend after re-adding still records into the old bucket.
+    f.vault.spend(&f.merchant, &(2 * XLM / 5)); // bucket now 1.9 XLM
+    f.vault.set_merchant_cap(&f.merchant, &(2 * XLM));
+    // Remove/re-add did not launder the 1.9 XLM already taken.
+    assert_eq!(
+        f.vault.try_spend(&f.merchant, &(XLM / 5)),
+        Err(Ok(Error::MerchantCapExceeded))
+    );
+    f.vault.spend(&f.merchant, &(XLM / 10)); // exactly to the cap: passes
+}
+
+#[test]
+fn set_allowlist_removal_clears_cap_but_keeps_spent_bucket() {
+    let f = setup();
+    f.vault.set_merchant_cap(&f.merchant, &(2 * XLM));
+    f.vault.spend(&f.merchant, &(3 * XLM / 2));
+    // Replace the list without the merchant: cap cleared...
+    let mut list = Vec::new(&f.env);
+    list.push_back(f.stranger.clone());
+    f.vault.set_allowlist(&list);
+    assert_eq!(f.vault.get_merchant_cap(&f.merchant), 0);
+    // ...but the bucket survives, so re-adding + re-capping still
+    // counts the 1.5 XLM taken before removal.
+    let mut back = Vec::new(&f.env);
+    back.push_back(f.merchant.clone());
+    f.vault.set_allowlist(&back);
+    f.vault.set_merchant_cap(&f.merchant, &(2 * XLM));
+    assert_eq!(
+        f.vault.try_spend(&f.merchant, &(3 * XLM / 5)),
+        Err(Ok(Error::MerchantCapExceeded))
+    );
+    f.vault.spend(&f.merchant, &(XLM / 2));
+}
+
+#[test]
+fn set_merchant_cap_rejects_self_dealing_and_negative() {
+    let f = setup();
+    for bad in [&f.agent, &f.owner, &f.vault_id, &f.token_id] {
+        assert_eq!(
+            f.vault.try_set_merchant_cap(bad, &XLM),
+            Err(Ok(Error::SelfDealing))
+        );
+        // Even clearing (cap = 0) a self-dealing address is rejected:
+        // such a cap can never legitimately exist.
+        assert_eq!(
+            f.vault.try_set_merchant_cap(bad, &0),
+            Err(Ok(Error::SelfDealing))
+        );
+        assert_eq!(f.vault.get_merchant_cap(bad), 0);
+    }
+    assert_eq!(
+        f.vault.try_set_merchant_cap(&f.merchant, &-1),
+        Err(Ok(Error::InvalidPolicy))
+    );
+    assert_eq!(f.vault.get_merchant_cap(&f.merchant), 0);
+    // A cap may be pre-configured before the merchant is allowlisted.
+    f.vault.set_merchant_cap(&f.stranger, &XLM);
+    assert_eq!(f.vault.get_merchant_cap(&f.stranger), XLM);
+}
+
+#[test]
+fn merchant_bucket_decays_with_the_rolling_window() {
+    let f = setup(); // window 100 ledgers
+    f.vault.set_merchant_cap(&f.merchant, &(2 * XLM));
+    f.vault.spend(&f.merchant, &(2 * XLM));
+    assert_eq!(
+        f.vault.try_spend(&f.merchant, &1),
+        Err(Ok(Error::MerchantCapExceeded))
+    );
+    // At the boundary the previous window still counts in full: no
+    // sub-budget reset one ledger later.
+    f.env.ledger().with_mut(|l| l.sequence_number += 100);
+    assert_eq!(f.vault.merchant_window_state(&f.merchant).effective_spent, 2 * XLM);
+    assert_eq!(
+        f.vault.try_spend(&f.merchant, &1),
+        Err(Ok(Error::MerchantCapExceeded))
+    );
+    // Halfway through, half has decayed: 1 XLM of quota is back.
+    f.env.ledger().with_mut(|l| l.sequence_number += 50);
+    assert_eq!(f.vault.merchant_window_state(&f.merchant).effective_spent, XLM);
+    f.vault.spend(&f.merchant, &XLM);
+    assert_eq!(
+        f.vault.try_spend(&f.merchant, &1),
+        Err(Ok(Error::MerchantCapExceeded))
+    );
+    // Two full windows later the bucket has fully decayed.
+    f.env.ledger().with_mut(|l| l.sequence_number += 200);
+    assert_eq!(f.vault.merchant_window_state(&f.merchant).effective_spent, 0);
+    f.vault.spend(&f.merchant, &(2 * XLM));
+}
+
+#[test]
+fn merchant_cap_checked_before_velocity_and_check_spend_mirrors() {
+    let f = setup(); // max 3 txs per window
+    for _ in 0..3 {
+        f.vault.spend(&f.merchant, &(XLM / 10));
+    }
+    f.vault.set_merchant_cap(&f.merchant, &(3 * XLM / 10));
+    // Both merchant cap and velocity would deny; cap is checked first.
+    assert_eq!(
+        f.vault.try_spend(&f.merchant, &(XLM / 10)),
+        Err(Ok(Error::MerchantCapExceeded))
+    );
+    assert_eq!(
+        f.vault.try_check_spend(&f.merchant, &(XLM / 10)),
+        Err(Ok(Error::MerchantCapExceeded))
+    );
+    // Raising the cap exposes the velocity denial underneath, and a
+    // passing check_spend moves no money and records nothing.
+    f.vault.set_merchant_cap(&f.merchant, &(2 * XLM));
+    assert_eq!(
+        f.vault.try_check_spend(&f.merchant, &(XLM / 10)),
+        Err(Ok(Error::VelocityExceeded))
+    );
+    f.vault.update_limits(&(2 * XLM), &(5 * XLM), &0, &0);
+    assert_eq!(f.vault.check_spend(&f.merchant, &XLM), ());
+    assert_eq!(f.token.balance(&f.merchant), 3 * XLM / 10);
+    assert_eq!(f.vault.merchant_window_state(&f.merchant).spent, 3 * XLM / 10);
+}
+
+#[test]
+fn rotate_agent_clears_new_agents_merchant_cap_but_keeps_bucket() {
+    let f = setup();
+    let second = Address::generate(&f.env);
+    f.vault.add_merchant(&second);
+    f.vault.set_merchant_cap(&second, &(2 * XLM));
+    f.vault.spend(&second, &(3 * XLM / 2));
+    // Rotating the agent key to a capped merchant clears its cap
+    // (and removes it from the allowlist, as before).
+    f.vault.rotate_agent(&second);
+    assert_eq!(f.vault.get_merchant_cap(&second), 0);
+    assert_eq!(f.vault.get_allowlist().len(), 1);
+    // Bucket retained: rotate away, re-add as merchant, re-cap —
+    // the 1.5 XLM taken before rotation still counts.
+    let third = Address::generate(&f.env);
+    f.vault.rotate_agent(&third);
+    f.vault.add_merchant(&second);
+    f.vault.set_merchant_cap(&second, &(2 * XLM));
+    assert_eq!(
+        f.vault.try_spend(&second, &(3 * XLM / 5)),
+        Err(Ok(Error::MerchantCapExceeded))
+    );
+    f.vault.spend(&second, &(XLM / 2));
+}

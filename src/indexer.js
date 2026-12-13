@@ -3,7 +3,7 @@
 // Two on-chain sources, merged per vault:
 //  1. Soroban RPC getEvents — successful `spend` / `revoked` events plus
 //     owner audit events (paused/unpaused/limits/allowlist/m_added/
-//     m_removed/deposit/withdraw/agent_rot), so the fleet view has a
+//     m_removed/m_cap/deposit/withdraw/agent_rot), so the fleet view has a
 //     full trail.
 //  2. Horizon account transactions (include_failed) — denied spends never
 //     emit events (the tx fails), so denials are recovered by decoding the
@@ -19,7 +19,7 @@ const rpc = new StellarSdk.rpc.Server(SOROBAN_RPC);
 /** Owner audit-event topics emitted by the vault (see lib.rs). */
 export const OWNER_EVENTS = new Set([
   "paused", "unpaused", "limits", "allowlist",
-  "m_added", "m_removed", "deposit", "withdraw", "agent_rot",
+  "m_added", "m_removed", "m_cap", "deposit", "withdraw", "agent_rot",
 ]);
 
 /** Decode one RPC event into a spend/revoked/owner record, or null. */
@@ -49,9 +49,11 @@ export function decodeEvent(ev) {
     const ledger = Array.isArray(data) ? data[data.length - 1] : data;
     return {
       kind: "owner", action: topics[0], contractId: contractIdOf(ev),
-      // topics[1] is a merchant for m_added/m_removed, the new agent
-      // for agent_rot (whose data is [old_agent, ledger]).
+      // topics[1] is a merchant for m_added/m_removed/m_cap, the new
+      // agent for agent_rot (whose data is [old_agent, ledger]).
+      // m_cap data is [cap, ledger]; cap 0 = sub-budget cleared.
       merchant: topics[0] === "agent_rot" ? null : (topics[1] ?? null),
+      cap: topics[0] === "m_cap" && Array.isArray(data) ? BigInt(data[0]) : null,
       newAgent: topics[0] === "agent_rot" ? (topics[1] ?? null) : null,
       oldAgent: topics[0] === "agent_rot" && Array.isArray(data) ? data[0] : null,
       data,
@@ -161,17 +163,21 @@ async function replayDenial(agent, contractId, to, amount) {
   return null;
 }
 
-async function readCall(contractId, method, sourceAccount) {
+async function readCall(contractId, method, sourceAccount, args = []) {
   const account = await rpc.getAccount(sourceAccount);
   const tx = new StellarSdk.TransactionBuilder(account, {
     fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET,
-  }).addOperation(new StellarSdk.Contract(contractId).call(method)).setTimeout(60).build();
+  }).addOperation(new StellarSdk.Contract(contractId).call(method, ...args)).setTimeout(60).build();
   const sim = await rpc.simulateTransaction(tx);
   if (StellarSdk.rpc.Api.isSimulationError(sim)) throw new Error(sim.error);
   return StellarSdk.scValToNative(sim.result.retval);
 }
 
-/** Live contract state for one vault, exactly as the contract reports it. */
+/** Live contract state for one vault, exactly as the contract reports it.
+ *  merchantCaps/merchantWindows cover allowlisted merchants with a
+ *  sub-budget set; vaults deployed before merchant caps have no such
+ *  methods, so those reads fail soft to empty maps (never break the
+ *  dashboard over an old vault). */
 export async function fetchVaultState({ contractId, agent }) {
   const [policy, window, balance, allowlist] = await Promise.all([
     readCall(contractId, "get_policy", agent),
@@ -179,7 +185,20 @@ export async function fetchVaultState({ contractId, agent }) {
     readCall(contractId, "vault_balance", agent),
     readCall(contractId, "get_allowlist", agent),
   ]);
-  return { policy, window, balance: BigInt(balance), allowlist };
+  const merchantCaps = {};
+  const merchantWindows = {};
+  await Promise.all((allowlist ?? []).map(async (merchant) => {
+    try {
+      const arg = StellarSdk.Address.fromString(merchant).toScVal();
+      const cap = BigInt(await readCall(contractId, "get_merchant_cap", agent, [arg]));
+      if (cap > 0n) {
+        merchantCaps[merchant] = cap;
+        merchantWindows[merchant] =
+          await readCall(contractId, "merchant_window_state", agent, [arg]);
+      }
+    } catch { /* pre-merchant-cap vault: no sub-budgets to show */ }
+  }));
+  return { policy, window, balance: BigInt(balance), allowlist, merchantCaps, merchantWindows };
 }
 
 /** Pure aggregation: one screen of fleet truth from indexed records. */

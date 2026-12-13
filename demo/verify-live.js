@@ -1,14 +1,15 @@
 // Judge verification, zero setup: no keys, no Rust, no Stellar CLI.
 // Reads the live fleet vaults on Stellar testnet and dry-runs spends
 // against the deployed contracts via check_spend simulation. The
-// contract itself answers: compliant spend passes, over-cap and
-// stranger spends are denied with typed codes. Nothing is signed,
+// contract itself answers: compliant spend passes, over-cap,
+// stranger, self-dealing and merchant-sub-budget spends are denied
+// with typed codes. Nothing is signed,
 // no money moves.
 //
 //   npm install && npm run verify-live
 import { readFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { VaultClient, explorerContract } from "../src/vault.js";
+import { VaultClient, explorerContract, rpc, fromStroops } from "../src/vault.js";
 
 const fleet = JSON.parse(readFileSync(new URL("./vaults.json", import.meta.url)));
 const MERCHANT = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
@@ -23,6 +24,19 @@ try {
   }
 } catch { /* no deployment record: fleet only */ }
 const stranger = StellarSdk.Keypair.random().publicKey();
+
+// Read-only contract call via simulation (throws on simulation error,
+// e.g. a vault deployed before the method existed).
+async function readCall(contractId, method, sourceAccount, args = []) {
+  const account = await rpc.getAccount(sourceAccount);
+  const tx = new StellarSdk.TransactionBuilder(account, {
+    fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET,
+  }).addOperation(new StellarSdk.Contract(contractId).call(method, ...args))
+    .setTimeout(60).build();
+  const sim = await rpc.simulateTransaction(tx);
+  if (StellarSdk.rpc.Api.isSimulationError(sim)) throw new Error(sim.error);
+  return StellarSdk.scValToNative(sim.result.retval);
+}
 
 let failures = 0;
 function expect(label, cond, detail) {
@@ -57,6 +71,47 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
     expect("agent paying itself denied (self-dealing guard)",
       selfPay.ok === false && selfPay.denied?.code === "SELF_DEALING",
       selfPay.denied ? `#${selfPay.denied.errorCode} ${selfPay.denied.code}` : "not denied");
+  }
+
+  if (v.name === "latest-deployment") {
+    // Merchant sub-budget: dry-run the smallest spend that would break
+    // the merchant's cap while staying inside the per-tx cap and the
+    // global window, so #14 is the only denial that can fire. Vaults
+    // deployed before merchant caps (no such method), a cleared cap,
+    // or a window that has since rolled/decayed skip instead of fail.
+    try {
+      const merchantArg = StellarSdk.Address.fromString(merchant).toScVal();
+      const cap = BigInt(await readCall(v.contractId, "get_merchant_cap", v.agent, [merchantArg]));
+      if (cap === 0n) {
+        console.log("SKIP  no merchant sub-budget set on latest deployment");
+      } else {
+        const [policy, window, merchantWindow, balance] = await Promise.all([
+          readCall(v.contractId, "get_policy", v.agent),
+          readCall(v.contractId, "window_state", v.agent),
+          readCall(v.contractId, "merchant_window_state", v.agent, [merchantArg]),
+          readCall(v.contractId, "vault_balance", v.agent),
+        ]);
+        const merchantEff = BigInt(merchantWindow.effective_spent);
+        const needed = cap - merchantEff + 1n > 0n ? cap - merchantEff + 1n : 1n;
+        const isolable = needed <= BigInt(policy.per_tx_cap)
+          && BigInt(window.effective_spent) + needed <= BigInt(policy.window_limit)
+          && needed <= BigInt(balance);
+        if (!isolable) {
+          console.log("SKIP  merchant cap no longer isolable (window rolled or global budget binds first)");
+        } else {
+          const overMerchantCap = await client.checkSpend(
+            { to: merchant, amountXlm: fromStroops(needed) });
+          expect("spend over merchant sub-budget denied (global budget has room)",
+            overMerchantCap.ok === false
+              && overMerchantCap.denied?.code === "MERCHANT_CAP_EXCEEDED",
+            overMerchantCap.denied
+              ? `#${overMerchantCap.denied.errorCode} ${overMerchantCap.denied.code}`
+              : "not denied");
+        }
+      }
+    } catch {
+      console.log("SKIP  latest deployment predates merchant caps (no get_merchant_cap)");
+    }
   }
 
   const strangerSpend = await client.checkSpend({ to: stranger, amountXlm: "0.1" });

@@ -38,6 +38,10 @@ pub enum Error {
     /// Payee is the agent, owner, vault itself, or token contract:
     /// self-dealing that would cash the agent out past the brakes.
     SelfDealing = 13,
+    /// This merchant's own rolling-window sub-budget is exhausted, even
+    /// though the global window budget still has room: one merchant
+    /// cannot eat the whole window.
+    MerchantCapExceeded = 14,
 }
 
 #[contracttype]
@@ -76,12 +80,36 @@ pub struct WindowState {
     pub effective_spent: i128,
 }
 
+/// Per-merchant rolling-window bucket: same weighted two-bucket decay
+/// as the global window, anchored to the global window's phase when
+/// first recorded. Tracked for every merchant on every successful
+/// spend, cap or no cap, so setting/lowering a cap mid-window counts
+/// what was already spent — spend-first-set-cap-later cannot bypass it.
+/// Buckets survive merchant removal / allowlist replacement / agent
+/// rotation (only the cap is cleared), so re-adding a merchant cannot
+/// launder its spent sub-budget either.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MerchantWindowState {
+    pub window_start_ledger: u32,
+    pub spent: i128,
+    pub prev_spent: i128,
+    /// spent + decayed prev_spent at read time. Only meaningful on the
+    /// value returned by `merchant_window_state`; stored value ignored.
+    pub effective_spent: i128,
+}
+
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
     Policy,
     Window,
     Allowlist,
+    /// Per-merchant sub-budget cap (i128); absent = no cap. Persistent
+    /// storage: caps/buckets must outlive instance TTL bumps on their
+    /// own schedule, so each entry bumps its own TTL when written.
+    MerchantCap(Address),
+    MerchantWindow(Address),
 }
 
 /// Hard cap on allowlist size: `spend` scans the list linearly, so an
@@ -127,44 +155,136 @@ fn bump_ttl(env: &Env) {
         .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
 }
 
-/// Normalize the window to the current ledger. The budget is a weighted
-/// rolling window (two-bucket): the previous fixed window's spend decays
-/// linearly across the current one, so spending the full limit at the end
-/// of one window does not restore a full limit one ledger later — the
-/// classic fixed-window boundary double-spend. Anchor and totals are
-/// on-chain state, so a restart cannot reset the budget either.
+/// Decayed share of a previous window's total: linear decay across the
+/// current window, rounding up (conservative: never under-counts by a
+/// stroop). Overflow saturates to i128::MAX, which denies. Shared by
+/// the global window and every per-merchant bucket so the two can
+/// never drift apart.
+fn decayed_prev(
+    env: &Env,
+    policy: &Policy,
+    window_start_ledger: u32,
+    prev_spent: i128,
+) -> i128 {
+    let w = policy.window_ledgers as i128;
+    let elapsed =
+        (env.ledger().sequence() - window_start_ledger).min(policy.window_ledgers) as i128;
+    let remaining = w - elapsed;
+    match prev_spent.checked_mul(remaining) {
+        Some(n) => (n + w - 1) / w,
+        None => i128::MAX,
+    }
+}
+
+/// Roll one weighted two-bucket window to the current ledger, returning
+/// (window_start, spent, prev_spent, effective_spent). The previous
+/// fixed window decays linearly across the current one, so spending
+/// the full limit at the end of one window does not restore a full
+/// limit one ledger later — the classic fixed-window boundary
+/// double-spend. Anchor and totals are on-chain state, so a restart
+/// cannot reset the budget either.
+fn rolled_amounts(
+    env: &Env,
+    policy: &Policy,
+    mut window_start_ledger: u32,
+    mut spent: i128,
+    mut prev_spent: i128,
+) -> (u32, i128, i128, i128) {
+    let now = env.ledger().sequence();
+    let w = policy.window_ledgers;
+    if now >= window_start_ledger.saturating_add(w.saturating_mul(2)) {
+        window_start_ledger = now;
+        spent = 0;
+        prev_spent = 0;
+    } else if now >= window_start_ledger.saturating_add(w) {
+        window_start_ledger = window_start_ledger.saturating_add(w);
+        prev_spent = spent;
+        spent = 0;
+    }
+    let effective =
+        spent.saturating_add(decayed_prev(env, policy, window_start_ledger, prev_spent));
+    (window_start_ledger, spent, prev_spent, effective)
+}
+
+/// Normalize the global window to the current ledger.
 fn rolled_window(env: &Env, policy: &Policy, mut window: WindowState) -> WindowState {
     let now = env.ledger().sequence();
     let w = policy.window_ledgers;
     if now >= window.window_start_ledger.saturating_add(w.saturating_mul(2)) {
-        window.window_start_ledger = now;
-        window.spent = 0;
-        window.prev_spent = 0;
         window.tx_count = 0;
         window.prev_tx_count = 0;
     } else if now >= window.window_start_ledger.saturating_add(w) {
-        window.window_start_ledger = window.window_start_ledger.saturating_add(w);
-        window.prev_spent = window.spent;
         window.prev_tx_count = window.tx_count;
-        window.spent = 0;
         window.tx_count = 0;
     }
-    window.effective_spent = effective_spent(env, policy, &window);
+    let (start, spent, prev_spent, effective) = rolled_amounts(
+        env,
+        policy,
+        window.window_start_ledger,
+        window.spent,
+        window.prev_spent,
+    );
+    window.window_start_ledger = start;
+    window.spent = spent;
+    window.prev_spent = prev_spent;
+    window.effective_spent = effective;
     window
 }
 
-/// Current-window spend plus the not-yet-decayed share of the previous
-/// window. The previous share rounds up (conservative: never under-counts
-/// by a stroop). Overflow saturates to i128::MAX, which denies.
-fn effective_spent(env: &Env, policy: &Policy, window: &WindowState) -> i128 {
-    let w = policy.window_ledgers as i128;
-    let elapsed = (env.ledger().sequence() - window.window_start_ledger).min(policy.window_ledgers) as i128;
-    let remaining = w - elapsed;
-    let decayed_prev = match window.prev_spent.checked_mul(remaining) {
-        Some(n) => (n + w - 1) / w,
-        None => i128::MAX,
-    };
-    window.spent.saturating_add(decayed_prev)
+fn load_merchant_cap(env: &Env, merchant: &Address) -> i128 {
+    env.storage()
+        .persistent()
+        .get(&DataKey::MerchantCap(merchant.clone()))
+        .unwrap_or(0)
+}
+
+/// Clear a merchant's cap (bucket deliberately retained). No-op when
+/// no cap was set.
+fn clear_merchant_cap(env: &Env, merchant: &Address) {
+    env.storage()
+        .persistent()
+        .remove(&DataKey::MerchantCap(merchant.clone()));
+}
+
+fn bump_persistent_ttl(env: &Env, key: &DataKey) {
+    // Persistent entries have their own TTL, separate from the
+    // instance: bump the entry itself (only called when it exists).
+    env.storage()
+        .persistent()
+        .extend_ttl(key, TTL_THRESHOLD, TTL_EXTEND_TO);
+}
+
+/// This merchant's bucket rolled to now. A merchant with no bucket yet
+/// anchors to the global window's phase, so all buckets decay in step.
+fn rolled_merchant_window(
+    env: &Env,
+    policy: &Policy,
+    merchant: &Address,
+    global_window_start: u32,
+) -> MerchantWindowState {
+    let stored = env
+        .storage()
+        .persistent()
+        .get::<_, MerchantWindowState>(&DataKey::MerchantWindow(merchant.clone()))
+        .unwrap_or(MerchantWindowState {
+            window_start_ledger: global_window_start,
+            spent: 0,
+            prev_spent: 0,
+            effective_spent: 0,
+        });
+    let (start, spent, prev_spent, effective) = rolled_amounts(
+        env,
+        policy,
+        stored.window_start_ledger,
+        stored.spent,
+        stored.prev_spent,
+    );
+    MerchantWindowState {
+        window_start_ledger: start,
+        spent,
+        prev_spent,
+        effective_spent: effective,
+    }
 }
 
 fn effective_tx_count(env: &Env, policy: &Policy, window: &WindowState) -> u32 {
@@ -188,8 +308,15 @@ fn is_self_dealing(env: &Env, policy: &Policy, to: &Address) -> bool {
 }
 
 /// Shared policy check for `spend` and `check_spend`, so the dry-run can
-/// never drift from enforcement. Returns the normalized window on success.
-fn validate(env: &Env, policy: &Policy, to: &Address, amount: i128) -> Result<WindowState, Error> {
+/// never drift from enforcement. Returns the normalized global window
+/// and this merchant's rolled bucket on success (spend records into
+/// both; check_spend discards them).
+fn validate(
+    env: &Env,
+    policy: &Policy,
+    to: &Address,
+    amount: i128,
+) -> Result<(WindowState, MerchantWindowState), Error> {
     if policy.revoked {
         return Err(Error::Revoked);
     }
@@ -224,6 +351,19 @@ fn validate(env: &Env, policy: &Policy, to: &Address, amount: i128) -> Result<Wi
         Some(total) if total <= policy.window_limit => {}
         _ => return Err(Error::WindowBudgetExceeded),
     }
+    // Per-merchant sub-budget, after the global window and before
+    // velocity: one merchant cannot eat the whole window budget. The
+    // bucket counts every successful spend to this merchant, including
+    // spends made before the cap was set or lowered.
+    let merchant_window =
+        rolled_merchant_window(env, policy, to, window.window_start_ledger);
+    let merchant_cap = load_merchant_cap(env, to);
+    if merchant_cap > 0 {
+        match merchant_window.effective_spent.checked_add(amount) {
+            Some(total) if total <= merchant_cap => {}
+            _ => return Err(Error::MerchantCapExceeded),
+        }
+    }
     if policy.max_txs_per_window != 0
         && effective_tx_count(env, policy, &window) >= policy.max_txs_per_window
     {
@@ -232,7 +372,7 @@ fn validate(env: &Env, policy: &Policy, to: &Address, amount: i128) -> Result<Wi
     if token::Client::new(env, &policy.token).balance(&env.current_contract_address()) < amount {
         return Err(Error::InsufficientVaultBalance);
     }
-    Ok(window)
+    Ok((window, merchant_window))
 }
 
 #[contract]
@@ -358,6 +498,15 @@ impl PolicyVault {
         if deduped.len() > MAX_MERCHANTS {
             return Err(Error::AllowlistTooLarge);
         }
+        // Merchants dropped by the replacement lose their cap (a stale
+        // cap must not silently re-apply if they are re-added later);
+        // their spent bucket is retained, so re-adding + re-capping
+        // still counts what they already took this window.
+        for m in load_allowlist(&env).iter() {
+            if !deduped.contains(&m) {
+                clear_merchant_cap(&env, &m);
+            }
+        }
         let count = deduped.len();
         env.storage().instance().set(&DataKey::Allowlist, &deduped);
         env.events().publish(
@@ -392,9 +541,13 @@ impl PolicyVault {
         Ok(())
     }
 
+    /// Remove a merchant and clear its sub-budget cap. The spent
+    /// bucket is deliberately retained: remove + re-add + re-cap must
+    /// not launder what the merchant already took this window.
     pub fn remove_merchant(env: Env, merchant: Address) {
         let policy = load_policy(&env);
         policy.owner.require_auth();
+        clear_merchant_cap(&env, &merchant);
         let list = load_allowlist(&env);
         let mut next = Vec::new(&env);
         for m in list.iter() {
@@ -472,6 +625,9 @@ impl PolicyVault {
         let old_agent = policy.agent.clone();
         policy.agent = new_agent.clone();
         save_policy(&env, &policy);
+        // A cap set while the new agent was a merchant must not linger
+        // on the agent address (bucket retained, as with removal).
+        clear_merchant_cap(&env, &new_agent);
         // Keep "allowlist never contains the agent" after rotation.
         let list = load_allowlist(&env);
         if list.contains(&new_agent) {
@@ -531,11 +687,24 @@ impl PolicyVault {
     pub fn spend(env: Env, to: Address, amount: i128) -> Result<(), Error> {
         let policy = load_policy(&env);
         policy.agent.require_auth();
-        let mut window = validate(&env, &policy, &to, amount)?;
+        let (mut window, mut merchant_window) = validate(&env, &policy, &to, amount)?;
 
         window.spent += amount;
         window.tx_count += 1;
         env.storage().instance().set(&DataKey::Window, &window);
+        // Record into the merchant bucket whether or not a cap is set
+        // right now: a cap set/lowered later this window must count
+        // this spend, not start from zero.
+        merchant_window.spent += amount;
+        let bucket_key = DataKey::MerchantWindow(to.clone());
+        env.storage()
+            .persistent()
+            .set(&bucket_key, &merchant_window);
+        bump_persistent_ttl(&env, &bucket_key);
+        let cap_key = DataKey::MerchantCap(to.clone());
+        if env.storage().persistent().has(&cap_key) {
+            bump_persistent_ttl(&env, &cap_key);
+        }
 
         token::Client::new(&env, &policy.token).transfer(
             &env.current_contract_address(),
@@ -548,6 +717,50 @@ impl PolicyVault {
         );
         bump_ttl(&env);
         Ok(())
+    }
+
+    /// Set (or clear, cap = 0) one merchant's rolling-window
+    /// sub-budget: the most that single merchant may take per window,
+    /// inside the global window budget. Spends already made this
+    /// window count against a newly set/lowered cap. Setting a cap on
+    /// the agent, owner, vault, or token is SelfDealing; a negative
+    /// cap is InvalidPolicy. The merchant need not be allowlisted yet
+    /// (pre-configuring a cap before adding them is fine).
+    pub fn set_merchant_cap(env: Env, merchant: Address, cap: i128) -> Result<(), Error> {
+        let policy = load_policy(&env);
+        policy.owner.require_auth();
+        if is_self_dealing(&env, &policy, &merchant) {
+            return Err(Error::SelfDealing);
+        }
+        if cap < 0 {
+            return Err(Error::InvalidPolicy);
+        }
+        if cap == 0 {
+            clear_merchant_cap(&env, &merchant);
+        } else {
+            let key = DataKey::MerchantCap(merchant.clone());
+            env.storage().persistent().set(&key, &cap);
+            bump_persistent_ttl(&env, &key);
+        }
+        env.events().publish(
+            (symbol_short!("m_cap"), merchant),
+            (cap, env.ledger().sequence()),
+        );
+        bump_ttl(&env);
+        Ok(())
+    }
+
+    /// The merchant's sub-budget cap; 0 = no cap (global window only).
+    pub fn get_merchant_cap(env: Env, merchant: Address) -> i128 {
+        load_merchant_cap(&env, &merchant)
+    }
+
+    /// The merchant's bucket rolled to now, for dashboards/agents:
+    /// effective_spent is what counts against the cap right now.
+    pub fn merchant_window_state(env: Env, merchant: Address) -> MerchantWindowState {
+        let policy = load_policy(&env);
+        let global = rolled_window(&env, &policy, load_window(&env));
+        rolled_merchant_window(&env, &policy, &merchant, global.window_start_ledger)
     }
 
     pub fn get_policy(env: Env) -> Policy {

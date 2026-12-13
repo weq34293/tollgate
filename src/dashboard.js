@@ -32,17 +32,24 @@ function vaultCard(v) {
     ...v.events.filter((e) => e.kind === "spend").map((e) => ({
       ledger: e.ledger, html: `✅ spend <b>${amt(e.amount, v.asset)}</b> → ${short(e.to)} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
     ...v.events.filter((e) => e.kind === "owner").map((e) => ({
-      ledger: e.ledger, html: `🛠 owner ${esc(e.action)}${e.merchant ? ` ${short(e.merchant)}` : ""}${e.newAgent ? ` → ${short(e.newAgent)}` : ""} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
+      ledger: e.ledger, html: `🛠 owner ${esc(e.action)}${e.merchant ? ` ${short(e.merchant)}` : ""}${e.cap != null ? ` cap ${amt(e.cap, v.asset)}` : ""}${e.newAgent ? ` → ${short(e.newAgent)}` : ""} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
     ...v.denials.map((d) => ({
       ledger: d.ledger, html: `🚫 denied <b>${amt(d.amount, v.asset)}</b> → ${short(d.to)} · ${esc(d.reason?.code ?? "DENIED")} · <a href="${explorerTx(d.txHash)}">tx</a>` })),
   ].sort((a, b) => b.ledger - a.ledger).slice(0, 8);
+  const subBudgets = Object.entries(v.state?.merchantCaps ?? {})
+    .filter(([, cap]) => BigInt(cap) > 0n)
+    .map(([merchant, cap]) => {
+      const used = v.state.merchantWindows?.[merchant]?.effective_spent ?? 0n;
+      return `merchant sub-budget ${short(merchant)}: <b>${amt(used, v.asset)} / ${amt(cap, v.asset)}</b>`;
+    });
   return `<div class=card>
   <h2>${esc(v.name)} <span class=asset>${v.asset}</span> <span class=status>${status}</span></h2>
   <p class=mono>vault <a href="${explorerContract(v.contractId)}">${short(v.contractId)}</a> · agent ${short(v.agent)}</p>
   ${p ? `<p>per-tx cap <b>${amt(p.per_tx_cap, v.asset)}</b> · window <b>${amt(w.effective_spent ?? w.spent, v.asset)} / ${amt(p.window_limit, v.asset)}</b>
     (${pct}%) · budget left <b>${amt(v.budgetRemaining, v.asset)}</b> · vault balance <b>${amt(v.state.balance, v.asset)}</b>
     · allowlist ${v.state.allowlist.length} merchant(s) · txs this window ${w.tx_count}${p.max_txs_per_window ? `/${p.max_txs_per_window}` : ""}</p>
-  <div class=bar><div style="width:${Math.min(100, pct)}%"></div></div>` : "<p>state unavailable</p>"}
+  <div class=bar><div style="width:${Math.min(100, pct)}%"></div></div>
+  ${subBudgets.length ? `<p>${subBudgets.join(" · ")}</p>` : ""}` : "<p>state unavailable</p>"}
   <p>${v.spendCount} spends (${amt(v.spentTotal, v.asset)} total) · ${v.denialCount} denials indexed · ${v.ownerActionCount ?? 0} owner actions</p>
   ${rows.map((r) => `<p class=row>${r.html}</p>`).join("") || "<p class=row>no activity indexed yet</p>"}
   </div>`;
