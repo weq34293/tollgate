@@ -22,10 +22,12 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   transactions (denials) + live contract reads, one screen per owner.
 - x402 merchant loop: 402 quote → policy-checked vault spend → retry with
   tx proof → resource. Policy simulator replays traffic before funding.
-- Judges run: `npm install && npm test` (18 JS tests),
+- Judges run: `npm install && npm run verify-live` (3 seconds, no keys
+  or toolchain: dry-runs spends against the live contracts and shows the
+  over-cap/stranger denials), `npm test` (18 JS tests),
   `cd contracts/policy-vault && cargo test` (16 contract tests),
-  `bash scripts/deploy-fleet.sh` (fresh fleet + USDC + denials),
-  `npm run dashboard`.
+  `bash scripts/deploy-testnet.sh` (fresh vault + full enforcement run,
+  rehearsed end-to-end in 59s), `npm run dashboard`.
 
 ### Innovation (25)
 Agent-payment tools answer "how does the agent pay?" Tollgate answers
@@ -55,6 +57,11 @@ honest notes on test-issuer USDC (SEP-41 SAC; Circle USDC is config).
 - Demo video: docs/assets/tollgate-demo.mp4
 
 ## Still needed before submitting (12-15 00:00 CST opens)
-- [ ] DoraHacks account (agent identity if allowed; payee = Jamie for KYC)
+- [ ] DoraHacks account: entrant must be a human 18+ (rules §3) and the
+      payee a team member, so Jamie registers (GitHub login, matching the
+      repo owner) and clicks Register on the hackathon page; Muse builds
+      and fills the BUIDL form with him. Agent-only registration would
+      misrepresent the entrant — do not do it.
 - [ ] Paste this draft into the BUIDL form, attach video + screenshot
-- [ ] Final README pass + fresh deploy-fleet run inside submission window
+- [x] Fresh deploy rehearsal inside the window approach: deploy-testnet.sh
+      from zero in 59s, all denials correct (2026-12-13)

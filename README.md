@@ -33,6 +33,8 @@ real limits, and an agent payments dashboard).
 
 ```bash
 npm install
+npm run verify-live         # 3s, no keys/toolchain: live contracts deny
+                            # over-cap + stranger spends, right now
 npm test                    # 18 JS tests: policy, stroops, simulator, indexer
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
 cd contracts/policy-vault && cargo test   # 16 contract tests

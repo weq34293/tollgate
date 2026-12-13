@@ -9,7 +9,8 @@
     "vault-demo": "node demo/vault-demo.js",
     "x402-demo": "node demo/x402-merchant.js",
     "dashboard": "node src/dashboard.js",
-    "deploy-testnet": "bash scripts/deploy-testnet.sh"
+    "deploy-testnet": "bash scripts/deploy-testnet.sh",
+    "verify-live": "node demo/verify-live.js"
   },
   "keywords": [],
   "author": "",
