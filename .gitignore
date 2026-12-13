@@ -1,3 +1,5 @@
 node_modules/
 target/
 contracts/policy-vault/target/
+.tollgate-notify-state.json
+.tollgate/
