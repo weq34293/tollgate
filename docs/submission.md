@@ -129,12 +129,15 @@ honest notes on test-issuer USDC (SEP-41 SAC; Circle USDC is config).
 - Dashboard screenshot: docs/assets/dashboard-fleet.png
 - Demo video: docs/assets/tollgate-demo.mp4
 
-## Still needed before submitting (12-15 00:00 CST opens)
-- [ ] DoraHacks account: entrant must be a human 18+ (rules §3) and the
-      payee a team member, so Jamie registers (GitHub login, matching the
-      repo owner) and clicks Register on the hackathon page; Muse builds
-      and fills the BUIDL form with him. Agent-only registration would
-      misrepresent the entrant — do not do it.
+## Still needed before submitting (2026-12-15 09:30 CST, on Jamie's computer)
+- [x] DoraHacks account: Jamie registered on 2026-12-13 with his GitHub
+      account (weq34293, matching the repo owner) and appears on the
+      hackathon entrant list — verified on his computer.
+- [ ] Fresh fleet deploy immediately before submitting, then update the
+      vault IDs / txs above if they change.
 - [ ] Paste this draft into the BUIDL form, attach video + screenshot
+      (2026-12-15 09:30 CST; needs Jamie's computer on).
 - [x] Fresh deploy rehearsal inside the window approach: deploy-testnet.sh
       from zero in 59s, all denials correct (2026-12-13)
+- [x] Demo video re-rendered 2026-12-14 against the live 5-agent fleet
+      (9 spends, 7 denials, 1 owner-approved, 0 pending).
