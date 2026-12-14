@@ -81,7 +81,7 @@ real limits, and an agent payments dashboard).
 npm install
 npm run verify-live         # 3s, no keys/toolchain: live contracts deny
                             # over-cap, stranger + over-threshold spends
-npm test                    # 52 JS tests: policy, stroops, simulator, indexer, notifier
+npm test                    # 61 JS tests: policy, stroops, simulator, indexer, notifier
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
 cd contracts/policy-vault && cargo test   # 46 contract tests
 cd ../.. && bash scripts/deploy-approval.sh # approval-queue demo (above)
@@ -94,7 +94,14 @@ npm run dashboard           # http://localhost:4020 (fleet, live-indexed)
 npm run notify -- --once    # approval notifier: one poll of the live vault
 npm run notify -- --once --vault C… --vault C…
                             # watch several vaults in one process
-                            # (--vault repeats / comma-separates)
+                            # (--vault repeats / comma-separates,
+                            #  polled concurrently)
+npm run notify -- --once --vault C… --vault C… \
+  --webhook C…=https://hooks.slack.com/… \
+  --webhook https://example.test/hook
+                            # dedicated webhook for one vault,
+                            # global fallback for the rest
+                            # (TOLLGATE_NOTIFY_WEBHOOKS=C…=<url>,C…=<url>)
 TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval 15
                             # resident watcher: JSON-lines + webhook POST
                             # on every requested/approved/rejected event;
@@ -159,16 +166,27 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   an approval queue only helps if the owner learns a large spend is
   waiting, so this watcher polls the vaults' requested/approved/rejected
   events plus each live pending queue and notifies the owner — structured
-  JSON lines on stdout always, plus an optional webhook POST
-  (`TOLLGATE_NOTIFY_WEBHOOK`) with retries. One process watches several
-  vaults (`--vault` repeats and comma-separates, `TOLLGATE_VAULT` lists
-  them comma-separated), each with its own dedupe/baseline state; one
-  vault's RPC failure is reported, left unseeded for the next poll, and
-  never blocks the others. The webhook payload adapts to the endpoint:
-  `hooks.slack.com` gets Slack `text`/`blocks`,
+  JSON lines on stdout always, plus an optional webhook POST with
+  retries. One process watches several vaults (`--vault` repeats and
+  comma-separates, `TOLLGATE_VAULT` lists them comma-separated) and
+  polls them concurrently (`Promise.allSettled`), each against its
+  own dedupe/baseline state; one vault's RPC failure is reported,
+  left unseeded for the next poll, and never blocks or delays the
+  others, and per-vault results merge in vault-list order into one
+  atomic state write. Each vault can have a dedicated webhook
+  (`--webhook <vault>=<url>`, repeatable, or
+  `TOLLGATE_NOTIFY_WEBHOOKS=<vault>=<url>,<vault>=<url>`); vaults
+  without one fall back to the global webhook (`--webhook <url>` /
+  `TOLLGATE_NOTIFY_WEBHOOK`, the original single-webhook form). A
+  dedicated route naming a vault that is not being watched, or any
+  malformed webhook value, fails loudly at startup instead of being
+  silently ignored. The webhook payload adapts to each target
+  endpoint: `hooks.slack.com` gets Slack `text`/`blocks`,
   `discord.com/api/webhooks` gets Discord `content`/`embeds`, anything
-  else the generic notification JSON, and
-  `TOLLGATE_NOTIFY_FORMAT=slack|discord|json` overrides detection —
+  else the generic notification JSON — detected per target URL, so a
+  Slack vault and a Discord vault coexist — and
+  `TOLLGATE_NOTIFY_FORMAT=slack|discord|json` overrides detection for
+  every target —
   every format carries vault, request id, amount, merchant, expiry
   ledger, tx, and the exact `approve_spend` / `reject_spend` commands.
   Delivery is at-least-once: an event is marked seen in the dedupe state
@@ -190,7 +208,12 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   vault seeded both baselines independently (6 approval events / 0),
   notified 0, and a comma-separated re-run also notified 0 — the older
   vault's unreadable pending queue (pre-approval contract) warned
-  without affecting the other vault.
+  without affecting the other vault. Per-vault routing live proof:
+  the same two vaults polled concurrently with a dedicated webhook
+  for this vault plus a global fallback (both pointed at a local
+  fake server) seeded both baselines, notified 0 twice, exit 0, and
+  a dedicated route naming an unwatched vault exited 1 with a loud
+  config error.
 - `demo/force-denials.js` — force-submit denied spends so enforcement
   leaves an on-chain audit trail (normal clients simulate and never send).
 - USDC runs through the SEP-41 Stellar Asset Contract; the demo uses a

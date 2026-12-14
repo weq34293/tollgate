@@ -39,14 +39,19 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   transactions (denials) + live contract reads, one screen per owner.
 - Approval notifier (`src/notify.js`): the push half of human-in-the-loop
   — polls requested/approved/rejected events + the live pending queue
-  across several vaults in one process (`--vault` repeats /
+  across several vaults concurrently in one process (`--vault` repeats /
   comma-separates; per-vault dedupe/baseline state, one vault's RPC
-  failure isolated and retried next poll) and notifies the owner
+  failure isolated and retried next poll, results merged in vault
+  order into one atomic state write) and notifies the owner
   (JSON lines + optional webhook POST with retries, at-least-once
-  dedupe state, `--once` for cron or resident `--interval`). Webhook
-  payloads adapt to the endpoint — Slack `text`/`blocks` for
-  hooks.slack.com, Discord `content`/`embeds` for
-  discord.com/api/webhooks, generic JSON otherwise,
+  dedupe state, `--once` for cron or resident `--interval`). Each
+  vault can have a dedicated webhook (`--webhook <vault>=<url>` /
+  `TOLLGATE_NOTIFY_WEBHOOKS`), the rest fall back to the global
+  webhook; a route for an unwatched vault or a malformed webhook
+  value fails loudly at startup. Webhook payloads adapt to each
+  target endpoint — Slack `text`/`blocks` for hooks.slack.com,
+  Discord `content`/`embeds` for discord.com/api/webhooks, generic
+  JSON otherwise, detected per target URL,
   `TOLLGATE_NOTIFY_FORMAT` overrides — each carrying vault, request id,
   amount, merchant, expiry ledger, tx, and the exact approve/reject
   commands. Live-verified on the approval vault: baseline poll notified
@@ -54,13 +59,16 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   6a1c9d5e…98d75) notified exactly once, owner reject (tx 295013fd…0c543)
   notified on console + webhook; a two-vault `--once` seeded both
   baselines independently (6 events / 0) and notified 0 twice, no
-  false positives.
+  false positives, and a concurrent two-vault poll with a dedicated
+  webhook for the live vault plus a global fallback also notified 0
+  twice (exit 0), while a route naming an unwatched vault exited 1
+  with a loud config error.
 - x402 merchant loop: 402 quote → policy-checked vault spend → retry with
   tx proof → resource. Policy simulator replays traffic before funding.
 - Judges run: `npm install && npm run verify-live` (3 seconds, no keys
   or toolchain: dry-runs spends against the live contracts and shows the
   over-cap/stranger/over-threshold denials, incl. the latest deployment),
-  `npm test` (52 JS tests), `cd contracts/policy-vault && cargo test`
+  `npm test` (61 JS tests), `cd contracts/policy-vault && cargo test`
   (46 contract tests),
   `bash scripts/deploy-approval.sh` (fresh approval vault + full
   request/approve/reject run), `bash scripts/deploy-testnet.sh` (fresh
@@ -90,7 +98,7 @@ parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
 key rotation), 46 contract
-tests + 52 JS tests, exact stroops
+tests + 61 JS tests, exact stroops
 conversion, zero-dependency dashboard, reproducible toolchain script,
 honest notes on test-issuer USDC (SEP-41 SAC; Circle USDC is config).
 
