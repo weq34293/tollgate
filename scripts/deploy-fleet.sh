@@ -1,81 +1,114 @@
 #!/usr/bin/env bash
-# Deploy a 3-agent Tollgate fleet to testnet so the dashboard/indexer run
-# on real multi-agent data: research (XLM), shopping (XLM, tight), api
-# (USDC via SEP-41 SAC). Each agent spends within policy and hits denials.
-# Writes demo/vaults.json (registry) + demo/usdc-demo.json (evidence).
+# Deploy the 5-agent Tollgate fleet to testnet, all on the current
+# contract code, so the dashboard/indexer/verify-live run on real
+# multi-agent data:
+#   research-agent  XLM, cap 2, window 5
+#   shopping-agent  XLM, cap 0.5, window 1, max 3 txs (tight)
+#   api-agent       USDC via SEP-41 SAC, cap 5, window 12
+#   capped-agent    XLM, cap 2, window 5, merchant sub-budget 2 (#14)
+#   approval-agent  XLM, threshold 1, cap 2.5, window 5 (#15 queue)
+# Every vault lands compliant spends and at least one denial that is
+# force-submitted on-chain as a failed tx (demo/force-denials.js;
+# approval-agent's #15 denial is forced by demo/approval-demo.js).
+# Writes demo/vaults.json (5-entry registry, merchant on every entry),
+# demo/usdc-demo.json and demo/approval-deployment.json (evidence).
+# Re-runnable: existing keys are kept, friendbot failures tolerated.
 set -euo pipefail
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 cd "$(dirname "$0")/.."
 NET=testnet
 WASM=contracts/policy-vault/target/wasm32v1-none/release/policy_vault.wasm
-[ -f "$WASM" ] || (cd contracts/policy-vault && stellar contract build)
+# Always rebuild: deploying a stale wasm after a contract change would
+# silently put old policy code on-chain (same rule as deploy-approval.sh).
+(cd contracts/policy-vault && stellar contract build >/dev/null)
 
 for name in tollgate-owner tollgate-merchant tollgate-stranger \
             tollgate-agent-research tollgate-agent-shopping tollgate-agent-api \
+            tollgate-agent-approval tollgate-agent-capped \
             tollgate-usdc-issuer; do
   stellar keys generate "$name" --network $NET >/dev/null 2>&1 || true
   curl -s "https://friendbot.stellar.org?addr=$(stellar keys address "$name")" >/dev/null || true
 done
 OWNER=$(stellar keys address tollgate-owner)
 MERCHANT=$(stellar keys address tollgate-merchant)
-STRANGER=$(stellar keys address tollgate-stranger)
 XLM=$(stellar contract id asset --asset native --network $NET)
 
-deploy_vault() { # agent_key token cap window maxtxs
+deploy_vault() { # agent_key token cap window maxtxs approval_threshold
   stellar contract deploy --wasm "$WASM" --source tollgate-owner --network $NET -- \
     --owner "$OWNER" --agent "$(stellar keys address "$1")" --token "$2" \
     --per_tx_cap "$3" --window_limit "$4" --window_ledgers 17280 \
-    --max_txs_per_window "$5" --expires_ledger 0 --approval_threshold 0
+    --max_txs_per_window "$5" --expires_ledger 0 --approval_threshold "$6"
 }
 invoke() { stellar contract invoke --id "$1" --network $NET "${@:2}"; }
 
 echo "== research-agent: cap 2 XLM, window 5 XLM"
-VA=$(deploy_vault tollgate-agent-research "$XLM" 20000000 50000000 10)
+VA=$(deploy_vault tollgate-agent-research "$XLM" 20000000 50000000 10 0)
 invoke "$VA" --source tollgate-owner -- deposit --amount 200000000 >/dev/null
 invoke "$VA" --source tollgate-owner -- add_merchant --merchant "$MERCHANT" >/dev/null
-invoke "$VA" --source tollgate-agent-research -- spend --to "$MERCHANT" --amount 15000000 >/dev/null && echo "  spend 1.5 ok"
-invoke "$VA" --source tollgate-agent-research -- spend --to "$MERCHANT" --amount 30000000 2>/dev/null || echo "  over-cap denied"
-invoke "$VA" --source tollgate-agent-research -- spend --to "$STRANGER" --amount 5000000 2>/dev/null || echo "  stranger denied"
+invoke "$VA" --source tollgate-agent-research -- spend --to "$MERCHANT" --amount 15000000 >/dev/null && echo "  spend 1.5 ok (over-cap + stranger denials forced on-chain below)"
 
 echo "== shopping-agent: cap 0.5 XLM, window 1 XLM, max 3 txs"
-VB=$(deploy_vault tollgate-agent-shopping "$XLM" 5000000 10000000 3)
+VB=$(deploy_vault tollgate-agent-shopping "$XLM" 5000000 10000000 3 0)
 invoke "$VB" --source tollgate-owner -- deposit --amount 50000000 >/dev/null
 invoke "$VB" --source tollgate-owner -- add_merchant --merchant "$MERCHANT" >/dev/null
 invoke "$VB" --source tollgate-agent-shopping -- spend --to "$MERCHANT" --amount 4000000 >/dev/null && echo "  spend 0.4 ok"
-invoke "$VB" --source tollgate-agent-shopping -- spend --to "$MERCHANT" --amount 4000000 >/dev/null && echo "  spend 0.4 ok"
-invoke "$VB" --source tollgate-agent-shopping -- spend --to "$MERCHANT" --amount 4000000 2>/dev/null || echo "  window denied (0.8+0.4>1)"
+invoke "$VB" --source tollgate-agent-shopping -- spend --to "$MERCHANT" --amount 4000000 >/dev/null && echo "  spend 0.4 ok (window denial 0.8+0.4>1 forced below)"
 
 echo "== api-agent: USDC (SEP-41 SAC), cap 5, window 12"
 ISSUER=$(stellar keys address tollgate-usdc-issuer)
-TOLLGATE_USDC_ISSUER_SECRET=$(stellar keys secret tollgate-usdc-issuer) \
-TOLLGATE_OWNER_SECRET=$(stellar keys secret tollgate-owner) \
-TOLLGATE_MERCHANT_SECRET=$(stellar keys secret tollgate-merchant) \
+TOLLGATE_USDC_ISSUER_SECRET="$(stellar keys secret tollgate-usdc-issuer)" \
+TOLLGATE_OWNER_SECRET="$(stellar keys secret tollgate-owner)" \
+TOLLGATE_MERCHANT_SECRET="$(stellar keys secret tollgate-merchant)" \
 TOLLGATE_MERCHANT="$MERCHANT" node demo/usdc-setup.js
 USDC=$(stellar contract id asset --asset "USDC:$ISSUER" --network $NET)
 stellar contract asset deploy --asset "USDC:$ISSUER" --source-account tollgate-owner --network $NET >/dev/null 2>&1 || true
 echo "  USDC SAC $USDC (issuer $ISSUER)"
-VC=$(deploy_vault tollgate-agent-api "$USDC" 50000000 120000000 10)
+VC=$(deploy_vault tollgate-agent-api "$USDC" 50000000 120000000 10 0)
 invoke "$VC" --source tollgate-owner -- deposit --amount 500000000 >/dev/null
 invoke "$VC" --source tollgate-owner -- add_merchant --merchant "$MERCHANT" >/dev/null
 invoke "$VC" --source tollgate-agent-api -- spend --to "$MERCHANT" --amount 40000000 >/dev/null && echo "  spend 4 USDC ok"
-invoke "$VC" --source tollgate-agent-api -- spend --to "$MERCHANT" --amount 60000000 2>/dev/null || echo "  over-cap 6 USDC denied"
 invoke "$VC" --source tollgate-agent-api -- spend --to "$MERCHANT" --amount 40000000 >/dev/null && echo "  spend 4 USDC ok"
-invoke "$VC" --source tollgate-agent-api -- spend --to "$MERCHANT" --amount 40000000 >/dev/null && echo "  spend 4 USDC ok (window full)"
-invoke "$VC" --source tollgate-agent-api -- spend --to "$MERCHANT" --amount 10000000 2>/dev/null || echo "  window denied (12+1>12)"
+invoke "$VC" --source tollgate-agent-api -- spend --to "$MERCHANT" --amount 20000000 >/dev/null && echo "  spend 2 USDC ok (10/12; over-cap + window denials forced below)"
 
-# Registry: fleet + the original live vault from vault-deployment.json.
+echo "== capped-agent: cap 2 XLM, window 5 XLM, merchant sub-budget 2 XLM"
+VD=$(deploy_vault tollgate-agent-capped "$XLM" 20000000 50000000 10 0)
+invoke "$VD" --source tollgate-owner -- deposit --amount 100000000 >/dev/null
+invoke "$VD" --source tollgate-owner -- add_merchant --merchant "$MERCHANT" >/dev/null
+invoke "$VD" --source tollgate-owner -- set_merchant_cap --merchant "$MERCHANT" --cap 20000000 >/dev/null && echo "  merchant sub-budget set to 2 XLM"
+invoke "$VD" --source tollgate-agent-capped -- spend --to "$MERCHANT" --amount 15000000 >/dev/null && echo "  spend 1.5 ok (next 1 XLM breaks only the sub-budget: #14 forced below, global window has room)"
+
+echo "== approval-agent: threshold 1 XLM, cap 2.5 XLM, window 5 XLM"
+VE=$(deploy_vault tollgate-agent-approval "$XLM" 25000000 50000000 10 10000000)
+invoke "$VE" --source tollgate-owner -- deposit --amount 100000000 >/dev/null
+invoke "$VE" --source tollgate-owner -- add_merchant --merchant "$MERCHANT" >/dev/null
+# approval-demo.js runs the full queue flow (0.5 auto, 2 XLM direct
+# denied #15 on-chain, request -> owner approve, request -> reject)
+# and writes demo/approval-deployment.json + demo/vault-deployment.json.
+# It also appends itself to demo/vaults.json; the registry write below
+# overwrites that with the complete 5-agent fleet either way.
+TOLLGATE_CONTRACT="$VE" TOLLGATE_MERCHANT="$MERCHANT" TOLLGATE_TOKEN="$XLM" \
+TOLLGATE_OWNER_SECRET="$(stellar keys secret tollgate-owner)" \
+TOLLGATE_AGENT_SECRET="$(stellar keys secret tollgate-agent-approval)" \
+  node demo/approval-demo.js
+
+# Registry: the complete fleet, merchant on every entry (verify-live
+# and force-denials read it from here, never from a hardcoded guess).
 RA=$(stellar keys address tollgate-agent-research)
 SA=$(stellar keys address tollgate-agent-shopping)
 AA=$(stellar keys address tollgate-agent-api)
-node - "$VA" "$RA" "$VB" "$SA" "$VC" "$AA" "$USDC" "$ISSUER" <<'NODEEOF'
-import { readFileSync, writeFileSync } from "node:fs";
-const [va, ra, vb, sa, vc, aa, usdc, issuer] = process.argv.slice(2);
-const orig = JSON.parse(readFileSync("demo/vault-deployment.json", "utf8"));
+CA=$(stellar keys address tollgate-agent-capped)
+PA=$(stellar keys address tollgate-agent-approval)
+node - "$VA" "$RA" "$VB" "$SA" "$VC" "$AA" "$VD" "$CA" "$VE" "$PA" \
+       "$MERCHANT" "$USDC" "$ISSUER" <<'NODEEOF'
+import { writeFileSync } from "node:fs";
+const [va, ra, vb, sa, vc, aa, vd, ca, ve, pa, merchant, usdc, issuer] =
+  process.argv.slice(2);
 const registry = [
-  { name: "research-agent", contractId: va, agent: ra, asset: "XLM" },
-  { name: "shopping-agent", contractId: vb, agent: sa, asset: "XLM" },
-  { name: "api-agent", contractId: vc, agent: aa, asset: "USDC" },
-  { name: "first-vault", contractId: orig.contractId, agent: orig.agent, asset: "XLM" },
+  { name: "research-agent", contractId: va, agent: ra, asset: "XLM", merchant },
+  { name: "shopping-agent", contractId: vb, agent: sa, asset: "XLM", merchant },
+  { name: "api-agent", contractId: vc, agent: aa, asset: "USDC", merchant },
+  { name: "capped-agent", contractId: vd, agent: ca, asset: "XLM", merchant },
+  { name: "approval-agent", contractId: ve, agent: pa, asset: "XLM", merchant },
 ];
 writeFileSync("demo/vaults.json", JSON.stringify(registry, null, 2) + "\n");
 writeFileSync("demo/usdc-demo.json", JSON.stringify({
@@ -85,6 +118,18 @@ writeFileSync("demo/usdc-demo.json", JSON.stringify({
   explorer: "https://stellar.expert/explorer/testnet/contract/" + vc,
   deployedAt: new Date().toISOString(),
 }, null, 2) + "\n");
-console.log("wrote demo/vaults.json + demo/usdc-demo.json");
+console.log("wrote demo/vaults.json (5 agents) + demo/usdc-demo.json");
 NODEEOF
-echo "fleet deployed: research=$VA shopping=$VB api=$VC"
+
+# Denials on-chain: normal clients simulate and never submit a denial,
+# so force-submit them — Horizon keeps the failed txs as audit evidence
+# the indexer/dashboard count. approval-agent's #15 already landed via
+# approval-demo.js above.
+echo "== forcing denials on-chain (failed txs as evidence)"
+TOLLGATE_SECRET_RESEARCH_AGENT="$(stellar keys secret tollgate-agent-research)" \
+TOLLGATE_SECRET_SHOPPING_AGENT="$(stellar keys secret tollgate-agent-shopping)" \
+TOLLGATE_SECRET_API_AGENT="$(stellar keys secret tollgate-agent-api)" \
+TOLLGATE_SECRET_CAPPED_AGENT="$(stellar keys secret tollgate-agent-capped)" \
+  node demo/force-denials.js
+
+echo "fleet deployed: research=$VA shopping=$VB api=$VC capped=$VD approval=$VE"

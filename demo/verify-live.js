@@ -3,8 +3,12 @@
 // against the deployed contracts via check_spend simulation. The
 // contract itself answers: compliant spend passes, over-cap,
 // stranger, self-dealing, merchant-sub-budget and over-approval-
-// threshold spends are denied with typed codes. Nothing is signed,
-// no money moves.
+// threshold spends are denied with typed codes. The #13/#14/#15
+// checks are capability-gated, not name-gated: every XLM vault is
+// tried, and a vault that predates a guard, has it disabled
+// (threshold 0 / no merchant cap), or whose current window/balance
+// no longer isolates that denial SKIPs instead of failing.
+// Nothing is signed, no money moves.
 //
 //   npm install && npm run verify-live
 import { readFileSync } from "node:fs";
@@ -66,14 +70,22 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
   expect("100 XLM denied by contract", overCap.ok === false,
     overCap.denied ? `#${overCap.denied.errorCode} ${overCap.denied.code}` : "not denied");
 
-  if (v.name === "latest-deployment" || v.name === "approval-agent") {
+  {
+    // Self-dealing (#13) is checked before the allowlist, so a vault
+    // with the guard answers SELF_DEALING for agent->agent; a vault
+    // deployed before the guard falls through to the allowlist
+    // (#6 MERCHANT_NOT_ALLOWED) and skips instead of failing.
     const selfPay = await client.checkSpend({ to: v.agent, amountXlm: "0.1" });
-    expect("agent paying itself denied (self-dealing guard)",
-      selfPay.ok === false && selfPay.denied?.code === "SELF_DEALING",
-      selfPay.denied ? `#${selfPay.denied.errorCode} ${selfPay.denied.code}` : "not denied");
+    if (selfPay.ok === false && selfPay.denied?.code === "MERCHANT_NOT_ALLOWED") {
+      console.log("SKIP  vault predates the self-dealing guard (#13)");
+    } else {
+      expect("agent paying itself denied (self-dealing guard)",
+        selfPay.ok === false && selfPay.denied?.code === "SELF_DEALING",
+        selfPay.denied ? `#${selfPay.denied.errorCode} ${selfPay.denied.code}` : "not denied");
+    }
   }
 
-  if (v.name === "latest-deployment" || v.name === "approval-agent") {
+  {
     // Merchant sub-budget: dry-run the smallest spend that would break
     // the merchant's cap while staying inside the per-tx cap and the
     // global window, so #14 is the only denial that can fire. Vaults
@@ -83,7 +95,7 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
       const merchantArg = StellarSdk.Address.fromString(merchant).toScVal();
       const cap = BigInt(await readCall(v.contractId, "get_merchant_cap", v.agent, [merchantArg]));
       if (cap === 0n) {
-        console.log("SKIP  no merchant sub-budget set on latest deployment");
+        console.log("SKIP  no merchant sub-budget set on this vault");
       } else {
         const [policy, window, merchantWindow, balance] = await Promise.all([
           readCall(v.contractId, "get_policy", v.agent),
@@ -110,11 +122,11 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
         }
       }
     } catch {
-      console.log("SKIP  latest deployment predates merchant caps (no get_merchant_cap)");
+      console.log("SKIP  vault predates merchant caps (no get_merchant_cap)");
     }
   }
 
-  if (v.name === "latest-deployment" || v.name === "approval-agent") {
+  {
     // Human-in-the-loop: dry-run the largest spend that stays inside
     // per-tx cap / window / balance / velocity yet exceeds the
     // approval threshold, so #15 is the only denial that can fire.
@@ -128,11 +140,23 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
       ]);
       const threshold = BigInt(policy.approval_threshold ?? 0);
       if (threshold === 0n) {
-        console.log("SKIP  no approval threshold set on latest deployment");
+        console.log("SKIP  no approval threshold set on this vault");
       } else {
-        const room = [BigInt(policy.per_tx_cap),
+        let room = [BigInt(policy.per_tx_cap),
           BigInt(policy.window_limit) - BigInt(window.effective_spent),
           BigInt(balance)].reduce((a, b) => (a < b ? a : b));
+        // A merchant sub-budget (#14, checked before #15) must not
+        // bind first, or the denial would be #14, not #15.
+        try {
+          const merchantArg = StellarSdk.Address.fromString(merchant).toScVal();
+          const cap = BigInt(await readCall(v.contractId, "get_merchant_cap", v.agent, [merchantArg]));
+          if (cap > 0n) {
+            const merchantWindow = await readCall(
+              v.contractId, "merchant_window_state", v.agent, [merchantArg]);
+            const capRoom = cap - BigInt(merchantWindow.effective_spent);
+            if (capRoom < room) room = capRoom;
+          }
+        } catch { /* pre-merchant-cap vault: nothing extra binds */ }
         // Velocity headroom: effective tx count with the same decay.
         let velocityFull = false;
         if (policy.max_txs_per_window) {
@@ -161,7 +185,7 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
           `${pending.length} pending`);
       }
     } catch {
-      console.log("SKIP  latest deployment predates approvals (no approval_threshold/get_pending)");
+      console.log("SKIP  vault predates approvals (no approval_threshold/get_pending)");
     }
   }
 

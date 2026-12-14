@@ -4,20 +4,44 @@
 // proves enforcement) can submit anyway: the contract rejects on-chain and
 // Horizon records the failed transaction with the typed error.
 // Secrets via env: TOLLGATE_SECRET_<NAME> per registry entry name uppercased.
+// Run by scripts/deploy-fleet.sh after the fleet's compliant spends land;
+// approval-agent's #15 denial is forced by demo/approval-demo.js instead.
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { readFileSync } from "node:fs";
 import { rpc } from "../src/vault.js";
 
-const MERCHANT = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
 const STRANGER = "GBWNYY5C6Y3ZD46TOOBLF7ZL2KUPGPTD63KRYIEH3YIHN3TEZHMDA4B6";
-// One over-cap attempt per fleet agent (amounts in base units).
-const ATTEMPTS = {
-  "research-agent": { to: MERCHANT, amount: 30000000n, probe: 10000000n },
-  "shopping-agent": { to: STRANGER, amount: 1000000n, probe: 1000000n },
-  "api-agent": { to: MERCHANT, amount: 60000000n, probe: 10000000n },
-};
+// Denied attempts per fleet agent (amounts in base units). Each probe is
+// a compliant spend to the allowlisted merchant in the fleet's final
+// state (deploy-fleet.sh leaves probe room on purpose); the assembled
+// probe tx is mutated into the denied spend before submitting.
+const attemptsFor = (merchant) => ({
+  // cap 2, spent 1.5/5: 3 breaks the per-tx cap (#5), stranger is
+  // not allowlisted (#6).
+  "research-agent": [
+    { label: "#5 per-tx cap", to: merchant, amount: 30000000n, probe: 10000000n },
+    { label: "#6 stranger", to: STRANGER, amount: 5000000n, probe: 10000000n },
+  ],
+  // cap 0.5, spent 0.8/1: another 0.4 breaks the window (#7) while a
+  // 0.1 probe still fits.
+  "shopping-agent": [
+    { label: "#7 window budget", to: merchant, amount: 4000000n, probe: 1000000n },
+  ],
+  // USDC cap 5, spent 10/12: 6 breaks the per-tx cap (#5), 5 fits the
+  // cap but breaks the window (#7); a 1 USDC probe still fits.
+  "api-agent": [
+    { label: "#5 per-tx cap", to: merchant, amount: 60000000n, probe: 10000000n },
+    { label: "#7 window budget", to: merchant, amount: 50000000n, probe: 10000000n },
+  ],
+  // cap 2, window 5, merchant sub-budget 2, spent 1.5: another 1 XLM
+  // fits cap and global window (2.5/5) but breaks only the merchant
+  // sub-budget (#14).
+  "capped-agent": [
+    { label: "#14 merchant sub-budget", to: merchant, amount: 10000000n, probe: 1000000n },
+  ],
+});
 
-async function forceSpend({ contractId, signer, to, amount, probe }) {
+async function forceSpend({ contractId, signer, merchant, to, amount, probe }) {
   const callOp = (dest, amt) => new StellarSdk.Contract(contractId).call(
     "spend", StellarSdk.Address.fromString(dest).toScVal(),
     StellarSdk.nativeToScVal(amt, { type: "i128" }));
@@ -28,7 +52,7 @@ async function forceSpend({ contractId, signer, to, amount, probe }) {
   const acc = await rpc.getAccount(signer.publicKey());
   const simTx = new StellarSdk.TransactionBuilder(acc, {
     fee: "1000000", networkPassphrase: StellarSdk.Networks.TESTNET,
-  }).addOperation(callOp(MERCHANT, probe)).setTimeout(60).build();
+  }).addOperation(callOp(merchant, probe)).setTimeout(60).build();
   const sim = await rpc.simulateTransaction(simTx);
   if (StellarSdk.rpc.Api.isSimulationError(sim)) throw new Error("probe sim failed: " + sim.error);
   const prepared = StellarSdk.rpc.assembleTransaction(simTx, sim).build();
@@ -53,11 +77,22 @@ async function forceSpend({ contractId, signer, to, amount, probe }) {
 
 const registry = JSON.parse(readFileSync(new URL("./vaults.json", import.meta.url), "utf8"));
 for (const entry of registry) {
-  const attempt = ATTEMPTS[entry.name];
-  if (!attempt) continue;
+  const merchant = entry.merchant;
+  const attempts = merchant ? attemptsFor(merchant)[entry.name] : null;
+  if (!attempts) continue;
   const secret = process.env["TOLLGATE_SECRET_" + entry.name.replace(/-/g, "_").toUpperCase()];
-  if (!secret) { console.log(entry.name, "no secret env, skipped"); continue; }
+  if (!secret) {
+    console.error(entry.name, "no secret env — cannot force its denials");
+    process.exit(1);
+  }
   const signer = StellarSdk.Keypair.fromSecret(secret);
-  const r = await forceSpend({ contractId: entry.contractId, signer, ...attempt });
-  console.log(entry.name, "denied spend submitted:", r.status, "ledger", r.ledger, "tx", r.hash);
+  for (const attempt of attempts) {
+    const r = await forceSpend({ contractId: entry.contractId, signer, merchant, ...attempt });
+    console.log(entry.name, attempt.label, "denied spend submitted:", r.status,
+      "ledger", r.ledger, "tx", r.hash);
+    if (r.status !== "FAILED") {
+      console.error(entry.name, attempt.label, "was NOT denied on-chain");
+      process.exit(1);
+    }
+  }
 }

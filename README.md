@@ -19,23 +19,32 @@ real limits, and an agent payments dashboard).
 
 ## Live on Stellar testnet
 
-- Latest hardened policy vault: `CD5VOSFDIK3XHGXSNHV2N2KIYYREXSEWPJOSYAVYSFWHXQHVPZSVJSMA`
-  ([explorer](https://stellar.expert/explorer/testnet/contract/CD5VOSFDIK3XHGXSNHV2N2KIYYREXSEWPJOSYAVYSFWHXQHVPZSVJSMA))
-  — human-in-the-loop approval queue (#15: threshold 1 XLM, per-tx cap
+- Latest hardened policy vault: `CBSPPWJ44S7B5TRQYWGY56G2ASN7AVVZGIW3C227SYYM6HZK2QZIHDF7`
+  ([explorer](https://stellar.expert/explorer/testnet/contract/CBSPPWJ44S7B5TRQYWGY56G2ASN7AVVZGIW3C227SYYM6HZK2QZIHDF7))
+  — the approval-agent of the 5-agent fleet below, deployed by
+  `bash scripts/deploy-fleet.sh` on the current contract code:
+  human-in-the-loop approval queue (#15: threshold 1 XLM, per-tx cap
   2.5 XLM, window 5 XLM; small spends automatic, large spends need the
   owner's on-chain approval). Live proof: 0.5 XLM auto-spend tx
-  `3615e83e54423e494c7c2a6ec1b8c43b55a535b8ed7aa9fc0b20a4f9f18b0bdd`,
+  `6ce1a7ac449900482b1be83e89756d62ebabb6d4b19d7ca7c63aa59d2d09bb47`,
   the agent's direct 2 XLM spend rejected on-chain with #15
   APPROVAL_REQUIRED (failed tx
-  `c84611ddebee1c6cecbde04bcf7571e3672dbbc5de1346a02700a33fd8568661`),
+  `e57fcc50ef564688cee8033341dfa67204da79ebbdc98f4b4a6e16bc62503d18`),
   queued via `request_spend` (tx
-  `35af7b6497454ca4ae961e9d9f22539878a80481d201a3438acbe99d85de1bde`),
+  `fbdfb9639f83fea2f4fa5f7a3a3c757124b7f50d06949589d4abc9e892553fc0`),
   executed by owner `approve_spend` (tx
-  `872c105ddcb8d3da089d4938f4d25d639de1a07efe77b1935bc9e777dbd528f5`),
+  `806b3efe188bc726cc3c07120e1c9ff28d33531ae4ed8d295db371579e02a8bb`),
   and a second 2 XLM request owner-rejected (tx
-  `7251f1efa4b9f7d294c47d11623f3f049e2bc98c4398e67f5f06ffd8f7f32a27`).
-  Reproduce: `bash scripts/deploy-approval.sh`, evidence in
-  `demo/approval-deployment.json`.
+  `cb5e92b6585460b4abf3dc0de8e7d212c5e2a181aee796c890ff74415f46023d`).
+  Evidence in `demo/approval-deployment.json`; a standalone approval
+  vault can also be deployed with `bash scripts/deploy-approval.sh`.
+  Fleet capped-agent: `CDJZHIIKZKAZCEV5SR3LPYDX74DBY3CNVFZMHV7WPELSAS5GWQX5BHJK`
+  — per-merchant sub-budget live in the fleet (#14: merchant cap
+  2 XLM inside a 5 XLM global window; compliant 1.5 XLM spend tx
+  `2a28c840c3cc9d8cc949386644d967513351d5c382efa122ece8295891aa32f2`,
+  then the agent's next 1 XLM to the same merchant — global window
+  only 2.5 of 5 XLM — rejected on-chain with #14, failed tx
+  `98aadaf0542330a4de27e2a012d6f668d1b655e312f32708a912419dcd97819b`).
   Previous hardened vault: `CAAZAUZRS42KPUHXAULEIPKTSAIIGE2ISZRVKJVEKND5VWL2QQAZ6DO3`
   — per-merchant sub-budgets (#14: the owner caps what one merchant may
   take per rolling window inside the global budget; spends already made
@@ -65,13 +74,16 @@ real limits, and an agent payments dashboard).
 - Compliant agent spend: tx `2f733f179bc2ea654bab305e199bbc7b1a29f6f10cc189fdb81df386b28b2323`
 - x402 merchant paid through the vault: tx `c2393acc2e6d179dab17d04771013c10855012bee643ebf20c431d20e038cd15`
 - Full enforcement run (deploy → fund → spend → over-cap/stranger/window/
-  post-revoke denials): `bash scripts/deploy-testnet.sh`, ids in
-  `demo/vault-deployment.json`
-- 5-agent fleet (research / shopping / api-USDC / first-vault /
-  approval-agent) indexed live by the dashboard: 11 spends landed,
-  5 denials stopped on-chain, 1 owner-approved large spend.
-  Registry `demo/vaults.json`, USDC evidence `demo/usdc-demo.json`,
-  redeploy with `bash scripts/deploy-fleet.sh`.
+  post-revoke denials): `bash scripts/deploy-testnet.sh` (writes ids to
+  `demo/vault-deployment.json`)
+- 5-agent fleet (research / shopping / api-USDC / capped /
+  approval-agent), every vault on the current contract code, indexed
+  live by the dashboard: 9 spends landed, 7 denials stopped on-chain
+  as failed txs, 1 owner-approved large spend, 0 pending. One script
+  redeploys the whole fleet from scratch (always rebuilds the wasm
+  first, writes the complete registry — no vault is left behind by a
+  redeploy). Registry `demo/vaults.json`, USDC evidence
+  `demo/usdc-demo.json`, redeploy with `bash scripts/deploy-fleet.sh`.
 
 ![Tollgate fleet dashboard](docs/assets/dashboard-fleet.png)
 
@@ -79,8 +91,10 @@ real limits, and an agent payments dashboard).
 
 ```bash
 npm install
-npm run verify-live         # 3s, no keys/toolchain: live contracts deny
-                            # over-cap, stranger + over-threshold spends
+npm run verify-live         # no keys/toolchain: live fleet denies over-cap,
+                            # stranger, self-dealing (#13, every XLM vault),
+                            # merchant sub-budget (#14) + over-threshold (#15),
+                            # capability-gated per vault (SKIP, never fake PASS)
 npm test                    # 61 JS tests: policy, stroops, simulator, indexer, notifier
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
 cd contracts/policy-vault && cargo test   # 46 contract tests
@@ -89,7 +103,7 @@ bash scripts/deploy-testnet.sh  # deploy + enforcement demo
 TOLLGATE_KEEP_LIVE=1 bash scripts/deploy-testnet.sh
 TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run vault-demo
 TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run x402-demo
-bash scripts/deploy-fleet.sh  # 3-agent fleet incl. USDC vault + denials
+bash scripts/deploy-fleet.sh  # 5-agent fleet: XLM + USDC + sub-budget + approval, denials on-chain
 npm run dashboard           # http://localhost:4020 (fleet, live-indexed)
 npm run notify -- --once    # approval notifier: one poll of the live vault
 npm run notify -- --once --vault C… --vault C…
@@ -196,7 +210,9 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   re-notify. First run seeds from history silently (already-decided
   requests are not news) except requests still pending; `--once` polls
   once for cron, `--interval <sec>` runs resident. Live
-  proof on the vault above: baseline `--once` read its 4 historical
+  proof on the previous approval vault
+  `CD5VOSFDIK3XHGXSNHV2N2KIYYREXSEWPJOSYAVYSFWHXQHVPZSVJSMA`:
+  baseline `--once` read its 4 historical
   approval events and notified 0; a fresh 2 XLM `request_spend`
   (request #3, tx
   `6a1c9d5e5e55151d05210be0c355d28ba11104ab0ad6252264ed07ed39e98d75`)
@@ -204,13 +220,13 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   owner's reject (tx
   `295013fd054ee2ab52bb532263b83577905cdbdf317e6939b86ee5e27440c543`)
   notified on console and webhook, queue back to empty. Multi-vault
-  live proof: one `--once` over this vault plus the previous hardened
-  vault seeded both baselines independently (6 approval events / 0),
+  live proof: one `--once` over that vault plus the previous hardened
+  sub-budget vault seeded both baselines independently (6 approval events / 0),
   notified 0, and a comma-separated re-run also notified 0 — the older
   vault's unreadable pending queue (pre-approval contract) warned
   without affecting the other vault. Per-vault routing live proof:
   the same two vaults polled concurrently with a dedicated webhook
-  for this vault plus a global fallback (both pointed at a local
+  for the approval vault plus a global fallback (both pointed at a local
   fake server) seeded both baselines, notified 0 twice, exit 0, and
   a dedicated route naming an unwatched vault exited 1 with a loud
   config error.

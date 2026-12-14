@@ -29,12 +29,17 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   in that order, first failure returned as a typed machine-readable
   error code (1–18). Every owner action and approval decision emits an
   on-chain audit event.
-- 5-agent fleet deployed and indexed live: research-agent (XLM),
-  shopping-agent (XLM, tight), api-agent (USDC via SEP-41 SAC), first-vault,
+- 5-agent fleet deployed and indexed live, every vault on the current
+  contract code from one script (`bash scripts/deploy-fleet.sh` always
+  rebuilds the wasm and rewrites the complete registry):
+  research-agent (XLM), shopping-agent (XLM, tight), api-agent (USDC
+  via SEP-41 SAC), capped-agent (merchant sub-budget 2 XLM: 1.5 spent,
+  next 1 XLM denied #14 on-chain with global budget to spare),
   approval-agent (threshold 1 XLM: 0.5 auto-spent, direct 2 XLM denied
   #15 on-chain, queued, owner-approved and executed, second request
   owner-rejected — txs in README).
-  11 spends landed, 5 denials stopped by the contract, all on-chain.
+  9 spends landed, 7 denials stopped by the contract as failed txs,
+  1 owner-approved large spend, 0 pending — all on-chain.
 - Fleet dashboard + event indexer: Soroban spend events + Horizon failed
   transactions (denials) + live contract reads, one screen per owner.
 - Approval notifier (`src/notify.js`): the push half of human-in-the-loop
@@ -54,7 +59,8 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   JSON otherwise, detected per target URL,
   `TOLLGATE_NOTIFY_FORMAT` overrides — each carrying vault, request id,
   amount, merchant, expiry ledger, tx, and the exact approve/reject
-  commands. Live-verified on the approval vault: baseline poll notified
+  commands. Live-verified on the previous approval vault
+  (CD5VOSFD…JSMA): baseline poll notified
   0 of 4 historical events, a fresh 2 XLM request (#3, tx
   6a1c9d5e…98d75) notified exactly once, owner reject (tx 295013fd…0c543)
   notified on console + webhook; a two-vault `--once` seeded both
@@ -65,9 +71,12 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   with a loud config error.
 - x402 merchant loop: 402 quote → policy-checked vault spend → retry with
   tx proof → resource. Policy simulator replays traffic before funding.
-- Judges run: `npm install && npm run verify-live` (3 seconds, no keys
-  or toolchain: dry-runs spends against the live contracts and shows the
-  over-cap/stranger/over-threshold denials, incl. the latest deployment),
+- Judges run: `npm install && npm run verify-live` (no keys or
+  toolchain: dry-runs spends against the live fleet and shows the
+  over-cap/stranger denials on every XLM vault plus capability-gated
+  #13 self-dealing (all four XLM vaults), #14 merchant sub-budget
+  (capped-agent) and #15 over-threshold (approval-agent) denials —
+  vaults without a guard SKIP, never fake-PASS),
   `npm test` (61 JS tests), `cd contracts/policy-vault && cargo test`
   (46 contract tests),
   `bash scripts/deploy-approval.sh` (fresh approval vault + full
@@ -104,10 +113,14 @@ honest notes on test-issuer USDC (SEP-41 SAC; Circle USDC is config).
 
 ## Links
 - Repo: https://github.com/weq34293/tollgate
-- Latest hardened vault: CD5VOSFDIK3XHGXSNHV2N2KIYYREXSEWPJOSYAVYSFWHXQHVPZSVJSMA (approval queue live:
-  threshold 1 XLM, 0.5 XLM auto-spent, direct 2 XLM rejected on-chain
-  #15, queued and owner-approved, second request owner-rejected — txs
-  in README, evidence demo/approval-deployment.json)
+- Latest hardened vault: CBSPPWJ44S7B5TRQYWGY56G2ASN7AVVZGIW3C227SYYM6HZK2QZIHDF7 (fleet approval-agent,
+  approval queue live: threshold 1 XLM, 0.5 XLM auto-spent, direct
+  2 XLM rejected on-chain #15, queued and owner-approved, second
+  request owner-rejected — txs in README, evidence
+  demo/approval-deployment.json)
+- Fleet capped-agent: CDJZHIIKZKAZCEV5SR3LPYDX74DBY3CNVFZMHV7WPELSAS5GWQX5BHJK (merchant sub-budget
+  live: cap 2 XLM, 1.5 spent, next 1 XLM rejected on-chain #14 with
+  global budget to spare — txs in README)
 - Previous vault: CAAZAUZRS42KPUHXAULEIPKTSAIIGE2ISZRVKJVEKND5VWL2QQAZ6DO3 (merchant sub-budget live: 1.5 XLM spent,
   cap set to 2 XLM, next 1 XLM rejected on-chain #14 with global budget
   to spare — txs in README)

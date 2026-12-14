@@ -7,9 +7,10 @@
 3. **0:18 Vault** — "The owner funds a Soroban policy vault. The agent can
    only call spend: per-tx cap, window budget, allowlist, velocity, expiry,
    one-way revoke — checked by the contract before any token moves."
-4. **0:32 Live fleet** — dashboard: "Four agents live on testnet — XLM and
-   USDC. Nine spends landed. Four denials stopped by the contract, each with
-   a typed reason the agent can act on."
+4. **0:32 Live fleet** — dashboard: "Five agents live on testnet — XLM and
+   USDC, a merchant sub-budget, a human-approval queue. Nine spends landed.
+   Seven denials stopped by the contract, each with a typed reason the
+   agent can act on."
 5. **0:48 x402 + simulator** — "Agents pay 402 APIs through the vault;
    owners backtest policies in the simulator before funding."
 6. **0:56 Close** — "Tollgate: give your agent a budget, not your keys."
