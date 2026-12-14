@@ -7,6 +7,7 @@ import {
   parseArgs, buildNotification, planNotifications,
   deliverWebhook, runOnce, loadState,
   detectWebhookFormat, formatWebhookPayload,
+  parseWebhookMap, resolveWebhook, normalizeWebhookByVault,
 } from "../src/notify.js";
 
 const VAULT = "CD5VOSFDIK3XHGXSNHV2N2KIYYREXSEWPJOSYAVYSFWHXQHVPZSVJSMA";
@@ -433,4 +434,247 @@ test("multi-vault: failed first poll does not seed that vault's baseline", async
   const r2 = await runFleet(fleet, path);
   assert.equal(r2.notified, 0); // A now seeds its history silently
   assert.equal(loadState(path).vaults[VAULT].seeded, true);
+});
+
+// ---- per-vault webhook routing + parallel polling ---------------------
+
+const VAULT_C = "CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL";
+const SLACK_HOOK = "https://hooks.slack.com/services/T0/B0/secret-a";
+const DISCORD_HOOK = "https://discord.com/api/webhooks/123/secret-b";
+const GLOBAL_HOOK = "https://example.test/global-hook";
+
+test("parseArgs: dedicated --webhook routes, global fallback, env map, CLI wins per vault", () => {
+  // Route flags may come before --vault; order does not matter.
+  const o = parseArgs([
+    "--webhook", `${VAULT}=${SLACK_HOOK}`,
+    "--webhook", GLOBAL_HOOK, // bare URL = global fallback (legacy form)
+    "--vault", VAULT, "--vault", VAULT_B,
+  ], {});
+  assert.deepEqual(o.webhookByVault, { [VAULT]: SLACK_HOOK });
+  assert.equal(o.webhookUrl, GLOBAL_HOOK);
+  // Env map + env global; a CLI route replaces only its own vault.
+  const env = {
+    TOLLGATE_VAULT: `${VAULT},${VAULT_B}`,
+    TOLLGATE_NOTIFY_WEBHOOK: GLOBAL_HOOK,
+    TOLLGATE_NOTIFY_WEBHOOKS: `${VAULT}=https://example.test/old,${VAULT_B}=${DISCORD_HOOK}`,
+  };
+  const o2 = parseArgs(["--webhook", `${VAULT}=${SLACK_HOOK}`], env);
+  assert.deepEqual(o2.webhookByVault, { [VAULT]: SLACK_HOOK, [VAULT_B]: DISCORD_HOOK });
+  assert.equal(o2.webhookUrl, GLOBAL_HOOK);
+  // Legacy single-webhook usage is unchanged: no routes, global set.
+  const o3 = parseArgs(["--webhook", GLOBAL_HOOK], { TOLLGATE_VAULT: VAULT });
+  assert.deepEqual(o3.webhookByVault, {});
+  assert.equal(o3.webhookUrl, GLOBAL_HOOK);
+});
+
+test("parseArgs: bad webhook config fails loudly and never echoes the secret URL", () => {
+  const watched = ["--vault", VAULT];
+  // Route for a vault that is not being watched.
+  assert.throws(
+    () => parseArgs([...watched, "--webhook", `${VAULT_B}=${SLACK_HOOK}`], {}),
+    /not being watched/);
+  // Malformed mapping (no vault=), bad contract id, non-http URL.
+  assert.throws(() => parseArgs([...watched, "--webhook", "just-a-string"], {}),
+    /<vault>=<url>/);
+  assert.throws(() => parseArgs([...watched, "--webhook", `CX123=${SLACK_HOOK}`], {}),
+    /<vault>=<url>/);
+  assert.throws(() => parseArgs([...watched, "--webhook", `${VAULT}=ftp://example.test/x`], {}),
+    /http\(s\) URL/);
+  // Malformed env values are just as loud.
+  assert.throws(
+    () => parseArgs([], { TOLLGATE_VAULT: VAULT, TOLLGATE_NOTIFY_WEBHOOKS: "nope" }),
+    /TOLLGATE_NOTIFY_WEBHOOKS/);
+  assert.throws(
+    () => parseArgs([], { TOLLGATE_NOTIFY_WEBHOOK: "not a url" }),
+    /TOLLGATE_NOTIFY_WEBHOOK must be an http\(s\) URL/);
+  // The secret token in a rejected URL must not leak into the error.
+  try {
+    parseArgs([...watched, "--webhook", `${VAULT_B}=${SLACK_HOOK}`], {});
+    assert.fail("should have thrown");
+  } catch (e) {
+    assert.ok(!e.message.includes("secret-a"), `error leaked webhook token: ${e.message}`);
+  }
+});
+
+test("parseWebhookMap/resolveWebhook: separators, commas inside URLs, fallback", () => {
+  const map = parseWebhookMap(
+    `${VAULT}=https://example.test/hook?a=1,b=2,${VAULT_B}=${DISCORD_HOOK}`);
+  assert.equal(map[VAULT], "https://example.test/hook?a=1,b=2"); // comma kept
+  assert.equal(map[VAULT_B], DISCORD_HOOK);
+  assert.deepEqual(
+    parseWebhookMap(`${VAULT}=${SLACK_HOOK};${VAULT_B}=${DISCORD_HOOK}`),
+    { [VAULT]: SLACK_HOOK, [VAULT_B]: DISCORD_HOOK });
+  assert.throws(() => parseWebhookMap(""), /needs <vault>=<url>/);
+  assert.equal(resolveWebhook(VAULT, { webhookUrl: GLOBAL_HOOK, webhookByVault: map }),
+    map[VAULT]); // dedicated wins
+  assert.equal(resolveWebhook(VAULT_C, { webhookUrl: GLOBAL_HOOK, webhookByVault: map }),
+    GLOBAL_HOOK); // unwatched/no route falls back to global
+  assert.equal(resolveWebhook(VAULT_C, {}), null);
+  // Programmatic routes are validated the same way (object or Map).
+  assert.throws(() => normalizeWebhookByVault({ [VAULT_B]: SLACK_HOOK }, [VAULT]),
+    /not being watched/);
+  assert.deepEqual(normalizeWebhookByVault(new Map([[VAULT, SLACK_HOOK]]), [VAULT]),
+    { [VAULT]: SLACK_HOOK });
+});
+
+const collectingFetch = (posts, failUrls = new Set()) => async (url, init) => {
+  posts.push({ url, body: JSON.parse(init.body) });
+  return failUrls.has(url)
+    ? { ok: false, status: 503, text: async () => "down" }
+    : { ok: true, status: 200, text: async () => "" };
+};
+
+test("routing: dedicated vault posts to its webhook, the other falls back to global", async () => {
+  const path = statePath();
+  const fleet = fakeFleet();
+  await runFleet(fleet, path); // seed both
+  fleet.events[VAULT] = [requested(10)];
+  fleet.events[VAULT_B] = [{ ...requested(11), contractId: VAULT_B }];
+  const posts = [];
+  const r = await runFleet(fleet, path, {
+    webhookUrl: GLOBAL_HOOK,
+    webhookByVault: { [VAULT]: SLACK_HOOK },
+    fetchFn: collectingFetch(posts), webhookDelayMs: 1,
+  });
+  assert.equal(r.notified, 2);
+  assert.equal(r.failures, 0);
+  const byUrl = Object.fromEntries(posts.map((p) => [p.url, p.body]));
+  // A went to its Slack route in Slack shape…
+  assert.ok(byUrl[SLACK_HOOK].blocks, "dedicated Slack payload expected");
+  assert.match(byUrl[SLACK_HOOK].text, /request #10/);
+  // …B fell back to the global webhook in generic JSON shape.
+  assert.equal(byUrl[GLOBAL_HOOK].requestId, 11);
+  assert.equal(byUrl[GLOBAL_HOOK].vault, VAULT_B);
+  assert.equal(byUrl[GLOBAL_HOOK].blocks, undefined);
+});
+
+test("routing: payload format is detected per target (Slack vault + Discord vault)", async () => {
+  const path = statePath();
+  const fleet = fakeFleet();
+  await runFleet(fleet, path); // seed both
+  fleet.events[VAULT] = [requested(12)];
+  fleet.events[VAULT_B] = [{ ...requested(13), contractId: VAULT_B }];
+  const posts = [];
+  const r = await runFleet(fleet, path, {
+    webhookByVault: { [VAULT]: SLACK_HOOK, [VAULT_B]: DISCORD_HOOK },
+    fetchFn: collectingFetch(posts), webhookDelayMs: 1,
+  });
+  assert.equal(r.notified, 2);
+  const byUrl = Object.fromEntries(posts.map((p) => [p.url, p.body]));
+  assert.ok(byUrl[SLACK_HOOK].blocks && byUrl[SLACK_HOOK].text);
+  assert.equal(byUrl[SLACK_HOOK].embeds, undefined);
+  assert.ok(byUrl[DISCORD_HOOK].embeds && byUrl[DISCORD_HOOK].content);
+  assert.equal(byUrl[DISCORD_HOOK].blocks, undefined);
+  assert.match(byUrl[DISCORD_HOOK].content, /request #13/);
+});
+
+test("routing: a failing dedicated webhook leaves only that vault unseen (at-least-once)", async () => {
+  const path = statePath();
+  const fleet = fakeFleet();
+  await runFleet(fleet, path); // seed both
+  fleet.events[VAULT] = [requested(14)];
+  fleet.events[VAULT_B] = [{ ...requested(15), contractId: VAULT_B }];
+  const posts = [];
+  const r = await runFleet(fleet, path, {
+    webhookUrl: GLOBAL_HOOK,
+    webhookByVault: { [VAULT]: SLACK_HOOK },
+    fetchFn: collectingFetch(posts, new Set([SLACK_HOOK])),
+    webhookRetries: 2, webhookDelayMs: 1,
+  });
+  assert.equal(r.notified, 1); // B delivered via global
+  assert.equal(r.failures, 1); // A failed on its dedicated route
+  let state = loadState(path);
+  assert.ok(!state.vaults[VAULT].seen.includes("requested:14")); // retries next poll
+  assert.ok(state.vaults[VAULT_B].seen.includes("requested:15"));
+  const posts2 = [];
+  const r2 = await runFleet(fleet, path, {
+    webhookUrl: GLOBAL_HOOK,
+    webhookByVault: { [VAULT]: SLACK_HOOK },
+    fetchFn: collectingFetch(posts2), webhookDelayMs: 1,
+  });
+  assert.equal(r2.notified, 1);
+  assert.equal(posts2.length, 1);
+  assert.equal(posts2[0].url, SLACK_HOOK); // redelivered to the dedicated route
+  state = loadState(path);
+  assert.ok(state.vaults[VAULT].seen.includes("requested:14"));
+});
+
+test("runOnce: a route for an unwatched vault throws before any polling", async () => {
+  const fleet = fakeFleet();
+  let polled = false;
+  await assert.rejects(
+    runOnce({
+      vaults: [VAULT], sourceAccount: OWNER, statePath: statePath(),
+      webhookByVault: { [VAULT_B]: SLACK_HOOK },
+      fetchEvents: async () => { polled = true; return []; },
+      fetchPending: fleet.fetchPending,
+      log: () => {}, errLog: () => {},
+    }),
+    /not being watched/);
+  assert.equal(polled, false);
+});
+
+test("parallel polling: all vaults are in flight at once (barrier proof)", async () => {
+  const vaults = [VAULT, VAULT_B, VAULT_C];
+  let inFlight = 0, maxInFlight = 0, arrived = 0;
+  let release;
+  const barrier = new Promise((res) => { release = res; });
+  const fetchEvents = async ([id]) => {
+    inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
+    if (++arrived === vaults.length) release();
+    // Sequential polling would deadlock here; the timeout turns that
+    // into a failed maxInFlight assertion instead of a hung test.
+    await Promise.race([barrier, new Promise((res) => setTimeout(res, 2000))]);
+    inFlight--;
+    return [{ ...requested(20), contractId: id }];
+  };
+  const path = statePath();
+  const started = Date.now();
+  const r = await runOnce({
+    vaults, sourceAccount: OWNER, statePath: path,
+    fetchEvents, fetchPending: async () => [],
+    log: () => {}, errLog: () => {},
+  });
+  assert.equal(maxInFlight, 3); // truly concurrent, not sequential
+  assert.ok(Date.now() - started < 2000, "barrier released by concurrency, not timeout");
+  assert.equal(r.vaultFailures, 0);
+  const state = loadState(path); // every vault's baseline merged, none lost
+  for (const v of vaults) {
+    assert.equal(state.vaults[v].seeded, true);
+    assert.deepEqual(state.vaults[v].seen, ["requested:20"]);
+  }
+});
+
+test("parallel polling: slow vault + failing vault do not disturb dedupe or ordering", async () => {
+  const path = statePath();
+  const fleet = fakeFleet();
+  await runFleet(fleet, path); // seed both
+  fleet.events[VAULT] = [requested(21)];
+  fleet.events[VAULT_B] = [{ ...requested(22), contractId: VAULT_B }];
+  const slowFetch = async ([id]) => {
+    if (id === VAULT) await new Promise((res) => setTimeout(res, 60)); // A is slow
+    if (id === VAULT_B) throw new Error("RPC down for B"); // B fails fast
+    return fleet.events[id] ?? [];
+  };
+  const lines = [], errs = [];
+  const r = await runOnce({
+    vaults: [VAULT, VAULT_B], sourceAccount: OWNER, statePath: path,
+    fetchEvents: slowFetch, fetchPending: fleet.fetchPending,
+    log: (l) => lines.push(JSON.parse(l)),
+    errLog: (l) => errs.push(JSON.parse(l)),
+  });
+  assert.equal(r.notified, 1); // slow A still delivered
+  assert.equal(lines[0].vault, VAULT);
+  assert.equal(r.vaultFailures, 1);
+  assert.equal(r.vaultErrors[0].vault, VAULT_B);
+  // Merge order follows the vault list, not completion order.
+  assert.deepEqual(r.perVault.map((s) => s.vault), [VAULT]);
+  const state = loadState(path);
+  assert.ok(state.vaults[VAULT].seen.includes("requested:21"));
+  assert.ok(!state.vaults[VAULT_B].seen.includes("requested:22")); // untouched, retries
+  // B recovers: exactly its waiting event, A stays deduped.
+  const r2 = await runFleet(fleet, path);
+  assert.equal(r2.notified, 1);
+  assert.equal(r2.lines[0].vault, VAULT_B);
+  assert.equal((await runFleet(fleet, path)).notified, 0);
 });

@@ -6,14 +6,24 @@
 // (requested/approved/rejected events, via src/indexer.js) plus each
 // live pending queue (get_pending, via src/vault.js) and pushes each
 // new event to the owner: structured JSON lines on stdout always,
-// plus an optional webhook POST when TOLLGATE_NOTIFY_WEBHOOK is set.
-// The webhook payload adapts to the endpoint: Slack
+// plus an optional webhook POST. One global webhook
+// (TOLLGATE_NOTIFY_WEBHOOK / --webhook <url>) covers every vault, and
+// a vault can have its own endpoint instead
+// (--webhook <vault>=<url>, repeatable, or
+// TOLLGATE_NOTIFY_WEBHOOKS=<vault>=<url>,<vault>=<url>): a vault with
+// a dedicated webhook posts there, the rest fall back to the global
+// one. The webhook payload adapts to each target endpoint: Slack
 // (hooks.slack.com) gets text/blocks, Discord
 // (discord.com/api/webhooks) gets content/embeds, anything else gets
-// the generic notification JSON. TOLLGATE_NOTIFY_FORMAT=slack|discord|json
-// overrides detection. Vaults are polled independently in one
-// process: each has its own dedupe/baseline state, and one vault's
-// RPC failure is reported and skipped, never blocking the others.
+// the generic notification JSON — detected per target URL, so a
+// Slack vault and a Discord vault coexist in one process.
+// TOLLGATE_NOTIFY_FORMAT=slack|discord|json overrides detection for
+// every target. A dedicated webhook naming a vault that is not being
+// watched, or any malformed webhook value, is a loud config error at
+// startup, never silently ignored. Vaults are polled concurrently in
+// one process (Promise.allSettled): each has its own
+// dedupe/baseline state, and one vault's RPC failure is reported and
+// skipped, never blocking or delaying the others.
 //
 // Delivery is at-least-once: an event is marked seen in the state
 // file only after console + webhook delivery succeed, so a webhook
@@ -33,6 +43,9 @@
 //   node src/notify.js --vault C… --state ~/.tollgate/notify-state.json
 //   node src/notify.js --vault C… --vault C…  # watch several vaults
 //   node src/notify.js --vault C…,C…          # comma-separated works too
+//   node src/notify.js --vault C… --vault C… \
+//     --webhook C…=https://hooks.slack.com/…  # dedicated webhook per vault
+//     --webhook https://example.test/hook     # global fallback for the rest
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
@@ -52,6 +65,82 @@ export function parseVaultList(value) {
   return String(value).split(",").map((s) => s.trim()).filter(Boolean);
 }
 
+// ---- webhook routing --------------------------------------------------
+
+// Stellar contract ids: "C" + 55 base32 chars. A --webhook value of
+// the form <vault>=<url> is a dedicated route for that vault; a bare
+// http(s) URL is the global fallback. Anything else is a config
+// error — reported without echoing the value, since webhook URLs
+// carry secret tokens.
+export const VAULT_ID_RE = /^C[A-Z2-7]{55}$/;
+
+function assertWebhookUrl(url, label) {
+  let parsed;
+  try { parsed = new URL(url); } catch { parsed = null; }
+  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
+    throw new Error(`${label} must be an http(s) URL (value not echoed: webhook URLs are secret)`);
+  }
+  return url;
+}
+
+/** Parse a dedicated-webhook mapping value into {vaultId: url}.
+ *  Accepts one "<vault>=<url>" or several separated by commas,
+ *  semicolons, or newlines (a comma inside a URL only separates when
+ *  a new "<vault>=" follows it). Throws on any malformed entry. */
+export function parseWebhookMap(value, label = "--webhook") {
+  const entries = String(value ?? "")
+    .split(/[,;\n]\s*(?=C[A-Z2-7]{55}=)|[;\n]\s*/)
+    .map((s) => s.trim()).filter(Boolean);
+  if (entries.length === 0) {
+    throw new Error(`${label} needs <vault>=<url> entries`);
+  }
+  const map = {};
+  for (const entry of entries) {
+    const eq = entry.indexOf("=");
+    const vault = eq > 0 ? entry.slice(0, eq).trim() : "";
+    const url = eq > 0 ? entry.slice(eq + 1).trim() : "";
+    if (!VAULT_ID_RE.test(vault) || !url) {
+      throw new Error(
+        `${label} entry must be <vault>=<url> with a C… contract id ` +
+        `(value not echoed: webhook URLs are secret)`);
+    }
+    map[vault] = assertWebhookUrl(url, `${label} for vault ${vault}`);
+  }
+  return map;
+}
+
+/** Normalize a webhookByVault option (plain object or Map) and
+ *  validate it against the vaults actually being watched: a route
+ *  for an unwatched vault is a config error, not a silent no-op. */
+export function normalizeWebhookByVault(webhookByVault, vaults = null) {
+  if (!webhookByVault) return {};
+  const entries = webhookByVault instanceof Map
+    ? [...webhookByVault.entries()] : Object.entries(webhookByVault);
+  const map = {};
+  for (const [vault, url] of entries) {
+    if (!VAULT_ID_RE.test(vault)) {
+      throw new Error(`dedicated webhook key is not a C… contract id: ${vault}`);
+    }
+    map[vault] = assertWebhookUrl(url, `dedicated webhook for vault ${vault}`);
+  }
+  if (vaults) {
+    const watched = new Set(vaults);
+    const unknown = Object.keys(map).filter((v) => !watched.has(v));
+    if (unknown.length) {
+      throw new Error(
+        `dedicated webhook configured for vault(s) not being watched: ` +
+        `${unknown.join(", ")} — add them with --vault or remove the route`);
+    }
+  }
+  return map;
+}
+
+/** The webhook a vault's notifications go to: its dedicated route
+ *  when configured, else the global fallback, else null. */
+export function resolveWebhook(vault, { webhookUrl = null, webhookByVault = {} } = {}) {
+  return webhookByVault?.[vault] ?? webhookUrl ?? null;
+}
+
 export function parseArgs(argv, env = process.env) {
   const opts = {
     once: false,
@@ -63,7 +152,15 @@ export function parseArgs(argv, env = process.env) {
     // first id for single-vault callers.
     vaults: parseVaultList(env.TOLLGATE_VAULT),
     vault: null,
-    webhookUrl: env.TOLLGATE_NOTIFY_WEBHOOK ?? null,
+    // Global fallback webhook; per-vault routes (below) win for
+    // their vault. --webhook <url> sets the global one (legacy),
+    // --webhook <vault>=<url> adds/replaces one vault's route.
+    webhookUrl: env.TOLLGATE_NOTIFY_WEBHOOK
+      ? assertWebhookUrl(env.TOLLGATE_NOTIFY_WEBHOOK, "TOLLGATE_NOTIFY_WEBHOOK")
+      : null,
+    webhookByVault: env.TOLLGATE_NOTIFY_WEBHOOKS
+      ? parseWebhookMap(env.TOLLGATE_NOTIFY_WEBHOOKS, "TOLLGATE_NOTIFY_WEBHOOKS")
+      : {},
     webhookFormat: env.TOLLGATE_NOTIFY_FORMAT ?? null,
     statePath: env.TOLLGATE_NOTIFY_STATE ?? DEFAULT_STATE_PATH,
     sourceAccount: env.TOLLGATE_SOURCE_ACCOUNT ?? null,
@@ -85,7 +182,16 @@ export function parseArgs(argv, env = process.env) {
       opts.vaults = vaultFlagSeen ? [...opts.vaults, ...ids] : ids;
       vaultFlagSeen = true;
     }
-    else if (a === "--webhook") opts.webhookUrl = next();
+    else if (a === "--webhook") {
+      const value = next();
+      if (/^https?:\/\//i.test(value)) {
+        opts.webhookUrl = assertWebhookUrl(value, "--webhook");
+      } else {
+        // <vault>=<url> dedicated route(s); malformed values throw
+        // here instead of being silently treated as a global URL.
+        Object.assign(opts.webhookByVault, parseWebhookMap(value, "--webhook"));
+      }
+    }
     else if (a === "--webhook-format") opts.webhookFormat = next();
     else if (a === "--state") opts.statePath = next();
     else if (a === "--source-account") opts.sourceAccount = next();
@@ -95,6 +201,13 @@ export function parseArgs(argv, env = process.env) {
   }
   opts.vaults = [...new Set(opts.vaults)]; // dedupe, keep order
   opts.vault = opts.vaults[0] ?? null;
+  // A dedicated route for a vault that is not being watched is a
+  // config error, never a silent no-op. When no vault is named here
+  // the deployment default is resolved in main()/runOnce(), which
+  // re-validates against the final list.
+  if (opts.vaults.length) {
+    opts.webhookByVault = normalizeWebhookByVault(opts.webhookByVault, opts.vaults);
+  }
   if (opts.webhookFormat !== null && !WEBHOOK_FORMATS.includes(opts.webhookFormat)) {
     throw new Error(
       `--webhook-format / TOLLGATE_NOTIFY_FORMAT must be one of ${WEBHOOK_FORMATS.join("|")}, got ${opts.webhookFormat}`);
@@ -108,20 +221,29 @@ export const HELP = `Tollgate approval notifier — tell the owner a large spend
 
   node src/notify.js [--once] [--interval <sec>]
                      [--vault <contractId>[,<contractId>…]]… (repeatable)
-                     [--webhook <url>] [--webhook-format slack|discord|json]
+                     [--webhook <url>]… (global fallback; repeatable)
+                     [--webhook <contractId>=<url>]… (dedicated per vault)
+                     [--webhook-format slack|discord|json]
                      [--state <path>] [--source-account <G…>]
                      [--lookback-ledgers <n>] [--notify-history]
 
 Env: TOLLGATE_VAULT (comma-separated for several vaults),
-     TOLLGATE_NOTIFY_WEBHOOK, TOLLGATE_NOTIFY_FORMAT,
+     TOLLGATE_NOTIFY_WEBHOOK (global fallback webhook),
+     TOLLGATE_NOTIFY_WEBHOOKS (<contractId>=<url>,<contractId>=<url>
+     dedicated webhooks), TOLLGATE_NOTIFY_FORMAT,
      TOLLGATE_NOTIFY_STATE, TOLLGATE_SOURCE_ACCOUNT. Without --vault,
      the vault in demo/approval-deployment.json is watched. Several
-     vaults are polled in one process, each with its own dedupe state;
-     one vault's RPC failure does not block the others. Webhook
-     payloads adapt to the URL: hooks.slack.com gets Slack text/blocks,
-     discord.com/api/webhooks gets Discord content/embeds, anything
-     else the generic notification JSON; --webhook-format /
-     TOLLGATE_NOTIFY_FORMAT overrides detection. Notifications are JSON
+     vaults are polled concurrently in one process, each with its own
+     dedupe state; one vault's RPC failure does not block or delay
+     the others. A vault with a dedicated webhook posts there; the
+     rest fall back to the global webhook. A dedicated route naming
+     a vault that is not being watched, or any malformed webhook
+     value, fails at startup instead of being ignored. Webhook
+     payloads adapt to each target URL: hooks.slack.com gets Slack
+     text/blocks, discord.com/api/webhooks gets Discord
+     content/embeds, anything else the generic notification JSON;
+     --webhook-format / TOLLGATE_NOTIFY_FORMAT overrides detection
+     for every target. Notifications are JSON
      lines on stdout; errors are JSON lines on stderr. Exit code 2
      in --once mode means a notification could not be delivered or a
      vault could not be polled (both retry next run).`;
@@ -381,15 +503,17 @@ export async function deliverWebhook(url, notification, {
 
 // ---- one poll ---------------------------------------------------------
 
-/** Poll one vault against the shared state object (mutated in
- *  place; the caller persists). Throws if the event fetch fails —
- *  the caller isolates that to this vault. */
-async function pollVault(state, {
+/** Poll one vault against a snapshot of its own dedupe state.
+ *  Never touches shared state: returns the vault's new state for
+ *  the caller to merge, so vaults can poll concurrently without
+ *  racing each other's updates. Throws if the event fetch fails —
+ *  the caller isolates that to this vault (no new state, so the
+ *  vault stays unseeded/unseen and retries next poll). */
+async function pollVault(vaultState, {
   vault, sourceAccount, webhookUrl, webhookFormat, lookbackLedgers,
   notifyHistory, fetchEvents, fetchPending, fetchFn,
   webhookRetries, webhookDelayMs, log, errLog,
 }) {
-  const vaultState = state.vaults[vault] ?? { seen: [], seeded: false };
 
   const events = await fetchEvents([vault], { lookbackLedgers });
   let pending = [];
@@ -436,7 +560,7 @@ async function pollVault(state, {
     }
   }
 
-  state.vaults[vault] = {
+  const newVaultState = {
     seeded: true,
     seen: [...seen].slice(-MAX_SEEN_KEYS),
     cursorLedger: Math.max(
@@ -452,23 +576,29 @@ async function pollVault(state, {
     notified: delivered, failures: failures.length, seededNow,
   };
   errLog(JSON.stringify(summary));
-  return { ...summary, notifications, failureDetails: failures };
+  return { ...summary, notifications, failureDetails: failures, newVaultState };
 }
 
 /** Poll once: fetch approval events + pending queue per vault,
  *  notify what is new, persist dedupe state. Accepts `vaults`
- *  (array) or the legacy single `vault`. Each vault is polled
- *  independently with its own dedupe/baseline state; a vault whose
- *  RPC fetch fails is reported on stderr, left unseeded/unseen so
- *  the next poll retries it, and never blocks the other vaults.
- *  State is persisted once, after all vaults, so successful vaults
- *  keep their progress even when a sibling failed.
+ *  (array) or the legacy single `vault`. Vaults poll concurrently
+ *  (Promise.allSettled), each against a snapshot of its own
+ *  dedupe/baseline state and posting to its dedicated webhook
+ *  (`webhookByVault`) or the global `webhookUrl` fallback; the
+ *  payload format is detected per target URL. A vault whose RPC
+ *  fetch fails is reported on stderr, left unseeded/unseen so the
+ *  next poll retries it, and never blocks or delays the others.
+ *  Per-vault results are merged back in vault-list order and the
+ *  state file is written once, atomically, after all vaults
+ *  settle — successful vaults keep their progress even when a
+ *  sibling failed, and no concurrent update can be lost. A
+ *  dedicated webhook for an unwatched vault throws before polling.
  *  Fetchers/loggers are injectable for tests; defaults hit the real
  *  testnet RPC. Returns an aggregate summary (single-vault fields
  *  preserved) plus per-vault summaries and vault error details. */
 export async function runOnce({
   vault = null, vaults = null, sourceAccount = null, statePath,
-  webhookUrl = null, webhookFormat = null,
+  webhookUrl = null, webhookByVault = null, webhookFormat = null,
   lookbackLedgers = 120_000, notifyHistory = false,
   fetchEvents = (ids, o) => fetchVaultEvents(ids, o),
   fetchPending = ({ contractId, sourceAccount: src }) =>
@@ -483,26 +613,42 @@ export async function runOnce({
     throw new Error("no vault: pass --vault <contractId> or set TOLLGATE_VAULT");
   }
   if (!statePath) throw new Error("no state path");
+  if (webhookUrl) assertWebhookUrl(webhookUrl, "webhookUrl");
+  const routes = normalizeWebhookByVault(webhookByVault, list);
   const state = loadState(statePath);
 
+  // Concurrent polls: each vault works on a snapshot of its own
+  // state and resolves its own webhook target up front, so there
+  // is no shared mutable state to race on while they run.
+  const settled = await Promise.allSettled(list.map((v) => pollVault(
+    state.vaults[v] ?? { seen: [], seeded: false },
+    {
+      vault: v, sourceAccount,
+      webhookUrl: resolveWebhook(v, { webhookUrl, webhookByVault: routes }),
+      webhookFormat, lookbackLedgers, notifyHistory,
+      fetchEvents, fetchPending, fetchFn,
+      webhookRetries, webhookDelayMs, log, errLog,
+    })));
+
+  // Merge in vault-list order (not completion order): deterministic
+  // summaries, and a failed vault contributes no state update.
   const perVault = [];
   const vaultErrors = [];
-  for (const v of list) {
-    try {
-      perVault.push(await pollVault(state, {
-        vault: v, sourceAccount, webhookUrl, webhookFormat,
-        lookbackLedgers, notifyHistory, fetchEvents, fetchPending,
-        fetchFn, webhookRetries, webhookDelayMs, log, errLog,
-      }));
-    } catch (e) {
+  settled.forEach((result, i) => {
+    const v = list[i];
+    if (result.status === "fulfilled") {
+      const { newVaultState, ...rest } = result.value;
+      state.vaults[v] = newVaultState;
+      perVault.push(rest);
+    } else {
       // Isolated: report, leave this vault's state untouched (not
-      // seeded, nothing marked seen), keep polling the rest.
-      vaultErrors.push({ vault: v, error: e.message });
+      // seeded, nothing marked seen), the rest already polled.
+      vaultErrors.push({ vault: v, error: result.reason.message });
       errLog(JSON.stringify({
-        type: "tollgate.notify.error", vault: v, error: e.message,
+        type: "tollgate.notify.error", vault: v, error: result.reason.message,
       }));
     }
-  }
+  });
   saveState(statePath, state);
 
   const sum = (k) => perVault.reduce((acc, r) => acc + r[k], 0);
@@ -534,9 +680,13 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   // get_pending simulation just needs a funded source account; the
   // deployment owner works for every vault, not only its own.
   const sourceAccount = opts.sourceAccount ?? defaults.sourceAccount;
+  // Validate dedicated routes against the final vault list (which
+  // may be the deployment default) before the first poll.
+  const webhookByVault = normalizeWebhookByVault(opts.webhookByVault, vaults);
   const poll = () => runOnce({
     vaults, sourceAccount, statePath: opts.statePath,
-    webhookUrl: opts.webhookUrl, webhookFormat: opts.webhookFormat,
+    webhookUrl: opts.webhookUrl, webhookByVault,
+    webhookFormat: opts.webhookFormat,
     lookbackLedgers: opts.lookbackLedgers,
     notifyHistory: opts.notifyHistory,
   });
@@ -546,9 +696,14 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   }
   console.error(JSON.stringify({
     type: "tollgate.notify.start", vaults,
-    intervalSec: opts.intervalSec, webhook: Boolean(opts.webhookUrl),
-    webhookFormat: opts.webhookUrl
-      ? detectWebhookFormat(opts.webhookUrl, opts.webhookFormat) : null,
+    intervalSec: opts.intervalSec,
+    webhook: Boolean(opts.webhookUrl) || Object.keys(webhookByVault).length > 0,
+    // Format each vault will actually post in (dedicated route or
+    // global fallback, detected per target URL).
+    webhookFormats: Object.fromEntries(vaults.map((v) => {
+      const target = resolveWebhook(v, { webhookUrl: opts.webhookUrl, webhookByVault });
+      return [v, target ? detectWebhookFormat(target, opts.webhookFormat) : null];
+    })),
     statePath: opts.statePath,
   }));
   let stopped = false;
