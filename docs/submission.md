@@ -113,6 +113,13 @@ honest notes on test-issuer USDC (SEP-41 SAC; Circle USDC is config).
 
 ## Links
 - Repo: https://github.com/weq34293/tollgate
+- Fresh deploy inside the submission window (2026-12-15):
+  vault CCUVH5BFFUANPZNRHLS7OYXTP72WLTZXQ3TDUBMFHU4KZI67ZVEZF3AI,
+  compliant 1.5 XLM spend tx
+  f03a1141495215e47b201a9b9bc7c8071e690faa6cb9e4e414b564636df9433d,
+  denials #5/#6/#13/#14/#7/#1 all enforced in the same run;
+  `npm run verify-live` all live checks passed right after
+  (evidence demo/vault-deployment.json).
 - Latest hardened vault: CBSPPWJ44S7B5TRQYWGY56G2ASN7AVVZGIW3C227SYYM6HZK2QZIHDF7 (fleet approval-agent,
   approval queue live: threshold 1 XLM, 0.5 XLM auto-spent, direct
   2 XLM rejected on-chain #15, queued and owner-approved, second
@@ -133,8 +140,9 @@ honest notes on test-issuer USDC (SEP-41 SAC; Circle USDC is config).
 - [x] DoraHacks account: Jamie registered on 2026-12-13 with his GitHub
       account (weq34293, matching the repo owner) and appears on the
       hackathon entrant list — verified on his computer.
-- [ ] Fresh fleet deploy immediately before submitting, then update the
-      vault IDs / txs above if they change.
+- [x] Fresh deploy immediately before submitting (2026-12-15
+      deploy-testnet.sh, vault CCUVH5BF…ZF3AI above, verify-live PASS);
+      fleet registry unchanged.
 - [ ] Paste this draft into the BUIDL form, attach video + screenshot
       (2026-12-15 09:30 CST; needs Jamie's computer on).
 - [x] Fresh deploy rehearsal inside the window approach: deploy-testnet.sh
