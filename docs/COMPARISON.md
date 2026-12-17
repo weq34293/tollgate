@@ -21,7 +21,7 @@ Sources are the projects' public repos/docs at the date above.
 | Native x402 `__check_auth` payer | ❌ vault `spend()` + x402 loop | smart-account native | ✅ | ✅ channels | ✅ | — |
 | Semantic/intent review | ❌ rules only, no off-chain verdict | — | ✅ GenLayer | — | oracle guard | watchers can freeze |
 | Live product entry | console page + verify-live | docs | hosted + Telegram | ✅ live app + demo | testnet proof | testnet v2 |
-| Tests | 92 JS + 55 contract | audited library | — | 49 + CI | 11 contract | 38 |
+| Tests | 104 JS + 55 contract | audited library | — | 49 + CI | 11 contract | 38 |
 
 Where Tollgate is behind, plainly: it is not a native x402
 smart-account payer (`__check_auth`) yet — the vault is called

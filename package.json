@@ -11,6 +11,7 @@
     "deploy-testnet": "bash scripts/deploy-testnet.sh",
     "verify-live": "node demo/verify-live.js",
     "notify": "node src/notify.js",
+    "ttl-keeper": "node src/ttl-keeper.js",
     "scenarios": "node examples/scenarios.js",
     "mcp": "node src/mcp.js"
   },

@@ -69,6 +69,16 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   webhook for the live vault plus a global fallback also notified 0
   twice (exit 0), while a route naming an unwatched vault exited 1
   with a loud config error.
+- Storage-TTL keeper (`src/ttl.js`, `npm run ttl-keeper`,
+  `OwnerClient.checkTtl/maintainTtl`): an idle vault's Soroban
+  entries archive ~30 days after the last write (fail-closed, but
+  unavailability instead of a typed denial). The keeper reads
+  liveUntilLedgerSeq for instance + contract code + every allowlisted
+  merchant's cap/window entries + token balance, extends entries
+  at/under ~7 days back to ~30 days and restores archived critical
+  entries first — anyone may pay, no contract auth. Live-verified
+  2026-12-18: all five fleet vaults extended from ~6.7 days
+  remaining, one tx each, exit-code alerting for cron.
 - x402-style merchant loop (custom scheme, single-use payment proof): 402 quote → policy-checked vault spend → retry with
   tx proof → resource. Policy simulator replays traffic before funding.
 - Judges run: `npm ci && npm run verify-live` (Node ≥ 22.12, no
@@ -78,7 +88,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   (capped-agent; merchant cap 1.5 < per-tx cap 2, so it is isolatable
   at any time) and #15 over-threshold (approval-agent) denials.
   Vaults without a guard SKIP, never fake-PASS),
-  `npm test` (92 JS tests), `cd contracts/policy-vault && cargo test`
+  `npm test` (104 JS tests), `cd contracts/policy-vault && cargo test`
   (55 contract tests),
   `bash scripts/deploy-approval.sh` (fresh approval vault + full
   request/approve/reject run), `bash scripts/deploy-testnet.sh` (fresh
@@ -139,7 +149,7 @@ parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
 key rotation), 55 contract
-tests + 92 JS tests (incl. MCP server, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check), exact stroops
+tests + 104 JS tests (incl. MCP server, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check), exact stroops
 conversion, zero-dependency dashboard/MCP server, reproducible
 toolchain script, SECURITY.md trust model, honest comparison table
 (docs/COMPARISON.md) incl. where Tollgate is behind, honest notes on

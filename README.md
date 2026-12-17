@@ -239,7 +239,12 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # rolls (see top of README; #14 denial tx is
                             # in "Live on Stellar testnet"). SKIP, never
                             # fake PASS
-npm test                    # 92 JS tests: stroops, simulator+fuzz+contract-parity, recommender, indexer, notifier, scenarios, MCP
+npm test                    # 104 JS tests: stroops, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, MCP
+npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
+TOLLGATE_OWNER_SECRET=$(stellar keys secret tollgate-owner) npm run ttl-keeper
+                            # extend due entries (~7d left -> ~30d) and
+                            # restore archived ones; weekly cron keeps an
+                            # idle vault from archiving (exit 2 = alert)
 npm run scenarios           # three owner scenarios replayed offline (above)
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
 cd contracts/policy-vault && cargo test   # 55 contract tests
@@ -306,7 +311,22 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   approval helpers, `setMerchantCap` / `getMerchantCap` sub-budget
   helpers, and `OwnerClient` — every owner method (deposit/withdraw,
   allowlist, limits, pause/revoke, rotation, caps, approve/reject)
-  behind one object with the same typed-denial return shape.
+  behind one object with the same typed-denial return shape, plus
+  `checkTtl` / `maintainTtl` storage-lifecycle methods.
+- `src/ttl.js` + `src/ttl-keeper.js` — storage-TTL lifecycle. The
+  contract bumps TTLs on writes (~30 days, only once <1 day remains),
+  so an idle vault still archives fail-closed. The keeper reads
+  `liveUntilLedgerSeq` for the instance, contract code, every
+  allowlisted merchant's cap/window persistent entries (allowlist and
+  token discovered from instance storage) and the vault's token
+  balance; entries at/under ~7 days are extended back to ~30 days
+  (`extendFootprintTtl`, read-only footprint, chunked at 40 keys) and
+  archived critical entries are restored first (`restoreFootprint`),
+  then it re-checks. Anyone may pay the fee — no contract auth, works
+  while paused/revoked. `npm run ttl-keeper -- --check` is read-only;
+  maintain mode exits 2 when a vault stays due/archived so cron can
+  alert. Live-verified 2026-12-18: all five fleet vaults extended
+  from ~115k ledgers (~6.7 days) remaining, one tx each.
 - `src/simulate.js` — policy simulator: replay historical/simulated agent
   traffic against a policy before funding it; mirrors contract semantics
   including per-merchant sub-budgets (`policy.merchantCaps`) and the

@@ -37,11 +37,25 @@ starting point.
 - Policy changes are owner-only and take effect immediately; a cap
   set or lowered mid-window counts what was already spent.
 - Storage TTL: instance and per-merchant entries are extended ~30
-  days on writes. A vault (or one merchant bucket) idle longer than
-  that archives **fail-closed** — the host errors instead of silently
-  dropping a cap — and anyone can restore the entry, but clients do
-  not yet automate restore, so it surfaces as unavailability, not a
-  typed denial.
+  days on writes (only once <1 day remains), so an active vault never
+  archives; an idle one still counts down to archival, which is
+  **fail-closed** — the host errors instead of silently dropping a
+  cap. The owner-side keeper (`src/ttl.js`, `npm run ttl-keeper`,
+  `OwnerClient.checkTtl/maintainTtl`) closes the lifecycle: it reads
+  `liveUntilLedgerSeq` for the instance, contract code, every
+  allowlisted merchant's cap/window entries and the vault's token
+  balance, extends entries at/under ~7 days back to ~30 days
+  (`extendFootprintTtl`), and restores archived critical entries
+  first (`restoreFootprint`); anyone may pay the fee, no contract
+  auth is involved, and it works while paused/revoked. Run weekly
+  (cron) it keeps an idle vault alive indefinitely — live-verified
+  2026-12-18, when all five fleet vaults were extended from ~6.7
+  days remaining. Remaining limit: a missing merchant entry cannot
+  be distinguished from a never-created one via `getLedgerEntries`,
+  so the keeper reports it "absent" and never tries to restore it;
+  if a merchant bucket itself archived, the vault still restores and
+  the bucket surfaces on the next spend's simulation. Restore is
+  mock-tested; no live entry has archived yet to restore for real.
 
 ## Reporting
 

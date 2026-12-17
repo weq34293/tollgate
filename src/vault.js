@@ -3,8 +3,9 @@
 // checks the owner's policy before any token moves. Denials come back as
 // typed error codes — machine-readable, so an agent can self-correct.
 import * as StellarSdk from "@stellar/stellar-sdk";
+import { checkVaultTtl, maintainVaultTtl, SOROBAN_RPC_URL } from "./ttl.js";
 
-export const SOROBAN_RPC = "https://soroban-testnet.stellar.org";
+export const SOROBAN_RPC = SOROBAN_RPC_URL;
 export const rpc = new StellarSdk.rpc.Server(SOROBAN_RPC);
 
 export const DENY_REASONS = {
@@ -329,6 +330,24 @@ export class OwnerClient {
     return getPending({
       contractId: this.contractId,
       sourceAccount: this.ownerKeypair.publicKey(),
+    });
+  }
+
+  /** Storage-TTL report (read-only, no signing): instance, contract
+   *  code, allowlisted merchants' cap/window entries and the token
+   *  balance, each ok/due/absent/archived-or-absent. See src/ttl.js. */
+  checkTtl(opts = {}) {
+    return checkVaultTtl({ contractId: this.contractId, rpcImpl: rpc, ...opts });
+  }
+
+  /** Keeper pass: restore archived critical entries, extend entries
+   *  at/under the threshold (~7 days) back to ~30 days, re-check.
+   *  The owner key only pays fees — TTL extension/restore needs no
+   *  contract auth, so this also works while paused/revoked. */
+  maintainTtl(opts = {}) {
+    return maintainVaultTtl({
+      contractId: this.contractId, signerKeypair: this.ownerKeypair,
+      rpcImpl: rpc, ...opts,
     });
   }
 }
