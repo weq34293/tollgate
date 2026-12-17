@@ -71,12 +71,15 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   with a loud config error.
 - x402 merchant loop: 402 quote → policy-checked vault spend → retry with
   tx proof → resource. Policy simulator replays traffic before funding.
-- Judges run: `npm install && npm run verify-live` (no keys or
-  toolchain: dry-runs spends against the live fleet and shows the
-  over-cap/stranger denials on every XLM vault plus capability-gated
-  #13 self-dealing (all four XLM vaults), #14 merchant sub-budget
-  (capped-agent) and #15 over-threshold (approval-agent) denials —
-  vaults without a guard SKIP, never fake-PASS),
+- Judges run: `npm install && npm run verify-live` (Node ≥ 22.12, no
+  keys or toolchain: dry-runs spends against the live fleet and shows
+  the over-cap/stranger denials on every XLM vault plus capability-gated
+  #13 self-dealing (all four XLM vaults) and #15 over-threshold
+  (approval-agent) denials; the #14 merchant sub-budget check SKIPs
+  once the capped vault's window has rolled — its cap equals its
+  per-tx cap, so #14 is only isolable after an in-window spend — and
+  the SKIP line prints the live numbers; the on-chain #14 denial tx
+  is in README. Vaults without a guard SKIP, never fake-PASS),
   `npm test` (64 JS tests), `cd contracts/policy-vault && cargo test`
   (46 contract tests),
   `bash scripts/deploy-approval.sh` (fresh approval vault + full
@@ -161,15 +164,17 @@ honest notes on test-issuer USDC (SEP-41 SAC; Circle USDC is config).
 - Dashboard screenshot: docs/assets/dashboard-fleet.png
 - Demo video: docs/assets/tollgate-demo.mp4
 
-## Still needed before submitting (2026-12-15 09:30 CST, on Jamie's computer)
+## Submission checklist (submitted 2026-12-16, BUIDL https://dorahacks.io/build/54881, under review; deadline 2026-12-30 04:00 CST)
 - [x] DoraHacks account: Jamie registered on 2026-12-13 with his GitHub
       account (weq34293, matching the repo owner) and appears on the
       hackathon entrant list — verified on his computer.
 - [x] Fresh deploy immediately before submitting (2026-12-15
       deploy-testnet.sh, vault CCUVH5BF…ZF3AI above, verify-live PASS);
       fleet registry unchanged.
-- [ ] Paste this draft into the BUIDL form, attach video + screenshot
-      (2026-12-15 09:30 CST; needs Jamie's computer on).
+- [x] Paste this draft into the BUIDL form, attach video + screenshot —
+      done 2026-12-16, BUIDL https://dorahacks.io/build/54881 under
+      review (description/repo/screenshot/video/contact complete;
+      editable until the deadline).
 - [x] Fresh deploy rehearsal inside the window approach: deploy-testnet.sh
       from zero in 59s, all denials correct (2026-12-13)
 - [x] Demo video re-rendered 2026-12-14 against the live 5-agent fleet

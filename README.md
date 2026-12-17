@@ -17,6 +17,32 @@ Built for **Stellar Hacks: Full Orbit** (agent payments × smart-account
 policy — the two gaps the official Ideas page names: agent wallets with
 real limits, and an agent payments dashboard).
 
+## Verify it in ~1 minute (no keys, no Rust)
+
+Requires **Node ≥ 22.12** (the Stellar SDK's floor; `node --version`):
+
+```bash
+npm install            # ~3 s
+npm run verify-live    # ~10 s: dry-runs spends against the live testnet
+                       # fleet — compliant spend passes, over-cap (#5),
+                       # stranger (#6), self-dealing (#13) and
+                       # over-approval-threshold (#15) are denied by the
+                       # deployed contracts themselves. Ends with
+                       # "All live checks passed". The merchant
+                       # sub-budget check (#14) is capability-gated and
+                       # SKIPs once the capped vault's window has rolled
+                       # (its cap equals its per-tx cap, so #14 can only
+                       # be isolated after an in-window spend) — the
+                       # on-chain #14 denial tx is in "Live on Stellar
+                       # testnet" below.
+npm test               # 64 JS tests, ~4 s, offline
+npm run scenarios      # three owner scenarios replayed offline, <1 s
+```
+
+On-chain evidence (contract IDs, explorer links, denial/approval tx
+hashes): [Live on Stellar testnet](#live-on-stellar-testnet) below.
+Full command list: [How to run](#how-to-run).
+
 ## Who it's for — three owners, replayed
 
 `npm run scenarios` replays each owner's traffic (including the attack
@@ -170,10 +196,14 @@ policy vault.)
 
 ```bash
 npm install
-npm run verify-live         # no keys/toolchain: live fleet denies over-cap,
-                            # stranger, self-dealing (#13, every XLM vault),
-                            # merchant sub-budget (#14) + over-threshold (#15),
-                            # capability-gated per vault (SKIP, never fake PASS)
+npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
+                            # denies over-cap, stranger, self-dealing (#13,
+                            # every XLM vault) + over-threshold (#15);
+                            # merchant sub-budget (#14) is capability-gated
+                            # and SKIPs after the capped vault's window
+                            # rolls (see top of README; #14 denial tx is
+                            # in "Live on Stellar testnet"). SKIP, never
+                            # fake PASS
 npm test                    # 64 JS tests: policy, stroops, simulator, indexer, notifier, scenarios
 npm run scenarios           # three owner scenarios replayed offline (above)
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)

@@ -109,7 +109,17 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
           && BigInt(window.effective_spent) + needed <= BigInt(policy.window_limit)
           && needed <= BigInt(balance);
         if (!isolable) {
-          console.log("SKIP  merchant cap no longer isolable (window rolled or global budget binds first)");
+          // Say exactly why, with the live numbers: e.g. cap == per-tx
+          // cap and the window has rolled (merchant spent decayed to
+          // ~0), so any spend that could break the merchant cap would
+          // hit the per-tx cap (#5) first and #14 cannot be isolated
+          // by a dry-run. The historical on-chain #14 denial tx is in
+          // README "Live on Stellar testnet".
+          console.log("SKIP  merchant cap not isolable by dry-run right now "
+            + `(merchant cap ${fromStroops(cap)} XLM, merchant spent this window `
+            + `${fromStroops(merchantEff)} XLM, per-tx cap ${fromStroops(BigInt(policy.per_tx_cap))} XLM, `
+            + `global spent ${fromStroops(BigInt(window.effective_spent))}/${fromStroops(BigInt(policy.window_limit))} XLM) `
+            + "— window rolled or another limit binds first; see README for the on-chain #14 denial tx");
         } else {
           const overMerchantCap = await client.checkSpend(
             { to: merchant, amountXlm: fromStroops(needed) });
