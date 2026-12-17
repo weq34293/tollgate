@@ -19,10 +19,20 @@ starting point.
   traffic spends the 5-unit window budget, not the balance (any trailing window-length span releases under 2x the limit).
 - **No backend executor**: there is no off-chain verdict in the
   payment path. The Soroban contract checks every spend on-chain in a
-  fixed order and returns a typed error code (1–18) on denial.
+  fixed order and returns a typed error code (1–20) on denial.
 - Self-dealing is denied on-chain (#13): the agent cannot pay itself,
   the owner, the vault, or the token contract, and none of them can
   be allowlisted.
+- **Native x402 path** (`__check_auth`, docs/NATIVE-X402.md): the
+  vault authorizes exactly one shape — a single `transfer` of the
+  policy token out of the vault — after verifying the agent's
+  ed25519 signature over the host payload against the agent
+  account's master key (plain G agent assumed; contract-account
+  agents deny #20) and running the identical policy/accounting as
+  `spend`. Everything else denies #19. Above-threshold native
+  payments deny #15 and must queue for approval. Facilitator
+  acceptance is not yet proven live and the fleet wasm predates
+  this path.
 - Deployment requires the owner's auth (`__constructor` calls
   `owner.require_auth()`), so nobody can deploy a look-alike vault
   naming a victim as owner and an attacker as agent.
@@ -61,6 +71,6 @@ starting point.
 
 Open a GitHub issue on this repository for anything that is not
 sensitive. For a vulnerability that could drain a vault, please
-describe the check-order step it bypasses (error codes 1–18 in the
+describe the check-order step it bypasses (error codes 1–20 in the
 README's Architecture section) so it can be reproduced against the
 contract tests in `contracts/policy-vault/src/test.rs`.

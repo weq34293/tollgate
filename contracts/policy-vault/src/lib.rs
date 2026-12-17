@@ -9,14 +9,26 @@
 //! Every denial is a typed, machine-readable error so an agent can
 //! self-correct instead of guessing.
 //!
+//! The vault is also a native x402 payer: it implements
+//! `CustomAccountInterface`, so when a facilitator settles an x402
+//! exact payment as `transfer(from = vault, to = merchant, amount)`
+//! on the policy token, the token's `require_auth` lands in
+//! `__check_auth`, which verifies the agent's signature and runs the
+//! identical policy + accounting as `spend` before the token moves.
+//! See docs/NATIVE-X402.md.
+//!
 //! Amounts are i128 base units (stroops for XLM: 1 XLM = 10^7).
 //! The budget window is measured in ledgers (~5s each), not wall clock,
 //! so it is verifiable on-chain and survives restarts by construction.
 
 #![no_std]
 
+use soroban_sdk::address_payload::AddressPayload;
+use soroban_sdk::auth::{Context, CustomAccountInterface};
+use soroban_sdk::crypto::Hash;
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Env, Vec,
+    contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, BytesN,
+    Env, TryFromVal, Vec,
 };
 
 /// Typed denial reasons. The numeric code is stable API: agents and
@@ -58,6 +70,16 @@ pub enum Error {
     /// The pending-approval queue is full (MAX_PENDING): storage-abuse
     /// bound. Owner must approve/reject some before new requests.
     ApprovalQueueFull = 18,
+    /// Native x402 path only: the authorization being requested is not
+    /// exactly one `transfer(from = vault, to, amount)` on the policy
+    /// token (wrong contract/function/args, or zero/multiple contexts).
+    /// Default-deny: the vault authorizes nothing else, ever — no
+    /// allowances, no other assets, no contract deployments.
+    UnsupportedAuthContext = 19,
+    /// Native x402 path only: the agent is not a plain ed25519 account
+    /// (G...), so there is no master key to verify the auth-entry
+    /// signature against. Contract-account agents keep using `spend`.
+    UnsupportedAgentKey = 20,
 }
 
 #[contracttype]
@@ -393,6 +415,7 @@ fn validate(
     to: &Address,
     amount: i128,
     enforce_approval: bool,
+    check_balance: bool,
 ) -> Result<(WindowState, MerchantWindowState), Error> {
     if policy.revoked {
         return Err(Error::Revoked);
@@ -446,7 +469,16 @@ fn validate(
     {
         return Err(Error::VelocityExceeded);
     }
-    if token::Client::new(env, &policy.token).balance(&env.current_contract_address()) < amount {
+    // Balance check last-but-one. Skipped only on the __check_auth
+    // path (check_balance = false): there the token contract is
+    // already on the call stack, so calling balance() would be
+    // forbidden contract re-entry — and it is unnecessary, because
+    // the token's own transfer enforces the balance atomically and
+    // rolls the auth-path recording back if it cannot pay. The
+    // native path therefore never returns #9; check_spend still does.
+    if check_balance
+        && token::Client::new(env, &policy.token).balance(&env.current_contract_address()) < amount
+    {
         return Err(Error::InsufficientVaultBalance);
     }
     // Approval threshold LAST, on purpose: #15 must mean "this spend is
@@ -461,14 +493,15 @@ fn validate(
     Ok((window, merchant_window))
 }
 
-/// Record a validated spend into both windows and move the token.
-/// Shared by `spend` (automatic) and `approve_spend` (owner-approved)
-/// so an approved spend is accounted exactly like an automatic one —
-/// window, merchant bucket, and velocity all count it. State updates
-/// before the transfer; the chain serializes calls.
-fn execute_spend(
+/// Record a validated spend into both windows (no token movement).
+/// Shared by `spend`, `approve_spend`, and the native x402
+/// `__check_auth` path — where the token contract itself moves the
+/// money after auth returns — so every path is accounted identically:
+/// window, merchant bucket, and velocity all count it. If anything
+/// later in the transaction fails, the whole transaction (including
+/// this recording) rolls back atomically.
+fn record_spend(
     env: &Env,
-    policy: &Policy,
     to: &Address,
     amount: i128,
     mut window: WindowState,
@@ -494,14 +527,27 @@ fn execute_spend(
     if env.storage().persistent().has(&cap_key) {
         bump_persistent_ttl(env, &cap_key);
     }
+    env.events().publish(
+        (symbol_short!("spend"), to.clone()),
+        (amount, window.spent, env.ledger().sequence()),
+    );
+}
+
+/// Record, then move the token. State updates before the transfer;
+/// the chain serializes calls.
+fn execute_spend(
+    env: &Env,
+    policy: &Policy,
+    to: &Address,
+    amount: i128,
+    window: WindowState,
+    merchant_window: MerchantWindowState,
+) {
+    record_spend(env, to, amount, window, merchant_window);
     token::Client::new(env, &policy.token).transfer(
         &env.current_contract_address(),
         to,
         &amount,
-    );
-    env.events().publish(
-        (symbol_short!("spend"), to.clone()),
-        (amount, window.spent, env.ledger().sequence()),
     );
 }
 
@@ -845,7 +891,7 @@ impl PolicyVault {
     pub fn spend(env: Env, to: Address, amount: i128) -> Result<(), Error> {
         let policy = load_policy(&env);
         policy.agent.require_auth();
-        let (window, merchant_window) = validate(&env, &policy, &to, amount, true)?;
+        let (window, merchant_window) = validate(&env, &policy, &to, amount, true, true)?;
         execute_spend(&env, &policy, &to, amount, window, merchant_window);
         bump_ttl(&env);
         Ok(())
@@ -864,7 +910,7 @@ impl PolicyVault {
     pub fn request_spend(env: Env, to: Address, amount: i128) -> Result<u64, Error> {
         let policy = load_policy(&env);
         policy.agent.require_auth();
-        validate(&env, &policy, &to, amount, false)?;
+        validate(&env, &policy, &to, amount, false, true)?;
         // Prune expired requests first: without this, 32 stale entries
         // would wedge the queue forever (#18) until the owner rejects
         // each one by hand — a compromised agent could DoS approvals.
@@ -932,7 +978,7 @@ impl PolicyVault {
             return Err(Error::PendingExpired);
         }
         let (window, merchant_window) =
-            validate(&env, &policy, &req.to, req.amount, false)?;
+            validate(&env, &policy, &req.to, req.amount, false, true)?;
         let mut next = Vec::new(&env);
         for r in pending.iter() {
             if r.id != id {
@@ -1053,7 +1099,87 @@ impl PolicyVault {
     /// Agents call this (simulation) to get the exact denial reason first.
     pub fn check_spend(env: Env, to: Address, amount: i128) -> Result<(), Error> {
         let policy = load_policy(&env);
-        validate(&env, &policy, &to, amount, true).map(|_| ())
+        validate(&env, &policy, &to, amount, true, true).map(|_| ())
+    }
+}
+
+/// Native x402 payer: the vault as a Soroban custom account.
+///
+/// An x402 exact payment on Stellar is a Soroban authorization entry
+/// for one SEP-41 `transfer(from = payer, to = payTo, amount)`. With
+/// `from = vault`, settlement (by any facilitator, or the merchant
+/// itself) calls the token contract, whose `require_auth(vault)`
+/// lands here. This is the same policy gate as `spend`, enforced in
+/// the authorization layer: there is no way to settle a transfer out
+/// of the vault that skips it, and no backend executor is involved.
+///
+/// Signature: the agent's ed25519 signature (BytesN<64>) over the
+/// host-computed signature payload, verified against the agent
+/// account's master key. That assumes the agent is a plain G account
+/// whose master key is its signer (true for Tollgate-generated agent
+/// keys); a contract-account agent denies #20 and keeps using
+/// `spend`. A bad signature panics in `ed25519_verify` — the standard
+/// custom-account auth failure, not a typed denial.
+///
+/// Contexts: exactly one, a `transfer` on the policy token out of
+/// this vault. Every other shape denies #19 (default-deny; checking
+/// `len() == 1` first means no extra context can slip past
+/// unexamined). Policy validation is `validate` with the approval
+/// threshold enforced, identical to `spend` except the balance check
+/// (see `validate`: token re-entry is forbidden from auth, and the
+/// transfer itself enforces balance atomically). A native payment
+/// above the threshold denies #15 and must queue via `request_spend`
+/// instead — an auth entry cannot wait for a human.
+///
+/// Accounting: the spend is recorded here, before the token moves.
+/// Simulation (facilitator `/verify`) discards the recording;
+/// settlement executes it for real, and a later failure anywhere in
+/// the transaction rolls the recording back with everything else.
+/// Replay is the host's nonce/expiration on the auth entry.
+#[contractimpl]
+impl CustomAccountInterface for PolicyVault {
+    type Signature = BytesN<64>;
+    type Error = Error;
+
+    fn __check_auth(
+        env: Env,
+        signature_payload: Hash<32>,
+        signature: BytesN<64>,
+        auth_contexts: Vec<Context>,
+    ) -> Result<(), Error> {
+        let policy = load_policy(&env);
+        if auth_contexts.len() != 1 {
+            return Err(Error::UnsupportedAuthContext);
+        }
+        let context = match auth_contexts.get(0).unwrap() {
+            Context::Contract(c) => c,
+            _ => return Err(Error::UnsupportedAuthContext),
+        };
+        if context.contract != policy.token
+            || context.fn_name != symbol_short!("transfer")
+            || context.args.len() != 3
+        {
+            return Err(Error::UnsupportedAuthContext);
+        }
+        let from = Address::try_from_val(&env, &context.args.get(0).unwrap())
+            .map_err(|_| Error::UnsupportedAuthContext)?;
+        let to = Address::try_from_val(&env, &context.args.get(1).unwrap())
+            .map_err(|_| Error::UnsupportedAuthContext)?;
+        let amount = i128::try_from_val(&env, &context.args.get(2).unwrap())
+            .map_err(|_| Error::UnsupportedAuthContext)?;
+        if from != env.current_contract_address() {
+            return Err(Error::UnsupportedAuthContext);
+        }
+        let agent_pubkey = match policy.agent.to_payload() {
+            Some(AddressPayload::AccountIdPublicKeyEd25519(key)) => key,
+            _ => return Err(Error::UnsupportedAgentKey),
+        };
+        env.crypto()
+            .ed25519_verify(&agent_pubkey, &signature_payload.into(), &signature);
+        let (window, merchant_window) = validate(&env, &policy, &to, amount, true, false)?;
+        record_spend(&env, &to, amount, window, merchant_window);
+        bump_ttl(&env);
+        Ok(())
     }
 }
 

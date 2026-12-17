@@ -15,7 +15,7 @@ test("rejects more than 7 decimals and junk", () => {
   assert.throws(() => toStroops("-1"));
 });
 test("every contract error code has a machine-readable reason", () => {
-  for (let i = 1; i <= 18; i++) {
+  for (let i = 1; i <= 20; i++) {
     assert.ok(DENY_REASONS[i].code && DENY_REASONS[i].message && DENY_REASONS[i].fix, `code ${i}`);
   }
   assert.equal(DENY_REASONS[12].code, "ALLOWLIST_TOO_LARGE");
@@ -26,6 +26,8 @@ test("every contract error code has a machine-readable reason", () => {
   assert.equal(DENY_REASONS[16].code, "PENDING_NOT_FOUND");
   assert.equal(DENY_REASONS[17].code, "PENDING_EXPIRED");
   assert.equal(DENY_REASONS[18].code, "APPROVAL_QUEUE_FULL");
+  assert.equal(DENY_REASONS[19].code, "UNSUPPORTED_AUTH_CONTEXT");
+  assert.equal(DENY_REASONS[20].code, "UNSUPPORTED_AGENT_KEY");
 });
 
 test("OwnerClient maps every owner method to its contract call", async () => {

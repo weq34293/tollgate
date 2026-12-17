@@ -27,7 +27,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   without redeploying or resetting the budget; the old key's next spend
   fails auth on-chain and rotation cannot un-revoke) —
   in that order, first failure returned as a typed machine-readable
-  error code (1–18). Every owner action and approval decision emits an
+  error code (1–20; #19/#20 are the native x402 auth path). Every owner action and approval decision emits an
   on-chain audit event.
 - 5-agent fleet deployed and indexed live, every vault on the current
   contract code from one script (`bash scripts/deploy-fleet.sh` always
@@ -81,6 +81,13 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   remaining, one tx each, exit-code alerting for cron.
 - x402-style merchant loop (custom scheme, single-use payment proof): 402 quote → policy-checked vault spend → retry with
   tx proof → resource. Policy simulator replays traffic before funding.
+- Native x402 payer: the vault implements `__check_auth`, so an x402
+  exact `transfer(from = vault, …)` authorization entry is
+  policy-checked and accounted in the auth layer itself (agent
+  signature, single exact-transfer context, default-deny). Host-tested
+  locally with real signed entries (legacy + AddressV2 credentials);
+  facilitator `/verify`+`/settle` acceptance and fleet redeploy are
+  not yet done — docs/NATIVE-X402.md states the gaps plainly.
 - Judges run: `npm ci && npm run verify-live` (Node ≥ 22.12, no
   keys or toolchain: dry-runs spends against the live fleet and shows
   the over-cap/stranger denials on every XLM vault plus #13
@@ -88,8 +95,8 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   (capped-agent; merchant cap 1.5 < per-tx cap 2, so it is isolatable
   at any time) and #15 over-threshold (approval-agent) denials.
   Vaults without a guard SKIP, never fake-PASS),
-  `npm test` (104 JS tests), `cd contracts/policy-vault && cargo test`
-  (55 contract tests),
+  `npm test` (109 JS tests), `cd contracts/policy-vault && cargo test`
+  (66 contract tests),
   `bash scripts/deploy-approval.sh` (fresh approval vault + full
   request/approve/reject run), `bash scripts/deploy-testnet.sh` (fresh
   vault + full enforcement run), `npm run dashboard`,
@@ -148,8 +155,8 @@ Rust contract (SDK 30, no_std, ledger-based windows, state-before-transfer,
 parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
-key rotation), 55 contract
-tests + 104 JS tests (incl. MCP server, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check), exact stroops
+key rotation, native x402 `__check_auth` payer), 66 contract
+tests + 109 JS tests (incl. MCP server, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder), exact stroops
 conversion, zero-dependency dashboard/MCP server, reproducible
 toolchain script, SECURITY.md trust model, honest comparison table
 (docs/COMPARISON.md) incl. where Tollgate is behind, honest notes on

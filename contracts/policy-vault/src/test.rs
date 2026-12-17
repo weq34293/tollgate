@@ -1520,3 +1520,582 @@ fn revoked_vault_owner_ops_cannot_resurrect_spending() {
     f.vault.withdraw(&(21 * XLM));
     assert_eq!(f.vault.vault_balance(), 0);
 }
+
+// ---- Native x402: vault as payer via __check_auth ----
+//
+// The x402 exact scheme on Stellar authorizes one SEP-41
+// `transfer(from, to, amount)` via a Soroban authorization entry. With
+// the vault as `from`, the token contract's require_auth lands in the
+// vault's __check_auth, which must (a) verify the agent's ed25519
+// signature over the host's signature payload, (b) accept exactly one
+// context: a transfer of the policy token out of the vault, and
+// (c) run the full spend policy and record the spend, so window /
+// merchant / velocity accounting is identical to spend().
+
+use ed25519_dalek::{Signer as _, SigningKey};
+use soroban_sdk::auth::{Context, ContractContext};
+use soroban_sdk::xdr::{
+    Hash as XdrHash, HashIdPreimage, HashIdPreimageSorobanAuthorization,
+    HashIdPreimageSorobanAuthorizationWithAddress, Int128Parts, InvokeContractArgs, Limited,
+    Limits, ScAddress, ScMap, ScMapEntry, ScSymbol, ScVal, SorobanAddressCredentials,
+    SorobanAuthorizationEntry, SorobanAuthorizedFunction, SorobanAuthorizedInvocation,
+    SorobanCredentials, StringM, VecM, WriteXdr,
+};
+use soroban_sdk::address_payload::AddressPayload;
+use soroban_sdk::{Bytes, BytesN, InvokeError, Symbol};
+
+struct X402Fixture {
+    f: Fixture,
+    owner_key: SigningKey,
+    agent_key: SigningKey,
+}
+
+fn address_of(env: &Env, key: &SigningKey) -> Address {
+    Address::from_payload(
+        env,
+        AddressPayload::AccountIdPublicKeyEd25519(BytesN::from_array(
+            env,
+            &key.verifying_key().to_bytes(),
+        )),
+    )
+}
+
+/// Like setup(), but owner/agent are real ed25519 accounts (G...) whose
+/// keys the test holds, as on testnet. Same limits: per-tx 2, window
+/// 5/100 ledgers, velocity 3; approval threshold is a parameter.
+fn setup_x402(approval_threshold: i128) -> X402Fixture {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| l.sequence_number = 1_000);
+    let owner_key = SigningKey::from_bytes(&[11; 32]);
+    let agent_key = SigningKey::from_bytes(&[42; 32]);
+    let owner = address_of(&env, &owner_key);
+    let agent = address_of(&env, &agent_key);
+    let merchant = Address::generate(&env);
+    let stranger = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(owner.clone());
+    let token = TokenClient::new(&env, &sac.address());
+    // A G account needs an account entry + trustline before the SAC
+    // will mint to it (contract addresses need neither).
+    create_account_and_trustline(&env, &owner, &sac.asset());
+    create_account_and_trustline(&env, &agent, &sac.asset());
+    StellarAssetClient::new(&env, &sac.address()).mint(&owner, &(100 * XLM));
+    let vault_id = env.register(
+        PolicyVault,
+        (
+            owner.clone(),
+            agent.clone(),
+            sac.address(),
+            2 * XLM,
+            5 * XLM,
+            100u32,
+            3u32,
+            0u32,
+            approval_threshold,
+        ),
+    );
+    let vault = PolicyVaultClient::new(&env, &vault_id);
+    vault.deposit(&(20 * XLM));
+    vault.add_merchant(&merchant);
+    X402Fixture {
+        f: Fixture {
+            env,
+            vault,
+            vault_id,
+            token,
+            token_id: sac.address(),
+            owner,
+            agent,
+            merchant,
+            stranger,
+        },
+        owner_key,
+        agent_key,
+    }
+}
+
+fn create_account_and_trustline(env: &Env, address: &Address, asset: &soroban_sdk::xdr::Asset) {
+    use soroban_sdk::xdr;
+    let account_id = match sc_address(address) {
+        ScAddress::Account(id) => id,
+        other => panic!("not an account address: {other:?}"),
+    };
+    let add = |key: xdr::LedgerKey, data: xdr::LedgerEntryData| {
+        env.host()
+            .add_ledger_entry(
+                &std::rc::Rc::new(key),
+                &std::rc::Rc::new(xdr::LedgerEntry {
+                    data,
+                    last_modified_ledger_seq: 0,
+                    ext: xdr::LedgerEntryExt::V0,
+                }),
+                None,
+            )
+            .unwrap();
+    };
+    add(
+        xdr::LedgerKey::Account(xdr::LedgerKeyAccount {
+            account_id: account_id.clone(),
+        }),
+        xdr::LedgerEntryData::Account(xdr::AccountEntry {
+            account_id: account_id.clone(),
+            balance: 0,
+            flags: 0,
+            home_domain: Default::default(),
+            inflation_dest: None,
+            num_sub_entries: 0,
+            seq_num: xdr::SequenceNumber(0),
+            thresholds: xdr::Thresholds([1; 4]),
+            signers: xdr::VecM::default(),
+            ext: xdr::AccountEntryExt::V0,
+        }),
+    );
+    let asset = match asset.clone() {
+        xdr::Asset::Native => xdr::TrustLineAsset::Native,
+        xdr::Asset::CreditAlphanum4(a) => xdr::TrustLineAsset::CreditAlphanum4(a),
+        xdr::Asset::CreditAlphanum12(a) => xdr::TrustLineAsset::CreditAlphanum12(a),
+    };
+    add(
+        xdr::LedgerKey::Trustline(xdr::LedgerKeyTrustLine {
+            account_id: account_id.clone(),
+            asset: asset.clone(),
+        }),
+        xdr::LedgerEntryData::Trustline(xdr::TrustLineEntry {
+            account_id,
+            asset,
+            balance: 0,
+            limit: i64::MAX,
+            flags: xdr::TrustLineFlags::AuthorizedFlag as u32,
+            ext: xdr::TrustLineEntryExt::V0,
+        }),
+    );
+}
+
+fn transfer_context(
+    env: &Env,
+    token_id: &Address,
+    from: &Address,
+    to: &Address,
+    amount: i128,
+) -> Context {
+    Context::Contract(ContractContext {
+        contract: token_id.clone(),
+        fn_name: Symbol::new(env, "transfer"),
+        args: vec![
+            env,
+            from.clone().into_val(env),
+            to.clone().into_val(env),
+            amount.into_val(env),
+        ],
+    })
+}
+
+/// Invoke __check_auth directly with a fixed payload signed by `key`.
+fn check_auth(
+    x: &X402Fixture,
+    key: &SigningKey,
+    contexts: Vec<Context>,
+) -> Result<(), Result<Error, InvokeError>> {
+    let payload = BytesN::from_array(&x.f.env, &[7; 32]);
+    let signature = BytesN::from_array(&x.f.env, &key.sign(&[7; 32]).to_bytes());
+    x.f.env.try_invoke_contract_check_auth::<Error>(
+        &x.f.vault_id,
+        &payload,
+        signature.into_val(&x.f.env),
+        &contexts,
+    )
+}
+
+#[test]
+fn check_auth_valid_transfer_records_spend_without_moving_token() {
+    let x = setup_x402(0);
+    let ctx = transfer_context(&x.f.env, &x.f.token_id, &x.f.vault_id, &x.f.merchant, XLM);
+    assert_eq!(check_auth(&x, &x.agent_key, vec![&x.f.env, ctx]), Ok(()));
+    // __check_auth records; the token contract moves the money after
+    // auth returns (proven end-to-end below), so no balance changed yet.
+    assert_eq!(x.f.token.balance(&x.f.merchant), 0);
+    let w = x.f.vault.window_state();
+    assert_eq!(w.spent, XLM);
+    assert_eq!(w.tx_count, 1);
+    assert_eq!(
+        x.f.vault.merchant_window_state(&x.f.merchant).effective_spent,
+        XLM
+    );
+}
+
+#[test]
+fn check_auth_policy_denials_are_typed_and_record_nothing() {
+    let x = setup_x402(0);
+    let cases = [
+        // Over per-tx cap.
+        (x.f.merchant.clone(), 2 * XLM + 1, Error::PerTxCapExceeded),
+        // Stranger merchant.
+        (x.f.stranger.clone(), XLM, Error::MerchantNotAllowed),
+        // Self-dealing: pay the agent / owner / vault itself.
+        (x.f.agent.clone(), XLM, Error::SelfDealing),
+        (x.f.owner.clone(), XLM, Error::SelfDealing),
+        (x.f.vault_id.clone(), XLM, Error::SelfDealing),
+        // Non-positive.
+        (x.f.merchant.clone(), 0, Error::NonPositiveAmount),
+    ];
+    for (to, amount, err) in cases {
+        let ctx = transfer_context(&x.f.env, &x.f.token_id, &x.f.vault_id, &to, amount);
+        assert_eq!(
+            check_auth(&x, &x.agent_key, vec![&x.f.env, ctx]),
+            Err(Ok(err))
+        );
+    }
+    assert_eq!(x.f.vault.window_state().spent, 0);
+    assert_eq!(x.f.vault.window_state().tx_count, 0);
+}
+
+#[test]
+fn check_auth_rejects_every_non_exact_transfer_context() {
+    let x = setup_x402(0);
+    let good = || transfer_context(&x.f.env, &x.f.token_id, &x.f.vault_id, &x.f.merchant, XLM);
+    let wrong_token = transfer_context(&x.f.env, &x.f.stranger, &x.f.vault_id, &x.f.merchant, XLM);
+    let wrong_from = transfer_context(&x.f.env, &x.f.token_id, &x.f.agent, &x.f.merchant, XLM);
+    let approve_fn = Context::Contract(ContractContext {
+        contract: x.f.token_id.clone(),
+        fn_name: Symbol::new(&x.f.env, "approve"),
+        args: vec![
+            &x.f.env,
+            x.f.vault_id.clone().into_val(&x.f.env),
+            x.f.merchant.clone().into_val(&x.f.env),
+            XLM.into_val(&x.f.env),
+            2_000u32.into_val(&x.f.env),
+        ],
+    });
+    let short_args = Context::Contract(ContractContext {
+        contract: x.f.token_id.clone(),
+        fn_name: Symbol::new(&x.f.env, "transfer"),
+        args: vec![
+            &x.f.env,
+            x.f.vault_id.clone().into_val(&x.f.env),
+            x.f.merchant.clone().into_val(&x.f.env),
+        ],
+    });
+    for contexts in [
+        vec![&x.f.env],                       // zero contexts
+        vec![&x.f.env, good(), good()],       // two transfers: not exact
+        vec![&x.f.env, wrong_token],          // other asset
+        vec![&x.f.env, wrong_from],           // not out of the vault
+        vec![&x.f.env, approve_fn],           // allowance grant, not transfer
+        vec![&x.f.env, short_args],           // malformed args
+    ] {
+        assert_eq!(
+            check_auth(&x, &x.agent_key, contexts),
+            Err(Ok(Error::UnsupportedAuthContext))
+        );
+    }
+    assert_eq!(x.f.vault.window_state().spent, 0);
+}
+
+#[test]
+fn check_auth_bad_signature_is_rejected_and_records_nothing() {
+    let x = setup_x402(0);
+    let ctx = transfer_context(&x.f.env, &x.f.token_id, &x.f.vault_id, &x.f.merchant, XLM);
+    // Signed by the owner key, not the agent: ed25519_verify panics in
+    // the host (standard custom-account auth failure), never Ok.
+    let res = check_auth(&x, &x.owner_key, vec![&x.f.env, ctx]);
+    assert!(res.is_err() && res != Err(Ok(Error::UnsupportedAuthContext)));
+    assert_eq!(x.f.vault.window_state().spent, 0);
+}
+
+#[test]
+fn check_auth_window_budget_is_cumulative_across_payments() {
+    let x = setup_x402(0);
+    for _ in 0..2 {
+        let ctx =
+            transfer_context(&x.f.env, &x.f.token_id, &x.f.vault_id, &x.f.merchant, 2 * XLM);
+        assert_eq!(check_auth(&x, &x.agent_key, vec![&x.f.env, ctx]), Ok(()));
+    }
+    // 4 of 5 XLM recorded via auth alone; the next 2 XLM must deny #7
+    // even though no token has moved in this direct-invocation test.
+    let ctx = transfer_context(&x.f.env, &x.f.token_id, &x.f.vault_id, &x.f.merchant, 2 * XLM);
+    assert_eq!(
+        check_auth(&x, &x.agent_key, vec![&x.f.env, ctx]),
+        Err(Ok(Error::WindowBudgetExceeded))
+    );
+}
+
+#[test]
+fn check_auth_approval_threshold_denies_large_native_payment() {
+    // Threshold 0.5 XLM: a 1 XLM native x402 payment denies #15 — the
+    // agent must queue it via request_spend; auth entries cannot wait
+    // for a human. A 0.5 XLM payment still passes.
+    let x = setup_x402(XLM / 2);
+    let big = transfer_context(&x.f.env, &x.f.token_id, &x.f.vault_id, &x.f.merchant, XLM);
+    assert_eq!(
+        check_auth(&x, &x.agent_key, vec![&x.f.env, big]),
+        Err(Ok(Error::ApprovalRequired))
+    );
+    let small =
+        transfer_context(&x.f.env, &x.f.token_id, &x.f.vault_id, &x.f.merchant, XLM / 2);
+    assert_eq!(check_auth(&x, &x.agent_key, vec![&x.f.env, small]), Ok(()));
+}
+
+#[test]
+fn check_auth_paused_and_revoked_deny() {
+    let x = setup_x402(0);
+    let ctx = || transfer_context(&x.f.env, &x.f.token_id, &x.f.vault_id, &x.f.merchant, XLM);
+    x.f.vault.pause();
+    assert_eq!(
+        check_auth(&x, &x.agent_key, vec![&x.f.env, ctx()]),
+        Err(Ok(Error::Paused))
+    );
+    x.f.vault.unpause();
+    x.f.vault.revoke();
+    assert_eq!(
+        check_auth(&x, &x.agent_key, vec![&x.f.env, ctx()]),
+        Err(Ok(Error::Revoked))
+    );
+    assert_eq!(x.f.vault.window_state().spent, 0);
+}
+
+#[test]
+fn check_auth_contract_agent_has_no_ed25519_key_to_verify() {
+    // Default fixture agent is a contract (C...) address: no master
+    // ed25519 key exists, so the native path denies #20 typed instead
+    // of panicking; spend() remains available to such agents.
+    let f = setup();
+    let payload = BytesN::from_array(&f.env, &[7; 32]);
+    let key = SigningKey::from_bytes(&[42; 32]);
+    let signature = BytesN::from_array(&f.env, &key.sign(&[7; 32]).to_bytes());
+    let ctx = transfer_context(&f.env, &f.token_id, &f.vault_id, &f.merchant, XLM);
+    assert_eq!(
+        f.env.try_invoke_contract_check_auth::<Error>(
+            &f.vault_id,
+            &payload,
+            signature.into_val(&f.env),
+            &vec![&f.env, ctx],
+        ),
+        Err(Ok(Error::UnsupportedAgentKey))
+    );
+}
+
+// ---- End-to-end through the host: real authorization entries ----
+
+fn sc_address(a: &Address) -> ScAddress {
+    a.clone().try_into().unwrap()
+}
+
+fn sc_i128(amount: i128) -> ScVal {
+    ScVal::I128(Int128Parts {
+        hi: (amount >> 64) as i64,
+        lo: amount as u64,
+    })
+}
+
+fn invocation(contract: &Address, fn_name: &str, args: std::vec::Vec<ScVal>) -> SorobanAuthorizedInvocation {
+    SorobanAuthorizedInvocation {
+        function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
+            contract_address: sc_address(contract),
+            function_name: ScSymbol(StringM::try_from(fn_name).unwrap()),
+            args: args.try_into().unwrap(),
+        }),
+        sub_invocations: VecM::default(),
+    }
+}
+
+/// Build a signed SorobanAuthorizationEntry exactly as a wallet /
+/// facilitator client would: payload = sha256(HashIdPreimage), signed
+/// by `key`; `signature` maps the payload signature to the ScVal the
+/// credentials carry (BytesN<64> for the vault, the standard
+/// {public_key, signature} map for a G account). `v2` selects
+/// AddressV2 credentials (address-bound preimage) over legacy Address.
+fn signed_entry(
+    env: &Env,
+    credentials_address: &Address,
+    key: &SigningKey,
+    inv: SorobanAuthorizedInvocation,
+    nonce: i64,
+    v2: bool,
+    signature: impl Fn(&[u8; 64]) -> ScVal,
+) -> SorobanAuthorizationEntry {
+    let expiry = 2_000u32;
+    let network_id = XdrHash(env.ledger().network_id().to_array());
+    let preimage = if v2 {
+        HashIdPreimage::SorobanAuthorizationWithAddress(
+            HashIdPreimageSorobanAuthorizationWithAddress {
+                network_id,
+                nonce,
+                signature_expiration_ledger: expiry,
+                address: sc_address(credentials_address),
+                invocation: inv.clone(),
+            },
+        )
+    } else {
+        HashIdPreimage::SorobanAuthorization(HashIdPreimageSorobanAuthorization {
+            network_id,
+            nonce,
+            signature_expiration_ledger: expiry,
+            invocation: inv.clone(),
+        })
+    };
+    let mut buf = std::vec::Vec::new();
+    preimage
+        .write_xdr(&mut Limited::new(&mut buf, Limits::none()))
+        .unwrap();
+    let payload = env
+        .crypto()
+        .sha256(&Bytes::from_slice(env, &buf))
+        .to_array();
+    let sig = key.sign(&payload).to_bytes();
+    let creds = SorobanAddressCredentials {
+        address: sc_address(credentials_address),
+        nonce,
+        signature_expiration_ledger: expiry,
+        signature: signature(&sig),
+    };
+    SorobanAuthorizationEntry {
+        credentials: if v2 {
+            SorobanCredentials::AddressV2(creds)
+        } else {
+            SorobanCredentials::Address(creds)
+        },
+        root_invocation: inv,
+    }
+}
+
+fn vault_signature(sig: &[u8; 64]) -> ScVal {
+    ScVal::Bytes(sig.to_vec().try_into().unwrap())
+}
+
+fn account_signature(key: &SigningKey) -> impl Fn(&[u8; 64]) -> ScVal {
+    let public_key = key.verifying_key().to_bytes();
+    move |sig: &[u8; 64]| {
+        ScVal::Vec(Some(
+            std::vec![ScVal::Map(Some(ScMap(
+                std::vec![
+                    ScMapEntry {
+                        key: ScVal::Symbol(ScSymbol(StringM::try_from("public_key").unwrap())),
+                        val: ScVal::Bytes(public_key.to_vec().try_into().unwrap()),
+                    },
+                    ScMapEntry {
+                        key: ScVal::Symbol(ScSymbol(StringM::try_from("signature").unwrap())),
+                        val: ScVal::Bytes(sig.to_vec().try_into().unwrap()),
+                    },
+                ]
+                .try_into()
+                .unwrap(),
+            )))]
+            .try_into()
+            .unwrap(),
+        ))
+    }
+}
+
+#[test]
+fn native_x402_transfer_settles_through_host_auth_and_records_once() {
+    // Both credential generations: legacy Address (what stock x402
+    // clients produce today) and AddressV2 (address-bound payload).
+    for v2 in [false, true] {
+        let x = setup_x402(0);
+        let inv = invocation(
+            &x.f.token_id,
+            "transfer",
+            std::vec![
+                ScVal::Address(sc_address(&x.f.vault_id)),
+                ScVal::Address(sc_address(&x.f.merchant)),
+                sc_i128(XLM),
+            ],
+        );
+        let entry = signed_entry(
+            &x.f.env,
+            &x.f.vault_id,
+            &x.agent_key,
+            inv,
+            1,
+            v2,
+            vault_signature,
+        );
+        // set_auths disables mocking: the host itself calls the
+        // vault's __check_auth with the agent signature.
+        x.f.env.set_auths(&[entry]);
+        x.f.token.transfer(&x.f.vault_id, &x.f.merchant, &XLM);
+        assert_eq!(x.f.token.balance(&x.f.merchant), XLM);
+        assert_eq!(x.f.vault.vault_balance(), 19 * XLM);
+        let w = x.f.vault.window_state();
+        assert_eq!(w.spent, XLM);
+        assert_eq!(w.tx_count, 1);
+    }
+}
+
+#[test]
+fn native_x402_over_cap_transfer_is_denied_by_host_auth() {
+    let x = setup_x402(0);
+    let inv = invocation(
+        &x.f.token_id,
+        "transfer",
+        std::vec![
+            ScVal::Address(sc_address(&x.f.vault_id)),
+            ScVal::Address(sc_address(&x.f.merchant)),
+            sc_i128(2 * XLM + 1),
+        ],
+    );
+    let entry = signed_entry(
+        &x.f.env,
+        &x.f.vault_id,
+        &x.agent_key,
+        inv,
+        1,
+        false,
+        vault_signature,
+    );
+    x.f.env.set_auths(&[entry]);
+    assert!(x
+        .f
+        .token
+        .try_transfer(&x.f.vault_id, &x.f.merchant, &(2 * XLM + 1))
+        .is_err());
+    assert_eq!(x.f.token.balance(&x.f.merchant), 0);
+    assert_eq!(x.f.vault.window_state().spent, 0);
+}
+
+#[test]
+fn spend_and_withdraw_do_not_double_count_through_check_auth() {
+    // Regression guard for the invoker path: spend()/withdraw() move
+    // tokens out of the vault from inside the vault, so the token's
+    // require_auth(vault) must be satisfied by invoker auth, NOT by
+    // __check_auth — otherwise every spend would record twice (or
+    // demand an agent signature it does not have).
+    let x = setup_x402(0);
+    let spend_inv = invocation(
+        &x.f.vault_id,
+        "spend",
+        std::vec![ScVal::Address(sc_address(&x.f.merchant)), sc_i128(XLM)],
+    );
+    let entry = signed_entry(
+        &x.f.env,
+        &x.f.agent,
+        &x.agent_key,
+        spend_inv,
+        1,
+        false,
+        account_signature(&x.agent_key),
+    );
+    x.f.env.set_auths(&[entry]);
+    x.f.vault.spend(&x.f.merchant, &XLM);
+    assert_eq!(x.f.token.balance(&x.f.merchant), XLM);
+    assert_eq!(x.f.vault.window_state().spent, XLM);
+    assert_eq!(x.f.vault.window_state().tx_count, 1);
+
+    // Owner withdraw (payee = owner, would be self-dealing on the
+    // native path) still works under real owner auth.
+    let withdraw_inv = invocation(&x.f.vault_id, "withdraw", std::vec![sc_i128(5 * XLM)]);
+    let entry = signed_entry(
+        &x.f.env,
+        &x.f.owner,
+        &x.owner_key,
+        withdraw_inv,
+        2,
+        false,
+        account_signature(&x.owner_key),
+    );
+    x.f.env.set_auths(&[entry]);
+    let before = x.f.token.balance(&x.f.owner);
+    x.f.vault.withdraw(&(5 * XLM));
+    assert_eq!(x.f.token.balance(&x.f.owner), before + 5 * XLM);
+    assert_eq!(x.f.vault.window_state().spent, XLM);
+}

@@ -27,6 +27,8 @@ export const DENY_REASONS = {
   16: { code: "PENDING_NOT_FOUND", message: "no pending approval request with this id", fix: "check getPending for live request ids (ids are never reused)" },
   17: { code: "PENDING_EXPIRED", message: "pending request expired before approval", fix: "file a fresh requestSpend; the owner can reject the stale one to clean up" },
   18: { code: "APPROVAL_QUEUE_FULL", message: "pending approval queue is full (32)", fix: "wait for the owner to approve or reject queued requests" },
+  19: { code: "UNSUPPORTED_AUTH_CONTEXT", message: "native x402 authorization is not exactly one transfer of the policy token out of the vault", fix: "authorize a single transfer(from=vault, to=merchant, amount) on the policy token; allowances, other assets and batched calls are never authorized" },
+  20: { code: "UNSUPPORTED_AGENT_KEY", message: "agent is not a plain ed25519 (G) account, so the native x402 signature cannot be verified", fix: "rotate the agent to a G account for native x402 payments, or keep using spend" },
 };
 
 /** XLM decimal string/number -> stroops BigInt, rejecting >7 decimals. */

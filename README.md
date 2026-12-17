@@ -126,8 +126,11 @@ fix}}` so the calling agent self-corrects instead of retrying.
 
 Full capability table vs OpenZeppelin, Stellar Policy Pay, Leash
 Orbit, AgentVault and Bridle — including where Tollgate is behind
-(no native x402 `__check_auth` payer yet, no semantic review, no
-external users): [docs/COMPARISON.md](docs/COMPARISON.md).
+(native x402 `__check_auth` payer implemented and host-tested
+locally but not yet facilitator-proven or deployed to the fleet, no
+semantic review, no external users):
+[docs/COMPARISON.md](docs/COMPARISON.md),
+[docs/NATIVE-X402.md](docs/NATIVE-X402.md).
 
 Spending limits alone are not new, and Tollgate does not claim they
 are. Stellar's own x402 guide states the gap plainly: *"There is no
@@ -239,7 +242,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # rolls (see top of README; #14 denial tx is
                             # in "Live on Stellar testnet"). SKIP, never
                             # fake PASS
-npm test                    # 104 JS tests: stroops, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, MCP
+npm test                    # 109 JS tests: stroops, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, MCP, native x402 auth entries
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
 TOLLGATE_OWNER_SECRET=$(stellar keys secret tollgate-owner) npm run ttl-keeper
                             # extend due entries (~7d left -> ~30d) and
@@ -247,7 +250,7 @@ TOLLGATE_OWNER_SECRET=$(stellar keys secret tollgate-owner) npm run ttl-keeper
                             # idle vault from archiving (exit 2 = alert)
 npm run scenarios           # three owner scenarios replayed offline (above)
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
-cd contracts/policy-vault && cargo test   # 55 contract tests
+cd contracts/policy-vault && cargo test   # 66 contract tests
 cd ../.. && bash scripts/deploy-approval.sh # approval-queue demo (above)
 bash scripts/deploy-testnet.sh  # deploy + enforcement demo
 TOLLGATE_KEEP_LIVE=1 bash scripts/deploy-testnet.sh
@@ -279,9 +282,20 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   funds; `spend` checks revoked → paused → expired → amount → per-tx cap →
   self-dealing (#13) → allowlist → window budget → merchant sub-budget
   (#14) → velocity → balance → approval threshold (#15), in that order,
-  and the first failure is the returned error code (1–18; #12 =
+  and the first failure is the returned error code (1–20; #12 =
   allowlist over the 64-merchant cap, duplicates deduped; #16/#17/#18 =
-  pending request not found / expired / queue full). The threshold is
+  pending request not found / expired / queue full; #19/#20 = native
+  x402 auth context / agent key, below). The vault is also a native
+  x402 payer: it implements `__check_auth`, so an x402 exact payment
+  settling as `transfer(from = vault, to = merchant, amount)` runs
+  the identical policy + accounting in the authorization layer
+  (agent ed25519 signature, exactly one policy-token transfer
+  context, default-deny otherwise; above-threshold payments deny
+  #15 and queue via `request_spend`). Implemented and host-tested
+  locally (legacy + AddressV2 credentials); facilitator acceptance
+  and fleet redeploy are still pending — see
+  [docs/NATIVE-X402.md](docs/NATIVE-X402.md). `src/x402-auth.js`
+  builds the signed authorization entry. The threshold is
   checked last so #15 means "valid in every other respect, a human
   just has to say yes": the agent then calls `request_spend`, which
   re-runs every other check before queueing (max 32 pending, ~1 day
