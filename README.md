@@ -14,6 +14,8 @@ Soroban contract checks every spend before any token moves, and every
 denial is a typed, machine-readable error code so the agent can
 self-correct instead of guessing.
 
+**Live fleet console:** https://weq34293.github.io/tollgate/ (5 vaults, live stats, evidence links)
+
 Built for **Stellar Hacks: Full Orbit** (agent payments × smart-account
 policy — the two gaps the official Ideas page names: agent wallets with
 real limits, and an agent payments dashboard).

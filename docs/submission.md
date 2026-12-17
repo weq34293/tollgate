@@ -148,6 +148,7 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
 
 ## Links
 - Repo: https://github.com/weq34293/tollgate
+- Live fleet console: https://weq34293.github.io/tollgate/
 - Fresh deploy inside the submission window (2026-12-15):
   vault CCUVH5BFFUANPZNRHLS7OYXTP72WLTZXQ3TDUBMFHU4KZI67ZVEZF3AI,
   compliant 1.5 XLM spend tx
