@@ -237,7 +237,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # rolls (see top of README; #14 denial tx is
                             # in "Live on Stellar testnet"). SKIP, never
                             # fake PASS
-npm test                    # 65 JS tests: stroops, simulator, indexer, notifier, scenarios, MCP
+npm test                    # 76 JS tests: stroops, simulator+fuzz, recommender, indexer, notifier, scenarios, MCP
 npm run scenarios           # three owner scenarios replayed offline (above)
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
 cd contracts/policy-vault && cargo test   # 48 contract tests
@@ -308,7 +308,18 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
 - `src/simulate.js` — policy simulator: replay historical/simulated agent
   traffic against a policy before funding it; mirrors contract semantics
   including per-merchant sub-budgets (`policy.merchantCaps`) and the
-  approval threshold (`policy.approvalThreshold`).
+  approval threshold (`policy.approvalThreshold`). 400 seeded fuzz groups
+  assert its invariants in CI, including the exact trailing-window bound
+  (approaches 2x the limit across an epoch boundary, never reaches it).
+- `src/recommend.js` — policy recommender: owners should not hand-tune
+  caps. Feed it labelled traffic (`kind: "legit" | "attack"`) and it
+  grid-searches per-tx cap / window limit / approval threshold /
+  per-merchant sub-budgets through the simulator, maximizing legit
+  throughput minus attack loss and approval friction, under an optional
+  hard `maxAttackLoss` bound. Attack-only merchants never enter the
+  allowlist; the report shows the hand-tuned baseline it beat (on the
+  API-credits scenario plus drain traffic: 17/17 legit through, 0 attack
+  loss, vs baseline 16/17 with 0.2 leaked). Deterministic, offline.
 - `src/mcp.js` — MCP stdio server (simulate/check/spend/request/pending; read-only public-key mode; outputSchema + structuredContent, denials as isError).
 - `demo/x402-merchant.js` — 402 paid API settled through the vault:
   quote → policy-checked on-chain spend → retry with tx proof → resource.
