@@ -29,9 +29,10 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   in that order, first failure returned as a typed machine-readable
   error code (1–20; #19/#20 are the native x402 auth path). Every owner action and approval decision emits an
   on-chain audit event.
-- 5-agent fleet deployed and indexed live, every vault on the current
-  contract code from one script (`bash scripts/deploy-fleet.sh` always
-  rebuilds the wasm and rewrites the complete registry):
+- 5-agent fleet deployed and indexed live from one script
+  (`bash scripts/deploy-fleet.sh` always rebuilds the wasm and
+  rewrites the complete registry; fleet wasm predates `__check_auth`,
+  the native x402 vault below runs the current wasm):
   research-agent (XLM), shopping-agent (XLM, tight), api-agent (USDC
   via SEP-41 SAC), capped-agent (merchant sub-budget 1.5 XLM: 1 spent,
   next 1 XLM denied #14 on-chain with global budget to spare),
@@ -84,19 +85,29 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
 - Native x402 payer: the vault implements `__check_auth`, so an x402
   exact `transfer(from = vault, …)` authorization entry is
   policy-checked and accounted in the auth layer itself (agent
-  signature, single exact-transfer context, default-deny). Host-tested
-  locally with real signed entries (legacy + AddressV2 credentials);
-  facilitator `/verify`+`/settle` acceptance and fleet redeploy are
-  not yet done — docs/NATIVE-X402.md states the gaps plainly.
+  signature, single exact-transfer context, default-deny). Proven
+  live on testnet 2026-12-18 (vault CA4PQ2AU…6GA, current wasm):
+  compliant 0.5 XLM settled through `__check_auth` (tx 78acadc3…),
+  over-cap 3 XLM denied #5 and over-threshold 1.5 XLM denied #15 in
+  the auth layer as failed txs, window spent exactly 0.5 afterwards;
+  `npm run verify-live` re-checks the evidence txs keylessly plus a
+  bogus-signer probe rejected inside the deployed `__check_auth`.
+  The merchant submitted the entries directly (facilitator settlement
+  role); third-party facilitator `/verify`+`/settle` acceptance and
+  fleet redeploy are not yet done — docs/NATIVE-X402.md states the
+  gaps plainly.
 - Judges run: `npm ci && npm run verify-live` (Node ≥ 22.12, no
   keys or toolchain: dry-runs spends against the live fleet and shows
   the over-cap/stranger denials on every XLM vault plus #13
   self-dealing (all four XLM vaults), #14 merchant sub-budget
   (capped-agent; merchant cap 1.5 < per-tx cap 2, so it is isolatable
-  at any time) and #15 over-threshold (approval-agent) denials.
+  at any time) and #15 over-threshold (approval-agent) denials, plus
+  the native x402 evidence txs and bogus-signer `__check_auth` probe.
   Vaults without a guard SKIP, never fake-PASS),
   `npm test` (109 JS tests), `cd contracts/policy-vault && cargo test`
   (66 contract tests),
+  `bash scripts/deploy-native-x402.sh` (fresh native x402 vault:
+  settle + #5/#15 auth-layer denials),
   `bash scripts/deploy-approval.sh` (fresh approval vault + full
   request/approve/reject run), `bash scripts/deploy-testnet.sh` (fresh
   vault + full enforcement run), `npm run dashboard`,
@@ -172,7 +183,15 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
   denials #5/#6/#13/#14/#7/#1 all enforced in the same run;
   `npm run verify-live` all live checks passed right after
   (evidence demo/vault-deployment.json).
-- Latest hardened vault: CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM (fleet approval-agent,
+- Native x402 vault (current wasm): CA4PQ2AUFJVCSK4TXCPAVT2YGRPHC667GANOVKRO2P3C4LJNI5QIB6GA
+  (0.5 XLM settled through `__check_auth` tx
+  78acadc397be925b44ab535c573e2d88b37c496edf7b455926b103d2fa54811a;
+  3 XLM denied #5 tx
+  42f91842fb1ccc5862b5d82348e2b2cbe464f811d3f2f41e01241eb4f316cdd6;
+  1.5 XLM denied #15 tx
+  f1d34943dc02e2bc622e384fd814601ee4587cadadea9fcb10bbed52e495a108;
+  evidence demo/native-x402-deployment.json)
+- Fleet approval-agent vault: CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM (
   approval queue live: threshold 1 XLM, 0.5 XLM auto-spent, direct
   2 XLM rejected on-chain #15, queued and owner-approved, second
   request owner-rejected — txs in README, evidence

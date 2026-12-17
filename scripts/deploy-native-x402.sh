@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Deploy a fresh policy vault on the CURRENT wasm (with __check_auth)
+# to Stellar testnet and run the native x402 evidence demo
+# (demo/native-x402-demo.js): a compliant x402 exact payment settles
+# through the vault's __check_auth, over-cap (#5) and
+# over-approval-threshold (#15) payments are denied by the auth layer
+# on-chain as failed txs, a stranger is denied in simulation (#6).
+# The merchant account plays the facilitator settlement role; no
+# third-party facilitator is involved or claimed.
+# Writes demo/native-x402-deployment.json (ids + tx hashes, no secrets).
+# Does not touch the 5-agent fleet registry (demo/vaults.json).
+set -euo pipefail
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+cd "$(dirname "$0")/.."
+
+NET=testnet
+WASM=contracts/policy-vault/target/wasm32v1-none/release/policy_vault.wasm
+# Always rebuild: deploying a stale wasm would silently put pre-
+# __check_auth code on-chain (same rule as deploy-fleet.sh).
+(cd contracts/policy-vault && stellar contract build >/dev/null)
+WASM_SHA256=$(sha256sum "$WASM" | cut -d' ' -f1)
+echo "wasm sha256 $WASM_SHA256"
+
+for name in tollgate-owner tollgate-agent tollgate-merchant tollgate-stranger; do
+  stellar keys generate "$name" --network $NET >/dev/null 2>&1 || true
+  curl -s "https://friendbot.stellar.org?addr=$(stellar keys address "$name")" >/dev/null || true
+done
+OWNER=$(stellar keys address tollgate-owner)
+AGENT=$(stellar keys address tollgate-agent)
+MERCHANT=$(stellar keys address tollgate-merchant)
+STRANGER=$(stellar keys address tollgate-stranger)
+TOKEN=$(stellar contract id asset --asset native --network $NET)
+echo "owner=$OWNER agent=$AGENT merchant=$MERCHANT token=$TOKEN"
+
+# Policy: per-tx cap 2 XLM, approval threshold 1 XLM (native x402 is
+# the automatic tier: 0.5 settles, 1.5 denies #15, 3 denies #5),
+# window 5 XLM / 17280 ledgers (~1 day), max 10 txs.
+VAULT=$(stellar contract deploy --wasm "$WASM" --source tollgate-owner --network $NET -- \
+  --owner "$OWNER" --agent "$AGENT" --token "$TOKEN" \
+  --per_tx_cap 20000000 --window_limit 50000000 --window_ledgers 17280 \
+  --max_txs_per_window 10 --expires_ledger 0 --approval_threshold 10000000)
+echo "vault=$VAULT"
+
+invoke() {
+  local attempt
+  for attempt in 1 2 3 4 5 6; do
+    if stellar contract invoke --id "$VAULT" --network $NET "$@"; then
+      return 0
+    fi
+    echo "  invoke retry $attempt (RPC busy?)" >&2
+    sleep $((attempt * 8))
+  done
+  return 1
+}
+invoke --source tollgate-owner -- deposit --amount 100000000 >/dev/null
+invoke --source tollgate-owner -- add_merchant --merchant "$MERCHANT" >/dev/null
+echo "funded 10 XLM, merchant allowlisted"
+
+TOLLGATE_VAULT="$VAULT" \
+TOLLGATE_TOKEN="$TOKEN" \
+TOLLGATE_OWNER="$OWNER" \
+TOLLGATE_MERCHANT="$MERCHANT" \
+TOLLGATE_STRANGER="$STRANGER" \
+TOLLGATE_WASM_SHA256="$WASM_SHA256" \
+TOLLGATE_AGENT_SECRET="$(stellar keys secret tollgate-agent)" \
+TOLLGATE_SETTLER_SECRET="$(stellar keys secret tollgate-merchant)" \
+  node demo/native-x402-demo.js

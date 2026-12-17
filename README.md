@@ -34,7 +34,10 @@ npm run verify-live    # ~10-30 s: dry-runs spends against the live testnet
                        # "All live checks passed" — including the
                        # merchant sub-budget check (#14), isolatable at
                        # any time because the capped vault's merchant
-                       # cap (1.5) is below its per-tx cap (2).
+                       # cap (1.5) is below its per-tx cap (2), and the
+                       # native x402 evidence: settle/denial txs verified
+                       # on Horizon plus a bogus-signer entry rejected
+                       # inside the deployed vault's __check_auth.
 npm test               # JS tests, offline
 npm run scenarios      # three owner scenarios replayed offline, <1 s
 ```
@@ -126,9 +129,10 @@ fix}}` so the calling agent self-corrects instead of retrying.
 
 Full capability table vs OpenZeppelin, Stellar Policy Pay, Leash
 Orbit, AgentVault and Bridle — including where Tollgate is behind
-(native x402 `__check_auth` payer implemented and host-tested
-locally but not yet facilitator-proven or deployed to the fleet, no
-semantic review, no external users):
+(native x402 `__check_auth` payer proven live on testnet — settle +
+#5/#15 auth-layer denials on-chain — but not yet facilitator-proven
+or deployed to the 5-agent fleet, no semantic review, no external
+users):
 [docs/COMPARISON.md](docs/COMPARISON.md),
 [docs/NATIVE-X402.md](docs/NATIVE-X402.md).
 
@@ -163,10 +167,10 @@ policy vault.)
 
 ## Live on Stellar testnet
 
-- Latest hardened policy vault: `CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM`
+- Fleet approval-agent vault: `CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM`
   ([explorer](https://stellar.expert/explorer/testnet/contract/CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM))
-  — the approval-agent of the 5-agent fleet below, deployed by
-  `bash scripts/deploy-fleet.sh` on the current contract code:
+  — deployed by `bash scripts/deploy-fleet.sh` (fleet wasm predates
+  `__check_auth`; the native x402 vault below is the current wasm):
   human-in-the-loop approval queue (#15: threshold 1 XLM, per-tx cap
   2.5 XLM, window 5 XLM; small spends automatic, large spends need the
   owner's on-chain approval). Live proof: 0.5 XLM auto-spend tx
@@ -220,13 +224,33 @@ policy vault.)
   post-revoke denials): `bash scripts/deploy-testnet.sh` (writes ids to
   `demo/vault-deployment.json`)
 - 5-agent fleet (research / shopping / api-USDC / capped /
-  approval-agent), every vault on the current contract code, indexed
-  live by the dashboard: 9 spends landed, 7 denials stopped on-chain
-  as failed txs, 1 owner-approved large spend, 0 pending. One script
-  redeploys the whole fleet from scratch (always rebuilds the wasm
-  first, writes the complete registry — no vault is left behind by a
-  redeploy). Registry `demo/vaults.json`, USDC evidence
-  `demo/usdc-demo.json`, redeploy with `bash scripts/deploy-fleet.sh`.
+  approval-agent), every vault on the contract code at fleet deploy
+  time (pre-`__check_auth`; the native x402 vault below runs the
+  current wasm), indexed live by the dashboard: 9 spends landed, 7
+  denials stopped on-chain as failed txs, 1 owner-approved large
+  spend, 0 pending. One script redeploys the whole fleet from
+  scratch (always rebuilds the wasm first, writes the complete
+  registry — no vault is left behind by a redeploy). Registry
+  `demo/vaults.json`, USDC evidence `demo/usdc-demo.json`, redeploy
+  with `bash scripts/deploy-fleet.sh`.
+- Native x402 payer vault (current wasm, standalone):
+  `CA4PQ2AUFJVCSK4TXCPAVT2YGRPHC667GANOVKRO2P3C4LJNI5QIB6GA`
+  ([explorer](https://stellar.expert/explorer/testnet/contract/CA4PQ2AUFJVCSK4TXCPAVT2YGRPHC667GANOVKRO2P3C4LJNI5QIB6GA))
+  — cap 2 XLM, approval threshold 1 XLM, window 5 XLM. The vault
+  itself is the x402 exact payer: a compliant 0.5 XLM payment
+  settled through `__check_auth` (tx
+  `78acadc397be925b44ab535c573e2d88b37c496edf7b455926b103d2fa54811a`),
+  an over-cap 3 XLM payment was denied by the auth layer with #5
+  (failed tx
+  `42f91842fb1ccc5862b5d82348e2b2cbe464f811d3f2f41e01241eb4f316cdd6`),
+  and an over-threshold 1.5 XLM payment denied #15 (failed tx
+  `f1d34943dc02e2bc622e384fd814601ee4587cadadea9fcb10bbed52e495a108`);
+  window spent afterwards exactly 0.5 XLM — denials recorded
+  nothing. The merchant submitted the signed entries directly
+  (facilitator settlement role); third-party facilitator acceptance
+  is not yet proven. Evidence `demo/native-x402-deployment.json`,
+  reproduce with `bash scripts/deploy-native-x402.sh`, design +
+  gaps in [docs/NATIVE-X402.md](docs/NATIVE-X402.md).
 
 ![Tollgate fleet dashboard](docs/assets/dashboard-fleet.png)
 
@@ -240,8 +264,10 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # merchant sub-budget (#14) is capability-gated
                             # and SKIPs after the capped vault's window
                             # rolls (see top of README; #14 denial tx is
-                            # in "Live on Stellar testnet"). SKIP, never
-                            # fake PASS
+                            # in "Live on Stellar testnet"); native x402
+                            # evidence txs + bogus-signer __check_auth
+                            # probe when the evidence file exists. SKIP,
+                            # never fake PASS
 npm test                    # 109 JS tests: stroops, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, MCP, native x402 auth entries
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
 TOLLGATE_OWNER_SECRET=$(stellar keys secret tollgate-owner) npm run ttl-keeper
@@ -252,6 +278,7 @@ npm run scenarios           # three owner scenarios replayed offline (above)
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
 cd contracts/policy-vault && cargo test   # 66 contract tests
 cd ../.. && bash scripts/deploy-approval.sh # approval-queue demo (above)
+bash scripts/deploy-native-x402.sh # native x402 vault: settle + #5/#15 auth-layer denials on-chain
 bash scripts/deploy-testnet.sh  # deploy + enforcement demo
 TOLLGATE_KEEP_LIVE=1 bash scripts/deploy-testnet.sh
 TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run vault-demo
@@ -291,8 +318,9 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   the identical policy + accounting in the authorization layer
   (agent ed25519 signature, exactly one policy-token transfer
   context, default-deny otherwise; above-threshold payments deny
-  #15 and queue via `request_spend`). Implemented and host-tested
-  locally (legacy + AddressV2 credentials); facilitator acceptance
+  #15 and queue via `request_spend`). Host-tested locally (legacy +
+  AddressV2 credentials) and proven live on testnet (settle + #5/#15
+  auth-layer denial txs above); third-party facilitator acceptance
   and fleet redeploy are still pending — see
   [docs/NATIVE-X402.md](docs/NATIVE-X402.md). `src/x402-auth.js`
   builds the signed authorization entry. The threshold is

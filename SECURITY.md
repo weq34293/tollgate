@@ -30,9 +30,10 @@ starting point.
   account's master key (plain G agent assumed; contract-account
   agents deny #20) and running the identical policy/accounting as
   `spend`. Everything else denies #19. Above-threshold native
-  payments deny #15 and must queue for approval. Facilitator
-  acceptance is not yet proven live and the fleet wasm predates
-  this path.
+  payments deny #15 and must queue for approval. Proven live on
+  testnet (settle + #5/#15 denial txs, docs/NATIVE-X402.md);
+  third-party facilitator acceptance is not yet proven and the
+  5-agent fleet wasm predates this path.
 - Deployment requires the owner's auth (`__constructor` calls
   `owner.require_auth()`), so nobody can deploy a look-alike vault
   naming a victim as owner and an attacker as agent.

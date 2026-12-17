@@ -18,18 +18,19 @@ Sources are the projects' public repos/docs at the date above.
 | Agent key rotation, budget inherited | ✅ | signer revoke | passkey | — | — | — |
 | Fleet dashboard + approval notifier | ✅ 5 live vaults, Slack/Discord | — | hosted workspace | live landing | — | — |
 | MCP tools for agents | ✅ simulate/check/spend/request/pending/recommend | — | ✅ | — | — | — |
-| Native x402 `__check_auth` payer | ⚠️ implemented + host-tested locally, facilitator acceptance & fleet deploy pending | smart-account native | ✅ | ✅ channels | ✅ | — |
+| Native x402 `__check_auth` payer | ⚠️ live on testnet (settle + #5/#15 auth-layer denial txs), facilitator acceptance & fleet deploy pending | smart-account native | ✅ | ✅ channels | ✅ | — |
 | Semantic/intent review | ❌ rules only, no off-chain verdict | — | ✅ GenLayer | — | oracle guard | watchers can freeze |
 | Live product entry | console page + verify-live | docs | hosted + Telegram | ✅ live app + demo | testnet proof | testnet v2 |
 | Tests | 109 JS + 66 contract | audited library | — | 49 + CI | 11 contract | 38 |
 
 Where Tollgate is behind, plainly: its native x402 payer
-(`__check_auth`, docs/NATIVE-X402.md) is implemented and proven
-against the Soroban host locally, but no facilitator has accepted a
-vault-payer entry live yet and the testnet fleet still runs the
-previous wasm — competitors above have that evidence and Tollgate
-does not, yet; it also has no semantic intent review and no
-external users. Where the combination is
+(`__check_auth`, docs/NATIVE-X402.md) is proven live on testnet
+(compliant settle + #5/#15 auth-layer denial txs, merchant
+submitting directly), but no third-party facilitator has accepted a
+vault-payer entry yet and the 5-agent testnet fleet still runs the
+previous wasm — competitors above have facilitator evidence and
+Tollgate does not, yet; it also has no semantic intent review and
+no external users. Where the combination is
 unmatched in the field above: per-merchant sub-budgets + tx-count
 velocity + a human approval tier + typed self-correcting denials +
 a live 5-agent fleet with dashboard/notifier, all decided by the

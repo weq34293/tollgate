@@ -8,12 +8,19 @@
 // tried, and a vault that predates a guard, has it disabled
 // (threshold 0 / no merchant cap), or whose current window/balance
 // no longer isolates that denial SKIPs instead of failing.
-// Nothing is signed, no money moves.
+// The native x402 section (when demo/native-x402-deployment.json
+// exists) verifies the __check_auth evidence txs on Horizon/RPC and
+// probes the deployed vault with a bogus-signer auth entry in
+// enforce-mode simulation: the vault's own __check_auth must run and
+// reject the signature. No agent secret is needed for any of this.
+// Nothing is signed with a real key, no money moves.
 //
 //   npm ci && npm run verify-live
 import { readFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { VaultClient, explorerContract, rpc, fromStroops } from "../src/vault.js";
+import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
+import { extractContractErrorCode, HORIZON } from "../src/indexer.js";
 
 // Friendly failure: network/RPC problems should read as "cannot reach
 // testnet, run the offline suite", not a stack trace.
@@ -211,6 +218,104 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
   expect("stranger denied by contract (default-deny allowlist)",
     strangerSpend.ok === false && strangerSpend.denied?.code === "MERCHANT_NOT_ALLOWED",
     strangerSpend.denied ? `#${strangerSpend.denied.errorCode} ${strangerSpend.denied.code}` : "not denied");
+}
+
+// Native x402 (__check_auth) evidence: the vault-as-payer vault from
+// scripts/deploy-native-x402.sh. Capability-gated on the evidence
+// file existing; every check is read-only and keyless. The settle /
+// denial txs are verified against Horizon (permanent) and, while RPC
+// retention lasts, their typed denial codes are re-decoded from the
+// diagnostic events. The bogus-signer probe proves __check_auth is
+// live in the deployed wasm today, not just in the historical txs:
+// enforce-mode simulation of a transfer carrying an auth entry signed
+// by a random (non-agent) key must reach the vault's __check_auth and
+// fail ED25519 verification there. A pre-__check_auth wasm instead
+// reports a non-existent contract function — that FAILs here, because
+// the evidence vault is supposed to run the current code.
+{
+  let ev = null;
+  try {
+    ev = JSON.parse(readFileSync(new URL("./native-x402-deployment.json", import.meta.url)));
+  } catch { /* no evidence file: skip below */ }
+  if (!ev?.contractId) {
+    console.log("\nSKIP  no native x402 evidence file (demo/native-x402-deployment.json)");
+  } else {
+    console.log(`\nnative-x402 vault  ${explorerContract(ev.contractId)}`);
+    for (const step of ev.steps ?? []) {
+      if (!step.txHash) continue;
+      try {
+        const res = await fetch(`${HORIZON}/transactions/${step.txHash}`);
+        if (res.status === 404) {
+          expect(`native x402 ${step.label} tx exists on Horizon`, false, step.txHash);
+        } else if (!res.ok) {
+          console.log(`SKIP  Horizon HTTP ${res.status} for ${step.label} tx`);
+        } else {
+          const rec = await res.json();
+          expect(`native x402 ${step.label} tx ${step.txStatus} on Horizon`,
+            rec.successful === (step.txStatus === "SUCCESS"),
+            `ledger ${rec.ledger}`);
+        }
+      } catch (e) {
+        console.log(`SKIP  Horizon unreachable for ${step.label} tx (${e?.message ?? e})`);
+      }
+      if (step.errorCode != null) {
+        try {
+          const got = await rpc.getTransaction(step.txHash);
+          if (got.status === "NOT_FOUND") {
+            console.log(`SKIP  ${step.label} tx beyond RPC retention; denial code #${step.errorCode} not re-decoded`);
+          } else {
+            const code = extractContractErrorCode(
+              got.diagnosticEventsXdr ?? got.diagnosticEvents, ev.contractId);
+            expect(`native x402 ${step.label} code re-decoded from diagnostics`,
+              code === step.errorCode, `#${code}`);
+          }
+        } catch {
+          console.log(`SKIP  RPC getTransaction failed for ${step.label} tx`);
+        }
+      }
+    }
+    // Bogus-signer __check_auth probe (enforce-mode simulation).
+    const latest = await rpc.getLatestLedger();
+    const { entry } = buildNativeX402AuthEntry({
+      vaultId: ev.contractId, tokenId: ev.token, to: ev.merchant,
+      amountStroops: 1000000n, agentKeypair: StellarSdk.Keypair.random(),
+      signatureExpirationLedger: latest.sequence + 100,
+    });
+    const account = await rpc.getAccount(ev.merchant);
+    const func = StellarSdk.xdr.HostFunction.hostFunctionTypeInvokeContract(
+      new StellarSdk.xdr.InvokeContractArgs({
+        contractAddress: StellarSdk.Address.fromString(ev.token).toScAddress(),
+        functionName: "transfer",
+        args: [
+          StellarSdk.Address.fromString(ev.contractId).toScVal(),
+          StellarSdk.Address.fromString(ev.merchant).toScVal(),
+          StellarSdk.nativeToScVal(1000000n, { type: "i128" }),
+        ],
+      }));
+    const tx = new StellarSdk.TransactionBuilder(account, {
+      fee: "1000000", networkPassphrase: StellarSdk.Networks.TESTNET,
+    }).addOperation(StellarSdk.Operation.invokeHostFunction({ func, auth: [entry] }))
+      .setTimeout(60).build();
+    const sim = await rpc.simulateTransaction(tx, undefined, "enforce");
+    if (!StellarSdk.rpc.Api.isSimulationError(sim)) {
+      expect("bogus-signer native x402 entry rejected by __check_auth", false,
+        "simulation SUCCEEDED with a non-agent signature");
+    } else {
+      const diag = (sim.events ?? []).map((e) => {
+        try {
+          return JSON.stringify(StellarSdk.xdr.DiagnosticEvent.fromXDR(String(e), "base64"));
+        } catch { return ""; }
+      }).join("\n");
+      if (diag.includes("non-existent contract function")) {
+        expect("deployed vault wasm implements __check_auth", false,
+          "host reports non-existent contract function (pre-__check_auth wasm)");
+      } else {
+        expect("bogus-signer native x402 entry rejected inside __check_auth",
+          diag.includes("failed ED25519 verification") && diag.includes(ev.contractId),
+          "vault __check_auth ran and rejected the non-agent signature");
+      }
+    }
+  }
 }
 
 console.log(failures === 0

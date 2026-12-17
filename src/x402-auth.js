@@ -12,8 +12,10 @@
 // before any token moves. See docs/NATIVE-X402.md.
 //
 // This module only constructs the entry; it does not talk to a
-// facilitator. Facilitator /verify + /settle acceptance of a
-// contract-account payer is not yet proven live — do not claim it.
+// facilitator. Entries built here settled / were denied on testnet
+// through __check_auth (demo/native-x402-deployment.json), but
+// facilitator /verify + /settle acceptance of a contract-account
+// payer is not yet proven live — do not claim it.
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { randomBytes } from "node:crypto";
 

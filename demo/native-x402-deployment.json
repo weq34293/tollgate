@@ -1,0 +1,78 @@
+{
+  "network": "testnet",
+  "contractId": "CA4PQ2AUFJVCSK4TXCPAVT2YGRPHC667GANOVKRO2P3C4LJNI5QIB6GA",
+  "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+  "owner": "GCCL2Q5OUO3EEWLTYI3DZNJNWEFMAAGN46RPDLDVPN34Z4W2YNNTUCLC",
+  "agent": "GAAGIY7J4VZM2LG63TJ43OGR2ZNNGKFFSEXLQW7HW2VILUXMXWHZXHKW",
+  "merchant": "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B",
+  "settler": "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B",
+  "settlerRole": "merchant account submitting the signed auth entry directly (facilitator settlement role); no third-party facilitator /verify+/settle yet",
+  "credentials": "legacy Address (x402 exact shape)",
+  "policy": {
+    "perTxCapStroops": 20000000,
+    "approvalThresholdStroops": 10000000,
+    "windowLimitStroops": 50000000,
+    "windowLedgers": 17280,
+    "maxTxsPerWindow": 10,
+    "depositStroops": 100000000
+  },
+  "wasmSha256": "f9be1c42bba85a857a0996607e55a647c265798559ca9dc01b1f963824ae78d2",
+  "explorer": "https://stellar.expert/explorer/testnet/contract/CA4PQ2AUFJVCSK4TXCPAVT2YGRPHC667GANOVKRO2P3C4LJNI5QIB6GA",
+  "deployedAt": "2026-12-17T22:02:40.503Z",
+  "steps": [
+    {
+      "label": "compliant settle",
+      "to": "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B",
+      "amountXlm": "0.5",
+      "simulation": {
+        "ok": true
+      },
+      "txHash": "78acadc397be925b44ab535c573e2d88b37c496edf7b455926b103d2fa54811a",
+      "txStatus": "SUCCESS",
+      "ledger": 6304263,
+      "explorer": "https://stellar.expert/explorer/testnet/tx/78acadc397be925b44ab535c573e2d88b37c496edf7b455926b103d2fa54811a"
+    },
+    {
+      "label": "over-cap denial",
+      "to": "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B",
+      "amountXlm": "3",
+      "simulation": {
+        "ok": false,
+        "errorCode": 5
+      },
+      "txHash": "42f91842fb1ccc5862b5d82348e2b2cbe464f811d3f2f41e01241eb4f316cdd6",
+      "txStatus": "FAILED",
+      "ledger": 6304264,
+      "errorCode": 5,
+      "explorer": "https://stellar.expert/explorer/testnet/tx/42f91842fb1ccc5862b5d82348e2b2cbe464f811d3f2f41e01241eb4f316cdd6"
+    },
+    {
+      "label": "over-approval-threshold denial",
+      "to": "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B",
+      "amountXlm": "1.5",
+      "simulation": {
+        "ok": false,
+        "errorCode": 15
+      },
+      "txHash": "f1d34943dc02e2bc622e384fd814601ee4587cadadea9fcb10bbed52e495a108",
+      "txStatus": "FAILED",
+      "ledger": 6304266,
+      "errorCode": 15,
+      "explorer": "https://stellar.expert/explorer/testnet/tx/f1d34943dc02e2bc622e384fd814601ee4587cadadea9fcb10bbed52e495a108"
+    },
+    {
+      "label": "stranger denial (simulation only)",
+      "to": "GBWNYY5C6Y3ZD46TOOBLF7ZL2KUPGPTD63KRYIEH3YIHN3TEZHMDA4B6",
+      "amountXlm": "0.1",
+      "simulation": {
+        "ok": false,
+        "errorCode": 6
+      }
+    }
+  ],
+  "windowAfter": {
+    "effectiveSpentStroops": "5000000",
+    "txCount": 1
+  },
+  "vaultBalanceAfterStroops": "95000000"
+}
