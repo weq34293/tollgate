@@ -4,7 +4,7 @@
   "description": "Agent spend guard for Stellar: policy-bound wallets for AI agents paying over x402/MPP",
   "main": "src/vault.js",
   "scripts": {
-    "test": "node --test test/policy.test.js test/vault.test.js test/simulate.test.js test/indexer.test.js test/notify.test.js test/scenarios.test.js",
+    "test": "node --test test/policy.test.js test/vault.test.js test/simulate.test.js test/indexer.test.js test/notify.test.js test/scenarios.test.js test/mcp.test.js",
     "demo": "node demo/run.js",
     "vault-demo": "node demo/vault-demo.js",
     "x402-demo": "node demo/x402-merchant.js",
@@ -12,7 +12,8 @@
     "deploy-testnet": "bash scripts/deploy-testnet.sh",
     "verify-live": "node demo/verify-live.js",
     "notify": "node src/notify.js",
-    "scenarios": "node examples/scenarios.js"
+    "scenarios": "node examples/scenarios.js",
+    "mcp": "node src/mcp.js"
   },
   "keywords": [],
   "author": "",

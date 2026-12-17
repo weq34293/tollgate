@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tollgate — live fleet console</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 960px; padding: 0 1rem; line-height: 1.5; }
+  h1 { margin-bottom: .2rem; } .sub { color: #555; margin-top: 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 1rem; }
+  .card { border: 1px solid #ddd; border-radius: 12px; padding: 1rem; }
+  .card h3 { margin: .1rem 0 .4rem; } code { font-size: .78em; word-break: break-all; }
+  .stat { display: inline-block; margin-right: 1rem; } .stat b { font-size: 1.3em; }
+  a { color: #0b5cad; } .note { background: #f6f8fa; border-radius: 12px; padding: 1rem; }
+</style>
+</head>
+<body>
+<h1>Tollgate — live fleet console</h1>
+<p class="sub">Policy-bound wallets for AI agents on Stellar. The owner funds an
+on-chain policy vault; the agent can only spend inside the policy — per-tx cap,
+rolling-window budget, per-merchant sub-budgets, allowlist, velocity, and a
+human approval queue for large spends. Denials are typed error codes the agent
+can self-correct from.</p>
+
+<p><b>Verify in ~1 minute</b> (no keys): <code>git clone
+https://github.com/weq34293/tollgate &amp;&amp; cd tollgate &amp;&amp; npm install
+&amp;&amp; npm run verify-live</code> — dry-runs spends against the fleet below;
+the deployed contracts themselves deny over-cap (#5), stranger (#6),
+self-dealing (#13) and over-threshold (#15). Or point any MCP client at
+<code>npm run mcp</code> (tools: simulate / check / spend / request / pending;
+read-only mode needs only the agent public key).</p>
+
+<h2>5-agent fleet on Stellar testnet (live stats)</h2>
+<div class="grid" id="fleet"></div>
+<p class="sub" id="updated">Loading live contract stats from stellar.expert…</p>
+
+<h2>Evidence</h2>
+<div class="note">
+<ul>
+  <li>Approval queue live: 0.5 XLM auto-spend
+    <a href="https://stellar.expert/explorer/testnet/tx/6ce1a7ac449900482b1be83e89756d62ebabb6d4b19d7ca7c63aa59d2d09bb47">tx</a>,
+    direct 2 XLM denied #15 on-chain
+    <a href="https://stellar.expert/explorer/testnet/tx/e57fcc50ef564688cee8033341dfa67204da79ebbdc98f4b4a6e16bc62503d18">failed tx</a>,
+    owner-approved execution
+    <a href="https://stellar.expert/explorer/testnet/tx/806b3efe188bc726cc3c07120e1c9ff28d33531ae4ed8d295db371579e02a8bb">tx</a></li>
+  <li>Per-merchant sub-budget: 1.5 XLM spent, next 1 XLM denied #14 with global
+    budget to spare
+    <a href="https://stellar.expert/explorer/testnet/tx/98aadaf0542330a4de27e2a012d6f668d1b655e312f32708a912419dcd97819b">failed tx</a></li>
+  <li>x402 merchant paid through the vault
+    <a href="https://stellar.expert/explorer/testnet/tx/c2393acc2e6d179dab17d04771013c10855012bee643ebf20c431d20e038cd15">tx</a></li>
+  <li>Repo, tests (69 JS + 46 contract), scenarios, MCP server:
+    <a href="https://github.com/weq34293/tollgate">github.com/weq34293/tollgate</a></li>
+</ul>
+<p>Honest limit: testnet only, unaudited, no external users yet — the fleet,
+scenarios and live denials are the evidence, not traction claims.</p>
+</div>
+
+<script>
+const FLEET = [
+  ["research-agent", "CAZKMJ4DAGLE7SCCYL7K3V4USF3VKAWFWDMCRJO2MGLUW5DAAC2ABROK", "XLM"],
+  ["shopping-agent", "CCMVNXFGKXMSZKINWQA4F5G7CN2N5MN2BWBJM5YUWQRQ5LMFSF2TOCYK", "XLM, tight"],
+  ["api-agent", "CDU35KIXJTLJKTGQFJHZZOMGWU5VIC3KKAOJYLPA6LCESAJS4BZZHA42", "USDC via SEP-41 SAC"],
+  ["capped-agent", "CDJZHIIKZKAZCEV5SR3LPYDX74DBY3CNVFZMHV7WPELSAS5GWQX5BHJK", "merchant sub-budget #14"],
+  ["approval-agent", "CBSPPWJ44S7B5TRQYWGY56G2ASN7AVVZGIW3C227SYYM6HZK2QZIHDF7", "human approval queue #15"],
+];
+const grid = document.getElementById("fleet");
+for (const [name, id, note] of FLEET) {
+  const card = document.createElement("div");
+  card.className = "card"; card.id = "c-" + name;
+  card.innerHTML = `<h3>${name}</h3><div>${note}</div>
+    <code><a href="https://stellar.expert/explorer/testnet/contract/${id}">${id}</a></code>
+    <div class="stats">loading…</div>`;
+  grid.appendChild(card);
+  fetch(`https://api.stellar.expert/explorer/testnet/contract/${id}`)
+    .then(r => r.json())
+    .then(d => {
+      card.querySelector(".stats").innerHTML =
+        `<span class="stat"><b>${d.invocations ?? "?"}</b> invocations</span>` +
+        `<span class="stat"><b>${d.events ?? "?"}</b> events</span>` +
+        `<span class="stat"><b>${d.errors ?? "?"}</b> errors</span>`;
+    })
+    .catch(() => { card.querySelector(".stats").textContent = "stats unavailable — see explorer link"; });
+}
+document.getElementById("updated").textContent =
+  "Stats fetched live from stellar.expert at " + new Date().toLocaleString() +
+  ". Fleet totals at deploy: 9 spends landed, 7 denials stopped on-chain, 1 owner-approved large spend.";
+</script>
+</body>
+</html>

@@ -1,0 +1,35 @@
+# Honest comparison (checked 2026-12-17)
+
+Spending limits for agents are a crowded field, including in this
+hackathon. This table only claims what Tollgate actually ships and
+can prove on-chain today; where others are ahead, it says so.
+Sources are the projects' public repos/docs at the date above.
+
+| Capability | Tollgate | OZ `spending_limit` | Stellar Policy Pay | Leash Orbit | AgentVault | Bridle |
+|---|---|---|---|---|---|---|
+| Rolling-window budget on-chain | ✅ weighted (no boundary double-spend) | ✅ | ✅ | channel-based | ✅ | ✅ |
+| Per-tx cap | ✅ | — | ✅ | — | ✅ | ✅ |
+| Merchant allowlist (default-deny) | ✅ ≤64 | — | ✅ | — | ✅ | ✅ |
+| Per-merchant sub-budgets | ✅ #14, mid-window caps count spent | — | — | — | — | — |
+| Tx-count velocity | ✅ | — | — | — | — | — |
+| Human approval queue above threshold | ✅ #15, re-validates on approve | — | semantic review (GenLayer) | — | — | review threshold |
+| Typed agent-facing denials `{code,message,fix}` | ✅ codes 1–18 | — | partial | attacks table | — | — |
+| Self-dealing guard (agent/owner/vault/token) | ✅ #13 | — | — | — | — | — |
+| Agent key rotation, budget inherited | ✅ | signer revoke | passkey | — | — | — |
+| Fleet dashboard + approval notifier | ✅ 5 live vaults, Slack/Discord | — | hosted workspace | live landing | — | — |
+| MCP tools for agents | ✅ simulate/check/spend/request/pending | — | ✅ | — | — | — |
+| Native x402 `__check_auth` payer | ❌ vault `spend()` + x402 loop | smart-account native | ✅ | ✅ channels | ✅ | — |
+| Semantic/intent review | ❌ rules only, no off-chain verdict | — | ✅ GenLayer | — | oracle guard | watchers can freeze |
+| Live product entry | console page + verify-live | docs | hosted + Telegram | ✅ live app + demo | testnet proof | testnet v2 |
+| Tests | 69 JS + 46 contract, CI | audited library | — | 49 + CI | 11 contract | 38 |
+
+Where Tollgate is behind, plainly: it is not a native x402
+smart-account payer (`__check_auth`) yet — the vault is called
+explicitly, with an x402 merchant loop on top; it has no semantic
+intent review and no external users. Where the combination is
+unmatched in the field above: per-merchant sub-budgets + tx-count
+velocity + a human approval tier + typed self-correcting denials +
+a live 5-agent fleet with dashboard/notifier, all decided by the
+contract on-chain with no backend executor in the payment path.
+Stellar's own x402 guide states the gap this fills: *"There is no
+policy layer for x402 on Stellar today."*

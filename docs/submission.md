@@ -80,7 +80,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   per-tx cap, so #14 is only isolable after an in-window spend — and
   the SKIP line prints the live numbers; the on-chain #14 denial tx
   is in README. Vaults without a guard SKIP, never fake-PASS),
-  `npm test` (64 JS tests), `cd contracts/policy-vault && cargo test`
+  `npm test` (69 JS tests), `cd contracts/policy-vault && cargo test`
   (46 contract tests),
   `bash scripts/deploy-approval.sh` (fresh approval vault + full
   request/approve/reject run), `bash scripts/deploy-testnet.sh` (fresh
@@ -97,6 +97,11 @@ force-submitted to leave an on-chain audit trail indexers can read.
 Tiered autonomy is the product shape owners actually want: the agent
 runs free on small payments and a human signs off on large ones, with
 both tiers enforced by the same contract — not by agent-side code.
+Agent-native surface: `npm run mcp` serves simulate / check / spend /
+request / pending as MCP tools (zero-dependency stdio JSON-RPC), with
+a read-only mode (agent public key only) live-smoked against the
+approval vault — a 2 XLM check returns the contract's typed #15
+denial, no secret involved.
 
 ### Market fit (25)
 The official Ideas page names both gaps Tollgate fills: agent wallets with
@@ -135,9 +140,11 @@ parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
 key rotation), 46 contract
-tests + 64 JS tests, exact stroops
-conversion, zero-dependency dashboard, reproducible toolchain script,
-honest notes on test-issuer USDC (SEP-41 SAC; Circle USDC is config).
+tests + 69 JS tests (incl. MCP server), exact stroops
+conversion, zero-dependency dashboard/MCP server, reproducible
+toolchain script, SECURITY.md trust model, honest comparison table
+(docs/COMPARISON.md) incl. where Tollgate is behind, honest notes on
+test-issuer USDC (SEP-41 SAC; Circle USDC is config).
 
 ## Links
 - Repo: https://github.com/weq34293/tollgate

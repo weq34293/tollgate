@@ -1,5 +1,6 @@
 # Tollgate — policy-bound wallets for AI agents on Stellar
 
+
 AI agents can pay now (x402, MPP) — but owners have no brakes. Tollgate is
 the brake: the owner funds an on-chain **policy vault**, and the agent can
 only spend inside the policy — per-transaction cap, human-in-the-loop
@@ -35,7 +36,7 @@ npm run verify-live    # ~10 s: dry-runs spends against the live testnet
                        # be isolated after an in-window spend) — the
                        # on-chain #14 denial tx is in "Live on Stellar
                        # testnet" below.
-npm test               # 64 JS tests, ~4 s, offline
+npm test               # 69 JS tests, ~4 s, offline
 npm run scenarios      # three owner scenarios replayed offline, <1 s
 ```
 
@@ -91,7 +92,35 @@ the agent can act on (split the payment, pick another merchant, queue
 for approval, stop). Owners watch the fleet in the dashboard and get
 approval requests pushed to Slack/Discord (`npm run notify`).
 
+### Or as MCP tools (agent-native)
+
+`npm run mcp` serves Tollgate over the MCP stdio transport
+(zero-dependency JSON-RPC, `src/mcp.js`) for Claude Code / Cursor / any
+MCP client: `tollgate_simulate` (offline policy backtest, no keys),
+`tollgate_check_spend` (dry-run against the live contract),
+`tollgate_spend`, `tollgate_request_spend` (queue for owner approval),
+`tollgate_pending`. Config is two env vars — `TOLLGATE_VAULT` +
+`TOLLGATE_AGENT_SECRET`, or `TOLLGATE_AGENT_PUBLIC` for read-only
+check/pending against the live vault with no secret anywhere:
+
+```json
+{ "mcpServers": { "tollgate": {
+  "command": "node", "args": ["src/mcp.js"],
+  "env": { "TOLLGATE_VAULT": "CBSPPWJ44S7B5TRQYWGY56G2ASN7AVVZGIW3C227SYYM6HZK2QZIHDF7",
+           "TOLLGATE_AGENT_PUBLIC": "GB5U5BMVE5XHB4MNKROKRQ2Q3L7IMRABEGRMSHHFAYEWMOQKDQGCMEFK" } } } }
+```
+
+Live-smoked against the approval-agent vault in read-only mode: a
+2 XLM `tollgate_check_spend` returns the contract's typed
+`#15 APPROVAL_REQUIRED` denial with its `fix`, and
+`tollgate_pending` reads the on-chain queue — no secret involved.
+
 ## How it differs (honest comparison, checked 2026-12-17)
+
+Full capability table vs OpenZeppelin, Stellar Policy Pay, Leash
+Orbit, AgentVault and Bridle — including where Tollgate is behind
+(no native x402 `__check_auth` payer yet, no semantic review, no
+external users): [docs/COMPARISON.md](docs/COMPARISON.md).
 
 Spending limits alone are not new, and Tollgate does not claim they
 are. Stellar's own x402 guide states the gap plainly: *"There is no
@@ -118,7 +147,8 @@ or revoke one-way and withdraw. The owner key is the root of trust
 executor and no off-chain verdict in the payment path — the contract
 decides, on-chain, in a fixed check order. The contract is
 unaudited and testnet-only today; small caps are the intended
-starting point, not a mainnet treasury. (Not affiliated with the
+starting point, not a mainnet treasury (full model in
+[SECURITY.md](SECURITY.md)). (Not affiliated with the
 same-named x402 facilitator proposal in SCF; this Tollgate is the
 policy vault.)
 
@@ -204,7 +234,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # rolls (see top of README; #14 denial tx is
                             # in "Live on Stellar testnet"). SKIP, never
                             # fake PASS
-npm test                    # 64 JS tests: policy, stroops, simulator, indexer, notifier, scenarios
+npm test                    # 69 JS tests: policy, stroops, simulator, indexer, notifier, scenarios, MCP
 npm run scenarios           # three owner scenarios replayed offline (above)
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
 cd contracts/policy-vault && cargo test   # 46 contract tests
@@ -215,6 +245,7 @@ TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run vault-demo
 TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run x402-demo
 bash scripts/deploy-fleet.sh  # 5-agent fleet: XLM + USDC + sub-budget + approval, denials on-chain
 npm run dashboard           # http://localhost:4020 (fleet, live-indexed)
+npm run mcp                 # MCP stdio server (simulate/check/spend/request/pending)
 npm run notify -- --once    # approval notifier: one poll of the live vault
 npm run notify -- --once --vault C… --vault C…
                             # watch several vaults in one process
