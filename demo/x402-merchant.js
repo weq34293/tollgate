@@ -2,8 +2,12 @@
 //   GET /data            -> 402 + payment instructions (merchant, amount)
 //   agent checks policy, spends from vault on-chain
 //   GET /data + X-Payment-Tx: <hash> -> 200 + resource
-// The merchant verifies the tx succeeded on testnet and that its own
-// balance rose by at least the price since the quote was issued.
+// The merchant verifies the tx succeeded on testnet, that its own
+// balance rose by at least the price since the quote was issued, and
+// that the payment tx has never been redeemed before (single-use:
+// replaying the same hash for a second resource is rejected). This
+// is an x402-STYLE loop with a custom scheme, not the x402 protocol's
+// exact scheme / facilitator flow.
 // Denials come back structured, so the agent can self-correct.
 import { createServer } from "node:http";
 import * as StellarSdk from "@stellar/stellar-sdk";
@@ -20,6 +24,7 @@ async function merchantBalance() {
 }
 
 let quoteBalance = null;
+const redeemedTx = new Set(); // single-use payment proofs
 const server = createServer(async (req, res) => {
   const send = (code, obj) => {
     res.writeHead(code, { "content-type": "application/json" });
@@ -35,12 +40,17 @@ const server = createServer(async (req, res) => {
         vault: dep.contractId, payTo: dep.merchant, amount: PRICE_XLM, asset: "XLM" }],
     });
   }
+  if (redeemedTx.has(txHash)) {
+    return send(402, { error: "payment tx already redeemed (single-use)" });
+  }
   const tx = await rpc.getTransaction(txHash);
   if (tx.status !== "SUCCESS") return send(402, { error: "payment tx not successful" });
   const now = await merchantBalance();
   if (quoteBalance === null || now - quoteBalance < Number(PRICE_XLM) - 1e-9) {
     return send(402, { error: "merchant balance did not rise by the price" });
   }
+  redeemedTx.add(txHash);
+  quoteBalance = null; // quote consumed; next purchase needs a fresh 402
   return send(200, { data: "premium agent dataset", paidTx: txHash, explorer: explorerTx(txHash) });
 });
 await new Promise((r) => server.listen(0, r));

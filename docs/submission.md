@@ -69,7 +69,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   webhook for the live vault plus a global fallback also notified 0
   twice (exit 0), while a route naming an unwatched vault exited 1
   with a loud config error.
-- x402 merchant loop: 402 quote → policy-checked vault spend → retry with
+- x402-style merchant loop (custom scheme, single-use payment proof): 402 quote → policy-checked vault spend → retry with
   tx proof → resource. Policy simulator replays traffic before funding.
 - Judges run: `npm ci && npm run verify-live` (Node ≥ 22.12, no
   keys or toolchain: dry-runs spends against the live fleet and shows

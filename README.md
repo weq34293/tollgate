@@ -206,7 +206,7 @@ policy vault.)
   `36c74bffe32c2420fc50f21f50029171e463d9412783bef97e656c25c2496bde`).
   First vault: `CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL`
 - Compliant agent spend: tx `2f733f179bc2ea654bab305e199bbc7b1a29f6f10cc189fdb81df386b28b2323`
-- x402 merchant paid through the vault: tx `c2393acc2e6d179dab17d04771013c10855012bee643ebf20c431d20e038cd15`
+- x402-style merchant paid through the vault: tx `c2393acc2e6d179dab17d04771013c10855012bee643ebf20c431d20e038cd15`
 - Full enforcement run (deploy → fund → spend → over-cap/stranger/window/
   post-revoke denials): `bash scripts/deploy-testnet.sh` (writes ids to
   `demo/vault-deployment.json`)
