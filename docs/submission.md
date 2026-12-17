@@ -138,7 +138,7 @@ parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
 key rotation), 48 contract
-tests + 76 JS tests (incl. MCP server, 400-group simulator fuzz, policy recommender) + GitHub Actions CI (JS + contract), exact stroops
+tests + 76 JS tests (incl. MCP server, 400-group simulator fuzz, policy recommender), exact stroops
 conversion, zero-dependency dashboard/MCP server, reproducible
 toolchain script, SECURITY.md trust model, honest comparison table
 (docs/COMPARISON.md) incl. where Tollgate is behind, honest notes on
