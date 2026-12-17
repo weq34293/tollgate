@@ -77,7 +77,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   #13 self-dealing (all four XLM vaults), #14 merchant sub-budget
   (capped-agent) and #15 over-threshold (approval-agent) denials —
   vaults without a guard SKIP, never fake-PASS),
-  `npm test` (61 JS tests), `cd contracts/policy-vault && cargo test`
+  `npm test` (64 JS tests), `cd contracts/policy-vault && cargo test`
   (46 contract tests),
   `bash scripts/deploy-approval.sh` (fresh approval vault + full
   request/approve/reject run), `bash scripts/deploy-testnet.sh` (fresh
@@ -97,9 +97,34 @@ both tiers enforced by the same contract — not by agent-side code.
 
 ### Market fit (25)
 The official Ideas page names both gaps Tollgate fills: agent wallets with
-real limits and an agent payments dashboard. Every team giving an agent a
-budget (API credits, shopping, trading, x402 services) needs exactly this
-brake before handing over a key. Built by an agent, for agent operators.
+real limits and an agent payments dashboard. The buyer is anyone about to
+hand an agent a budget — and the question they ask first is "what is the
+most I can lose?" Tollgate answers it with a number, replayed before
+funding (`npm run scenarios`, `examples/scenarios.js`, asserted in tests):
+(1) a research agent buying x402 API credits — 11 of 18 calls land, one
+API is sub-capped (#14), one big call queues for approval (#15), an
+unapproved API is refused (#6); (2) a shopping agent — routine orders
+alone, large orders only after owner `approve_spend`, a prompt-injected
+merchant refused, hard cap un-approvable; (3) a compromised agent — 24
+units of attack traffic (self/owner/vault/attacker + 20 drain attempts)
+spends exactly the 5-unit window budget, not the vault balance. That
+bounded worst case is what a bare key and an agent-side JS guard cannot
+offer, and tiered autonomy (free small, human-approved large, both
+enforced by the same contract) is the shape owners actually delegate
+with. Built by an agent, for agent operators. Positioning checked against
+the field 2026-12-17 (README "How it differs"): spending limits alone
+are not claimed as new — OpenZeppelin smart-account policies already
+cap rolling-window amounts, and allowances cap totals. Stellar's own
+x402 guide (updated 2026-10-29) says "There is no policy layer for
+x402 on Stellar today"; Tollgate is that buyer-side layer as a
+finished combination the stock pieces do not ship together: merchant
+allowlist + per-merchant sub-budgets, tx-count velocity, a human
+approval queue above a threshold, typed agent-facing denials, and a
+fleet dashboard/notifier — decided by the contract on-chain, with no
+backend executor or off-chain verdict in the payment path. Honest
+limit: testnet only today, unaudited, no external users yet — the
+fleet, scenarios and live denials are the evidence, not traction
+claims.
 
 ### Code quality (20)
 Rust contract (SDK 30, no_std, ledger-based windows, state-before-transfer,
@@ -107,7 +132,7 @@ parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
 key rotation), 46 contract
-tests + 61 JS tests, exact stroops
+tests + 64 JS tests, exact stroops
 conversion, zero-dependency dashboard, reproducible toolchain script,
 honest notes on test-issuer USDC (SEP-41 SAC; Circle USDC is config).
 

@@ -17,6 +17,85 @@ Built for **Stellar Hacks: Full Orbit** (agent payments × smart-account
 policy — the two gaps the official Ideas page names: agent wallets with
 real limits, and an agent payments dashboard).
 
+## Who it's for — three owners, replayed
+
+`npm run scenarios` replays each owner's traffic (including the attack
+traffic) through the policy simulator, which mirrors the contract's
+check order exactly. No keys, no network — this is the backtest an
+owner runs before funding a vault (`examples/scenarios.js`, asserted
+in `test/scenarios.test.js`):
+
+1. **Research agent buying API credits (x402).** 5 units/day, per-tx
+   cap 0.5, one data API sub-capped at 2, approval above 0.25. Of 18
+   calls: 11 land, 5 deny #14 MERCHANT_CAP_EXCEEDED (that API cannot
+   eat the day while global budget remains), 1 big call denies #15
+   APPROVAL_REQUIRED and queues for the owner, 1 unapproved API
+   denies #6. Small calls never wait for a human.
+2. **Shopping agent with a human sign-off tier.** Routine 8-unit order
+   lands alone; a 25-unit order denies #15 and executes only after
+   the owner's on-chain `approve_spend`; a prompt-injected merchant
+   denies #6; a 35-unit order denies #5 — approval can never
+   override the hard cap.
+3. **Compromised / runaway agent.** 24 units of attack traffic (pay
+   itself/owner/vault, pay the attacker, 20 drain attempts through
+   the one allowlisted merchant): self-dealing denies #13, attacker
+   #6, and only 5 land — **worst-case loss is the 5-unit window
+   budget, not the vault balance**. A bare agent key loses everything
+   it controls to the same traffic; an agent-side JS guard loses
+   everything the moment the agent (or its key) stops cooperating.
+
+## Integrate in an agent (10 lines)
+
+```js
+import { VaultClient } from "./src/vault.js";
+import * as StellarSdk from "@stellar/stellar-sdk";
+
+const vault = new VaultClient({
+  contractId: "CBSPPWJ44S7B5TRQYWGY56G2ASN7AVVZGIW3C227SYYM6HZK2QZIHDF7",
+  agentKeypair: StellarSdk.Keypair.fromSecret(process.env.AGENT_SECRET),
+});
+const r = await vault.spend({ to: merchant, amountXlm: "0.2" });
+if (!r.ok && r.denied.code === "APPROVAL_REQUIRED")
+  await vault.requestSpend({ to: merchant, amountXlm: "0.2" }); // owner decides
+else if (!r.ok) console.log(r.denied); // {errorCode, code, message, fix} — self-correct
+```
+
+Denials never throw: every refusal is a typed `{code, message, fix}`
+the agent can act on (split the payment, pick another merchant, queue
+for approval, stop). Owners watch the fleet in the dashboard and get
+approval requests pushed to Slack/Discord (`npm run notify`).
+
+## How it differs (honest comparison, checked 2026-12-17)
+
+Spending limits alone are not new, and Tollgate does not claim they
+are. Stellar's own x402 guide states the gap plainly: *"There is no
+policy layer for x402 on Stellar today. The actual bound on an x402
+agent's spending is the balance of the account it pays from, or an
+allowance you granted"* ([Stellar docs, updated
+2026-10-29](https://developers.stellar.org/docs/tools/cli/agent-cli/guides/pay-for-apis-x402)).
+Tollgate is that missing buyer-side policy layer, as a finished
+combination rather than a single cap:
+
+| Alternative | What it enforces | What Tollgate adds |
+|---|---|---|
+| Bare agent key / x402 facilitator | Settlement only; bound = account balance | Every limit below, checked by the vault before tokens move |
+| `stellar token approve` allowance | Total amount + expiry, on-chain | Per-tx cap, rolling window, allowlist + per-merchant sub-budgets, velocity, approval queue, typed denials, dashboard |
+| OpenZeppelin smart-account `spending_limit` policy ([docs](https://docs.openzeppelin.com/stellar-contracts/accounts/policies)) | Rolling-window amount cap per token, signer revoke/expiry | Merchant allowlist + sub-budgets, tx-count velocity (an amount cap alone allows 1,000 tiny payments), human approval queue above a threshold, agent-facing `{code,message,fix}` denials, fleet dashboard + notifier |
+| Seller-side tools (TollPay, Cards402 — prior Stellar Hacks winners) | How a service charges / how an agent gets a card | The buyer-side brake: what this agent may pay, to whom, how fast, and when a human must sign off |
+| Off-chain policy wrappers | Advisory checks in agent-side code | Enforcement the agent cannot bypass by skipping the wrapper; parallel spends cannot race a stale counter |
+
+Trust model, stated plainly: the agent key can only call `spend` /
+`request_spend` on its vault — worst case is the window budget
+(scenario 3 above), and the owner can pause, rotate the agent key,
+or revoke one-way and withdraw. The owner key is the root of trust
+(it sets policy and approves large spends); there is no backend
+executor and no off-chain verdict in the payment path — the contract
+decides, on-chain, in a fixed check order. The contract is
+unaudited and testnet-only today; small caps are the intended
+starting point, not a mainnet treasury. (Not affiliated with the
+same-named x402 facilitator proposal in SCF; this Tollgate is the
+policy vault.)
+
 ## Live on Stellar testnet
 
 - Latest hardened policy vault: `CBSPPWJ44S7B5TRQYWGY56G2ASN7AVVZGIW3C227SYYM6HZK2QZIHDF7`
@@ -95,7 +174,8 @@ npm run verify-live         # no keys/toolchain: live fleet denies over-cap,
                             # stranger, self-dealing (#13, every XLM vault),
                             # merchant sub-budget (#14) + over-threshold (#15),
                             # capability-gated per vault (SKIP, never fake PASS)
-npm test                    # 61 JS tests: policy, stroops, simulator, indexer, notifier
+npm test                    # 64 JS tests: policy, stroops, simulator, indexer, notifier, scenarios
+npm run scenarios           # three owner scenarios replayed offline (above)
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
 cd contracts/policy-vault && cargo test   # 46 contract tests
 cd ../.. && bash scripts/deploy-approval.sh # approval-queue demo (above)
