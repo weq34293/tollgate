@@ -115,6 +115,10 @@ Live-smoked against the approval-agent vault in read-only mode: a
 2 XLM `tollgate_check_spend` returns the contract's typed
 `#15 APPROVAL_REQUIRED` denial with its `fix`, and
 `tollgate_pending` reads the on-chain queue — no secret involved.
+Every tool declares an `outputSchema` + annotations (read-only vs
+destructive hints) and returns `structuredContent`; a policy denial
+is an `isError` result carrying `{ok:false, denied:{code,message,
+fix}}` so the calling agent self-corrects instead of retrying.
 
 ## How it differs (honest comparison, checked 2026-12-17)
 
@@ -233,7 +237,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # rolls (see top of README; #14 denial tx is
                             # in "Live on Stellar testnet"). SKIP, never
                             # fake PASS
-npm test                    # 61 JS tests: stroops, simulator, indexer, notifier, scenarios, MCP
+npm test                    # 65 JS tests: stroops, simulator, indexer, notifier, scenarios, MCP
 npm run scenarios           # three owner scenarios replayed offline (above)
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
 cd contracts/policy-vault && cargo test   # 48 contract tests
@@ -298,18 +302,22 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   conversion (rejects >7 decimals), `checkSpend` dry-run,
   `requestSpend` / `approveSpend` / `rejectSpend` / `getPending`
   approval helpers, `setMerchantCap` / `getMerchantCap` sub-budget
-  helpers.
+  helpers, and `OwnerClient` — every owner method (deposit/withdraw,
+  allowlist, limits, pause/revoke, rotation, caps, approve/reject)
+  behind one object with the same typed-denial return shape.
 - `src/simulate.js` — policy simulator: replay historical/simulated agent
   traffic against a policy before funding it; mirrors contract semantics
   including per-merchant sub-budgets (`policy.merchantCaps`) and the
   approval threshold (`policy.approvalThreshold`).
-- `src/mcp.js` — MCP stdio server (simulate/check/spend/request/pending; read-only public-key mode).
+- `src/mcp.js` — MCP stdio server (simulate/check/spend/request/pending; read-only public-key mode; outputSchema + structuredContent, denials as isError).
 - `demo/x402-merchant.js` — 402 paid API settled through the vault:
   quote → policy-checked on-chain spend → retry with tx proof → resource.
 - `src/indexer.js` — event indexer: Soroban spend + owner audit events
   (incl. `m_cap`) + approval trail (`requested`/`approved`/`rejected`)
   + Horizon failed
-  transactions (denials, with typed codes replayed via `check_spend`) +
+  transactions (denials paginated; exact typed code decoded from the
+  tx diagnostic events, `check_spend` replay only as labelled
+  fallback when RPC retention has dropped the tx) +
   live policy/window/balance/merchant-cap/pending-queue reads per
   vault (older vaults read as no sub-budgets / empty queue, never an
   error).

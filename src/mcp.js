@@ -22,6 +22,34 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { VaultClient } from "./vault.js";
 import { simulate } from "./simulate.js";
 
+// outputSchema + structuredContent (MCP spec): structured clients get
+// machine-readable answers; the text block carries the same JSON for
+// clients that do not. A policy denial is a tool-execution error
+// (isError) with structured {ok:false, denied:{errorCode,code,
+// message,fix}} so the calling agent self-corrects.
+const DENIED_SCHEMA = {
+  type: "object",
+  required: ["errorCode", "code", "message", "fix"],
+  properties: {
+    errorCode: { type: "number" }, code: { type: "string" },
+    message: { type: "string" }, fix: { type: "string" },
+  },
+};
+const SPEND_RESULT_SCHEMA = {
+  type: "object",
+  required: ["ok"],
+  properties: {
+    ok: { type: "boolean" },
+    hash: { type: "string", description: "tx hash when ok" },
+    ledger: { type: "number" },
+    requestId: { type: "number", description: "approval queue id (request_spend)" },
+    denied: DENIED_SCHEMA,
+    error: { type: "string" },
+  },
+};
+const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+const writes = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
+
 export const TOOLS = [
   {
     name: "tollgate_simulate",
@@ -31,6 +59,18 @@ export const TOOLS = [
       "velocity, approval threshold) with the contract's exact check order. " +
       "No keys, no network. Use before funding a vault to answer " +
       "'what is the most this agent can lose?'",
+    annotations: readOnly,
+    outputSchema: {
+      type: "object",
+      required: ["allowed", "denied", "byCode", "totalSpentStroops", "verdicts"],
+      properties: {
+        allowed: { type: "number" }, denied: { type: "number" },
+        byCode: { type: "object", additionalProperties: { type: "number" } },
+        totalSpentStroops: { type: "string" },
+        verdicts: { type: "array", items: { type: "object" } },
+        firstDenial: { type: ["object", "null"] },
+      },
+    },
     inputSchema: {
       type: "object",
       required: ["policy", "traffic"],
@@ -74,6 +114,8 @@ export const TOOLS = [
       "simulation, no money moves). Returns {ok:true} or a typed denial " +
       "{errorCode, code, message, fix}. Call before tollgate_spend when " +
       "unsure the policy allows it.",
+    annotations: readOnly,
+    outputSchema: SPEND_RESULT_SCHEMA,
     inputSchema: {
       type: "object",
       required: ["to", "amountXlm"],
@@ -90,6 +132,8 @@ export const TOOLS = [
       "owner's policy before any token moves; a denial is a normal " +
       "structured answer {ok:false, denied:{code,message,fix}}, never " +
       "an exception. APPROVAL_REQUIRED means: call tollgate_request_spend.",
+    annotations: writes,
+    outputSchema: SPEND_RESULT_SCHEMA,
     inputSchema: {
       type: "object",
       required: ["to", "amountXlm"],
@@ -106,6 +150,8 @@ export const TOOLS = [
       "on-chain approve_spend. Validates everything except the " +
       "threshold up front; filing reserves no budget — approval " +
       "re-validates at decision time. Returns requestId on success.",
+    annotations: writes,
+    outputSchema: SPEND_RESULT_SCHEMA,
     inputSchema: {
       type: "object",
       required: ["to", "amountXlm"],
@@ -120,14 +166,38 @@ export const TOOLS = [
     description:
       "Read this vault's pending owner-approval queue " +
       "[{id, to, amountXlm, requestedLedger, expiresLedger}], oldest first.",
+    annotations: readOnly,
+    outputSchema: {
+      type: "object",
+      required: ["pending"],
+      properties: {
+        pending: {
+          type: "array",
+          items: {
+            type: "object",
+            required: ["id", "to", "amountXlm", "requestedLedger", "expiresLedger"],
+            properties: {
+              id: { type: "number" }, to: { type: "string" },
+              amountStroops: { type: "string" }, amountXlm: { type: "string" },
+              requestedLedger: { type: "number" },
+              expiresLedger: { type: "number" },
+            },
+          },
+        },
+      },
+    },
     inputSchema: { type: "object", properties: {} },
   },
 ];
 
 const text = (obj, isError = false) => ({
   content: [{ type: "text", text: JSON.stringify(obj, null, 2) }],
+  structuredContent: obj,
   ...(isError ? { isError: true } : {}),
 });
+
+// A typed policy denial is a business error the agent can act on.
+const result = (obj) => text(obj, obj?.ok === false && !!obj?.denied);
 
 // JSON-safe copy: BigInt stroops become strings.
 const jsonSafe = (v) =>
@@ -163,7 +233,7 @@ export async function callTool(name, args = {}, deps = {}) {
       case "tollgate_simulate":
         return text(jsonSafe(simulate(args.policy, args.traffic)));
       case "tollgate_check_spend":
-        return text(jsonSafe(await getVault().checkSpend(args)));
+        return result(jsonSafe(await getVault().checkSpend(args)));
       case "tollgate_spend":
       case "tollgate_request_spend": {
         const vault = getVault();
@@ -172,12 +242,12 @@ export async function callTool(name, args = {}, deps = {}) {
             "read-only mode (TOLLGATE_AGENT_PUBLIC): set " +
             "TOLLGATE_AGENT_SECRET to spend or queue a request" }, true);
         }
-        return text(jsonSafe(name === "tollgate_spend"
+        return result(jsonSafe(name === "tollgate_spend"
           ? await vault.spend(args)
           : await vault.requestSpend(args)));
       }
       case "tollgate_pending":
-        return text(jsonSafe(await getVault().getPending()));
+        return text({ pending: jsonSafe(await getVault().getPending()) });
       default:
         return text({ error: `unknown tool: ${name}` }, true);
     }

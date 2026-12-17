@@ -128,31 +128,81 @@ export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
   return null;
 }
 
-/** Denied spends for one agent: failed Horizon txs to its vault. The exact
- *  denial code is replayed through check_spend simulation (state may have
- *  moved since, so the code is "current replay" — labelled as such). */
-export async function fetchDenials({ agent, contractId }, checkSpend) {
-  const url = `${HORIZON}/accounts/${agent}/transactions?include_failed=true&order=desc&limit=200`;
-  const res = await fetch(url);
-  if (!res.ok) return [];
-  const body = await res.json();
+/** Exact contract error code from a failed tx's diagnostic events.
+ *  result_xdr only says "trapped"; the code lives in the diagnostic
+ *  event topics ("error", Error(Contract, #n)) emitted by the vault,
+ *  mirrored by host_fn_failed. Accepts base64 XDR strings (RPC
+ *  diagnosticEventsXdr) or parsed SDK objects. Prefers the vault's
+ *  own error event over the host mirror; returns null if absent. */
+export function extractContractErrorCode(diagnosticEvents, contractId) {
+  let hostCode = null;
+  for (const raw of diagnosticEvents ?? []) {
+    let ev;
+    try {
+      ev = typeof raw === "string"
+        ? StellarSdk.xdr.DiagnosticEvent.fromXDR(raw, "base64") : raw;
+    } catch { continue; }
+    const topics = ev?.event?.body?.v0?.topics ?? [];
+    const head = topics[0]?.sym?.toString() ?? topics[0]?.symbol;
+    const code = topics[1]?.error?.contractCode ?? topics[1]?.error?.contract;
+    if (code == null || (head !== "error" && head !== "host_fn_failed")) continue;
+    const cid = ev.event.contractId?.value
+      ? StellarSdk.StrKey.encodeContract(Buffer.from(ev.event.contractId.value))
+      : ev.event.contractId;
+    if (head === "error" && (!contractId || cid === contractId)) return Number(code);
+    if (head === "host_fn_failed") hostCode = Number(code);
+  }
+  return hostCode;
+}
+
+/** Denied spends for one agent: failed Horizon txs to its vault,
+ *  following Horizon pagination (next links, capped). The denial
+ *  code is decoded exactly from the tx's diagnostic events via RPC
+ *  (reasonSource "diagnostic"); only when RPC retention has dropped
+ *  the tx does it fall back to replaying check_spend simulation —
+ *  state may have moved since, so that code is labelled "replay". */
+export async function fetchDenials({ agent, contractId }, checkSpend,
+    { fetchImpl = fetch, getTransaction, maxPages = 5 } = {}) {
+  const records = [];
+  let url = `${HORIZON}/accounts/${agent}/transactions?include_failed=true&order=desc&limit=200`;
+  for (let page = 0; page < maxPages && url; page++) {
+    const res = await fetchImpl(url);
+    if (!res.ok) break;
+    const body = await res.json();
+    const batch = body._embedded?.records ?? [];
+    records.push(...batch);
+    url = batch.length ? (body._links?.next?.href ?? null) : null;
+  }
   const denials = [];
-  for (const rec of body._embedded?.records ?? []) {
+  for (const rec of records) {
     if (rec.successful) continue;
     const decoded = decodeFailedSpend(
       { envelopeXdr: rec.envelope_xdr, resultXdr: rec.result_xdr }, contractId);
     if (!decoded) continue;
-    let reason = decoded.errorCode ? DENY_REASONS[decoded.errorCode] : null;
+    let errorCode = decoded.errorCode;
+    let reasonSource = errorCode ? "diagnostic" : null;
+    if (!errorCode) {
+      try {
+        const got = getTransaction
+          ? await getTransaction(rec.hash)
+          : await rpc.getTransaction(rec.hash);
+        errorCode = extractContractErrorCode(
+          got?.diagnosticEventsXdr ?? got?.diagnosticEvents, contractId);
+        if (errorCode) reasonSource = "diagnostic";
+      } catch { /* RPC retention dropped it: replay below */ }
+    }
+    let reason = errorCode && DENY_REASONS[errorCode]
+      ? { errorCode, ...DENY_REASONS[errorCode] } : null;
     if (!reason) {
-      // Replay through check_spend simulation to recover the typed code.
       const replay = checkSpend
         ? await checkSpend(decoded.to, decoded.amount)
         : await replayDenial(agent, contractId, decoded.to, decoded.amount);
-      if (replay?.denied) reason = replay.denied;
+      if (replay?.denied) { reason = replay.denied; reasonSource = "replay"; }
     }
     denials.push({
-      ...decoded, txHash: rec.hash, ledger: rec.ledger,
-      at: rec.created_at, reason: reason ?? null,
+      ...decoded, errorCode: errorCode ?? reason?.errorCode ?? null,
+      txHash: rec.hash, ledger: rec.ledger,
+      at: rec.created_at, reason: reason ?? null, reasonSource,
     });
   }
   return denials.sort((a, b) => a.ledger - b.ledger);

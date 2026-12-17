@@ -74,7 +74,7 @@ test("live tools route to the vault and keep typed denials", async () => {
   assert.equal(queued.requestId, 7);
   const pending = body(await handleMessage(rpc("tools/call", {
     name: "tollgate_pending", arguments: {} }), deps));
-  assert.equal(pending[0].amountStroops, "20000000"); // BigInt -> string
+  assert.equal(pending.pending[0].amountStroops, "20000000"); // BigInt -> string
 });
 
 test("missing env config is a tool error, not a crash", async () => {
@@ -99,4 +99,28 @@ test("read-only vault can check but not spend", async () => {
     { to: "GM", amountXlm: "1" }, deps);
   assert.equal(spend.isError, true);
   assert.match(spend.content[0].text, /read-only/);
+});
+
+test("tools declare outputSchema + annotations; results are structured", async () => {
+  for (const t of TOOLS) {
+    assert.equal(t.outputSchema.type, "object", t.name);
+    assert.equal(typeof t.annotations.readOnlyHint, "boolean", t.name);
+  }
+  const byName = Object.fromEntries(TOOLS.map((t) => [t.name, t]));
+  assert.equal(byName.tollgate_simulate.annotations.readOnlyHint, true);
+  assert.equal(byName.tollgate_spend.annotations.destructiveHint, true);
+  const deps = { getVault: () => ({
+    checkSpend: async () => ({ ok: false, denied: {
+      errorCode: 14, code: "MERCHANT_CAP_EXCEEDED",
+      message: "sub-budget exceeded", fix: "pay a different merchant" } }),
+    spend: async () => ({ ok: true, hash: "abc", ledger: 1 }),
+  }) };
+  const denied = await callTool("tollgate_check_spend",
+    { to: "GM", amountXlm: "1" }, deps);
+  assert.equal(denied.isError, true); // business error, agent self-corrects
+  assert.equal(denied.structuredContent.denied.code, "MERCHANT_CAP_EXCEEDED");
+  assert.deepEqual(JSON.parse(denied.content[0].text), denied.structuredContent);
+  const ok = await callTool("tollgate_spend", { to: "GM", amountXlm: "1" }, deps);
+  assert.equal(ok.isError, undefined);
+  assert.equal(ok.structuredContent.hash, "abc");
 });

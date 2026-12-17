@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert";
-import { toStroops, fromStroops, DENY_REASONS } from "../src/vault.js";
+import * as StellarSdk from "@stellar/stellar-sdk";
+import { toStroops, fromStroops, DENY_REASONS, OwnerClient } from "../src/vault.js";
 test("stroops conversion is exact", () => {
   assert.equal(toStroops("1.5"), 15000000n);
   assert.equal(toStroops(2), 20000000n);
@@ -25,4 +26,35 @@ test("every contract error code has a machine-readable reason", () => {
   assert.equal(DENY_REASONS[16].code, "PENDING_NOT_FOUND");
   assert.equal(DENY_REASONS[17].code, "PENDING_EXPIRED");
   assert.equal(DENY_REASONS[18].code, "APPROVAL_QUEUE_FULL");
+});
+
+test("OwnerClient maps every owner method to its contract call", async () => {
+  const calls = [];
+  const owner = StellarSdk.Keypair.random();
+  const client = new OwnerClient({
+    contractId: "CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL",
+    ownerKeypair: owner,
+    invokeImpl: async (c) => { calls.push(c); return { ok: true, hash: "h" }; },
+  });
+  const merchant = StellarSdk.Keypair.random().publicKey();
+  await client.deposit("10"); await client.withdraw("1");
+  await client.setAllowlist([merchant]);
+  await client.addMerchant(merchant); await client.removeMerchant(merchant);
+  await client.updateLimits({ perTxCapXlm: "2", windowLimitXlm: "5",
+    maxTxsPerWindow: 20, expiresLedger: 999999, approvalThresholdXlm: "1" });
+  await client.pause(); await client.unpause(); await client.revoke();
+  await client.rotateAgent(StellarSdk.Keypair.random().publicKey());
+  await client.setMerchantCap(merchant, "1.5");
+  await client.approveSpend(3); await client.rejectSpend(4);
+  assert.deepEqual(calls.map((c) => c.method), [
+    "deposit", "withdraw", "set_allowlist", "add_merchant",
+    "remove_merchant", "update_limits", "pause", "unpause", "revoke",
+    "rotate_agent", "set_merchant_cap", "approve_spend", "reject_spend"]);
+  assert.ok(calls.every((c) => c.signer === owner));
+  // amounts are exact stroops i128, ids u64, limits u32 in place
+  assert.equal(StellarSdk.scValToNative(calls[0].args[0]), 100000000n);
+  assert.equal(StellarSdk.scValToNative(calls[5].args[2]), 20);
+  assert.equal(StellarSdk.scValToNative(calls[11].args[0]), 3n);
+  assert.throws(() => client.setAllowlist("nope"), /array/);
+  await assert.rejects(async () => client.deposit("1.00000001"), /7 decimals/);
 });

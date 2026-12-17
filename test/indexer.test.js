@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { decodeEvent, decodeFailedSpend, summarizeFleet } from "../src/indexer.js";
+import { decodeEvent, decodeFailedSpend, summarizeFleet, extractContractErrorCode, fetchDenials } from "../src/indexer.js";
 
 const MERCHANT = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
 const VAULT = "CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL";
@@ -185,4 +185,47 @@ test("summarizeFleet counts approvals and pending queue", () => {
   assert.equal(totals.approvalsRejected, 1);
   assert.equal(totals.pending, 1);
   assert.equal(vaults[0].pendingCount, 1);
+});
+
+// Real diagnostic event from testnet tx 852e7244…f976 (capped-agent
+// vault CCQMGGGO… denied #14 MERCHANT_CAP_EXCEEDED on-chain).
+const DIAG_ERROR_14 = "AAAAAAAAAAAAAAABoMMYzgB9/T58NvllQjcXV/e5NYj8xQnM0mqmHANN7g4AAAACAAAAAAAAAAIAAAAPAAAABWVycm9yAAAAAAAAAgAAAAAAAAAOAAAADgAAADZlc2NhbGF0aW5nIE9rKFNjRXJyb3JUeXBlOjpDb250cmFjdCkgZnJhbWUtZXhpdCB0byBFcnIAAA==";
+const DIAG_HOST_14 = "AAAAAAAAAAAAAAAAAAAAAgAAAAAAAAACAAAADwAAAA5ob3N0X2ZuX2ZhaWxlZAAAAAAAAgAAAAAAAAAOAAAAAQ==";
+const CAPPED = "CCQMGGGOAB672PT4G34WKQRXC5L7POJVRD6MKCOM2JVKMHADJXXA5QVD";
+
+test("extractContractErrorCode decodes the exact denial from diagnostics", () => {
+  assert.equal(extractContractErrorCode([DIAG_ERROR_14, DIAG_HOST_14], CAPPED), 14);
+  assert.equal(extractContractErrorCode([DIAG_HOST_14], CAPPED), 14); // host mirror
+  assert.equal(extractContractErrorCode([DIAG_ERROR_14], VAULT), null); // other vault
+  assert.equal(extractContractErrorCode([], CAPPED), null);
+  assert.equal(extractContractErrorCode(["garbage"], CAPPED), null);
+});
+
+test("fetchDenials follows Horizon pagination and labels reason source", async () => {
+  const agent = StellarSdk.Keypair.random();
+  const mkTx = () => new StellarSdk.TransactionBuilder(
+    new StellarSdk.Account(agent.publicKey(), "1"),
+    { fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET },
+  ).addOperation(new StellarSdk.Contract(CAPPED).call(
+    "spend", StellarSdk.Address.fromString(MERCHANT).toScVal(),
+    StellarSdk.nativeToScVal(10000000n, { type: "i128" }),
+  )).setTimeout(60).build().toXDR();
+  const rec = (hash, ledger) => ({ successful: false, hash, ledger,
+    created_at: "2026-12-17T00:00:00Z", envelope_xdr: mkTx(), result_xdr: null });
+  const pages = [
+    { _embedded: { records: [rec("aa", 10)] },
+      _links: { next: { href: "https://horizon.test/page2" } } },
+    { _embedded: { records: [rec("bb", 9)] }, _links: {} },
+  ];
+  let i = 0;
+  const denials = await fetchDenials(
+    { agent: agent.publicKey(), contractId: CAPPED }, null, {
+      fetchImpl: async () => ({ ok: true, json: async () => pages[i++] }),
+      getTransaction: async () => ({ diagnosticEventsXdr: [DIAG_ERROR_14] }),
+    });
+  assert.equal(denials.length, 2); // second page reached
+  assert.deepEqual(denials.map((d) => d.ledger), [9, 10]);
+  assert.ok(denials.every((d) => d.errorCode === 14
+    && d.reason.code === "MERCHANT_CAP_EXCEEDED"
+    && d.reasonSource === "diagnostic"));
 });

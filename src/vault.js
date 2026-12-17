@@ -259,3 +259,76 @@ export class VaultClient {
 export const explorerTx = (h) => `https://stellar.expert/explorer/testnet/tx/${h}`;
 export const explorerContract = (id) =>
   `https://stellar.expert/explorer/testnet/contract/${id}`;
+
+/** Owner-side client: every owner method of the policy vault behind
+ *  one object, so owners (and the approval notifier / dashboard) do
+ *  not hand-roll invoke() calls. The owner key never spends: it sets
+ *  policy, funds/withdraws, rotates the agent, and decides queued
+ *  large spends. Every method returns {ok:true,hash,ledger} or
+ *  {ok:false,denied:{errorCode,code,message,fix}} — a policy denial
+ *  is a structured answer, never an exception. invokeImpl is
+ *  injectable for tests. */
+export class OwnerClient {
+  constructor({ contractId, ownerKeypair, invokeImpl = invoke }) {
+    this.contractId = contractId;
+    this.ownerKeypair = ownerKeypair;
+    this.invokeImpl = invokeImpl;
+  }
+
+  #call(method, args) {
+    return this.invokeImpl({
+      contractId: this.contractId, method, args, signer: this.ownerKeypair,
+    });
+  }
+
+  deposit(amountXlm) { return this.#call("deposit", [i128(toStroops(amountXlm))]); }
+  withdraw(amountXlm) { return this.#call("withdraw", [i128(toStroops(amountXlm))]); }
+
+  /** Replace the whole allowlist (deduped on-chain, max 64; a
+   *  self-dealing entry anywhere rejects the whole list #13). */
+  setAllowlist(merchants) {
+    if (!Array.isArray(merchants)) throw new Error("merchants must be an array of addresses");
+    return this.#call("set_allowlist", [
+      StellarSdk.nativeToScVal(merchants.map((m) => StellarSdk.Address.fromString(m)), { type: "address" }),
+    ]);
+  }
+  addMerchant(merchant) { return this.#call("add_merchant", [addr(merchant)]); }
+  removeMerchant(merchant) { return this.#call("remove_merchant", [addr(merchant)]); }
+
+  /** Update caps/threshold/expiry atomically. approvalThresholdXlm
+   *  "0" disables the approval tier. Invalid combos deny #10. */
+  updateLimits({ perTxCapXlm, windowLimitXlm, maxTxsPerWindow,
+                 expiresLedger, approvalThresholdXlm }) {
+    const u32 = (v) => StellarSdk.nativeToScVal(v, { type: "u32" });
+    return this.#call("update_limits", [
+      i128(toStroops(perTxCapXlm)), i128(toStroops(windowLimitXlm)),
+      u32(maxTxsPerWindow), u32(expiresLedger),
+      i128(toStroops(approvalThresholdXlm)),
+    ]);
+  }
+
+  pause() { return this.#call("pause", []); }
+  unpause() { return this.#call("unpause", []); }
+  /** One-way: a revoked vault cannot be un-revoked, even by rotating
+   *  the agent key. Funds stay withdrawable by the owner. */
+  revoke() { return this.#call("revoke", []); }
+
+  rotateAgent(newAgent) { return this.#call("rotate_agent", [addr(newAgent)]); }
+  setMerchantCap(merchant, capXlm) {
+    return this.#call("set_merchant_cap", [addr(merchant), i128(toStroops(capXlm))]);
+  }
+  approveSpend(id) {
+    return this.#call("approve_spend", [StellarSdk.nativeToScVal(BigInt(id), { type: "u64" })]);
+  }
+  rejectSpend(id) {
+    return this.#call("reject_spend", [StellarSdk.nativeToScVal(BigInt(id), { type: "u64" })]);
+  }
+
+  /** Pending approval queue via simulation (no signing). */
+  getPending() {
+    return getPending({
+      contractId: this.contractId,
+      sourceAccount: this.ownerKeypair.publicKey(),
+    });
+  }
+}
