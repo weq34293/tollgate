@@ -1280,3 +1280,243 @@ fn constructor_rejects_agent_equals_token() {
          2 * XLM, 5 * XLM, 100u32, 3u32, 0u32, 0i128),
     );
 }
+
+// ---- Audit additions (2026-12-18): overflow / auth / state machine ----
+
+#[test]
+fn decayed_prev_exact_for_absurd_limits_no_panic_no_false_deny() {
+    // Owner-set absurd limits must deny-or-pass exactly, never panic
+    // (overflow-checks = true in release) and never saturate-deny a
+    // spend that is inside the decayed budget.
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| l.sequence_number = 1_000);
+    let owner = Address::generate(&env);
+    let agent = Address::generate(&env);
+    let merchant = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(owner.clone());
+    let huge = i128::MAX / 2;
+    StellarAssetClient::new(&env, &sac.address()).mint(&owner, &(huge + 100));
+    let vault_id = env.register(
+        PolicyVault,
+        (owner.clone(), agent, sac.address(), huge, huge, 100u32, 0u32, 0u32, 0i128),
+    );
+    let vault = PolicyVaultClient::new(&env, &vault_id);
+    vault.deposit(&(huge + 100));
+    vault.add_merchant(&merchant);
+    vault.spend(&merchant, &huge); // whole window in one spend
+    // Halfway through the next window: decayed prev is exactly
+    // ceil(huge / 2). The old checked_mul(huge, 50) overflowed and
+    // saturated to i128::MAX, false-denying everything.
+    env.ledger().with_mut(|l| l.sequence_number = 1_150);
+    assert_eq!(vault.window_state().effective_spent, (huge + 1) / 2);
+    assert_eq!(
+        vault.merchant_window_state(&merchant).effective_spent,
+        (huge + 1) / 2
+    );
+    assert_eq!(vault.check_spend(&merchant, &1), ());
+    // One ledger before the window ends (remaining = 1): the old
+    // (prev * 1 + w - 1) / w overflowed i128 and panicked.
+    env.ledger().with_mut(|l| l.sequence_number = 1_199);
+    assert_eq!(vault.window_state().effective_spent, (huge + 99) / 100);
+    vault.spend(&merchant, &1);
+}
+
+#[test]
+fn constructor_requires_owner_auth() {
+    // A vault asserting `owner` must not deploy without the owner's
+    // authorization: otherwise anyone can create a vault naming a
+    // victim as owner (agent = attacker) and phish a deposit into it.
+    // Deploy scripts already source the tx from the owner account, so
+    // this costs the legitimate flow nothing.
+    let env = Env::default();
+    env.ledger().with_mut(|l| l.sequence_number = 1_000);
+    let owner = Address::generate(&env);
+    let agent = Address::generate(&env);
+    env.mock_all_auths();
+    let sac = env.register_stellar_asset_contract_v2(owner.clone());
+    let args = (
+        owner.clone(),
+        agent.clone(),
+        sac.address(),
+        2 * XLM,
+        5 * XLM,
+        100u32,
+        3u32,
+        0u32,
+        0i128,
+    );
+    let vault_id = env.register(PolicyVault, args);
+    // testutils `register` mocks constructor auth (SDK docs), so it
+    // cannot prove enforcement; what it does record is which
+    // authorizations the constructor demanded. On-chain, the deploy
+    // host function enforces exactly these entries, so demanding the
+    // owner's here is what makes an unauthorized deploy fail there.
+    use soroban_sdk::{testutils::AuthorizedFunction, Symbol};
+    let demanded_owner = env.auths().iter().any(|(addr, invocation)| {
+        *addr == owner
+            && matches!(
+                &invocation.function,
+                AuthorizedFunction::Contract((contract, name, _))
+                    if *contract == vault_id
+                        && *name == Symbol::new(&env, "__constructor")
+            )
+    });
+    assert!(demanded_owner, "constructor must require owner auth");
+}
+
+#[test]
+fn window_reads_do_not_panic_if_ledger_before_window_start() {
+    // Unreachable on a monotonic chain; defensive: decay arithmetic
+    // must stay total (conservative full-prev) instead of underflowing
+    // the u32 ledger subtraction.
+    let f = setup();
+    f.vault.spend(&f.merchant, &XLM);
+    f.env.ledger().with_mut(|l| l.sequence_number = 900);
+    assert_eq!(f.vault.window_state().effective_spent, XLM);
+    assert_eq!(f.vault.check_spend(&f.merchant, &XLM), ());
+}
+
+#[test]
+fn tx_count_saturates_instead_of_panicking() {
+    // tx_count is the one execute_spend accumulator not bounded by a
+    // validated limit (max_txs = 0 means unlimited). Saturate rather
+    // than panic after u32::MAX spends in one window.
+    let f = setup();
+    f.vault.update_limits(&(2 * XLM), &(5 * XLM), &0, &0, &0);
+    f.env.as_contract(&f.vault_id, || {
+        f.env.storage().instance().set(
+            &DataKey::Window,
+            &WindowState {
+                window_start_ledger: 1_000,
+                spent: 0,
+                prev_spent: 0,
+                tx_count: u32::MAX,
+                prev_tx_count: 0,
+                effective_spent: 0,
+            },
+        );
+    });
+    f.vault.spend(&f.merchant, &XLM);
+    assert_eq!(f.vault.window_state().tx_count, u32::MAX);
+    assert_eq!(f.token.balance(&f.merchant), XLM);
+}
+
+#[test]
+fn auth_matrix_owner_entries_reject_agent_and_vice_versa() {
+    use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+    let f = setup();
+    let new_agent = Address::generate(&f.env);
+    // Agent auth only: every owner entry must fail authorization.
+    let owner_calls: [(&str, Vec<Val>); 5] = [
+        ("withdraw", vec![&f.env, XLM.into_val(&f.env)]),
+        ("deposit", vec![&f.env, XLM.into_val(&f.env)]),
+        ("revoke", vec![&f.env]),
+        (
+            "rotate_agent",
+            vec![&f.env, new_agent.clone().into_val(&f.env)],
+        ),
+        (
+            "update_limits",
+            vec![
+                &f.env,
+                (2 * XLM).into_val(&f.env),
+                (5 * XLM).into_val(&f.env),
+                3u32.into_val(&f.env),
+                0u32.into_val(&f.env),
+                0i128.into_val(&f.env),
+            ],
+        ),
+    ];
+    for (fn_name, args) in owner_calls.iter() {
+        f.env.mock_auths(&[MockAuth {
+            address: &f.agent,
+            invoke: &MockAuthInvoke {
+                contract: &f.vault_id,
+                fn_name,
+                args: args.clone(),
+                sub_invokes: &[],
+            },
+        }]);
+        let denied = match *fn_name {
+            "withdraw" => f.vault.try_withdraw(&XLM).is_err(),
+            "deposit" => f.vault.try_deposit(&XLM).is_err(),
+            "revoke" => f.vault.try_revoke().is_err(),
+            "rotate_agent" => f.vault.try_rotate_agent(&new_agent).is_err(),
+            _ => f
+                .vault
+                .try_update_limits(&(2 * XLM), &(5 * XLM), &3, &0, &0)
+                .is_err(),
+        };
+        assert!(denied, "{fn_name} must reject agent-only auth");
+    }
+    // Owner auth only: agent entries must fail authorization.
+    f.env.mock_auths(&[MockAuth {
+        address: &f.owner,
+        invoke: &MockAuthInvoke {
+            contract: &f.vault_id,
+            fn_name: "spend",
+            args: vec![
+                &f.env,
+                f.merchant.clone().into_val(&f.env),
+                XLM.into_val(&f.env),
+            ],
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(f.vault.try_spend(&f.merchant, &XLM).is_err());
+    // Nothing changed; the real parties still work.
+    f.env.mock_all_auths();
+    assert!(!f.vault.get_policy().revoked);
+    assert_eq!(f.vault.get_policy().agent, f.agent);
+    assert_eq!(f.vault.vault_balance(), 20 * XLM);
+    f.vault.spend(&f.merchant, &XLM);
+}
+
+#[test]
+fn expired_vault_blocks_queue_but_owner_cleanup_and_revival_work() {
+    let f = setup_approval();
+    let id = f.vault.request_spend(&f.merchant, &(2 * XLM));
+    f.vault
+        .update_limits(&(2 * XLM), &(5 * XLM), &3, &1_050, &XLM);
+    f.env.ledger().with_mut(|l| l.sequence_number = 1_051);
+    // Expired: approve and fresh requests deny #3, request stays queued.
+    assert_eq!(
+        f.vault.try_approve_spend(&id),
+        Err(Ok(Error::Expired))
+    );
+    assert_eq!(
+        f.vault.try_request_spend(&f.merchant, &(2 * XLM)),
+        Err(Ok(Error::Expired))
+    );
+    assert_eq!(f.vault.get_pending().len(), 1);
+    // Owner cleanup (reject, withdraw) still works while expired.
+    f.vault.reject_spend(&id);
+    f.vault.withdraw(&XLM);
+    // Owner extending expiry revives spending (expiry is not revoke).
+    f.vault.update_limits(&(2 * XLM), &(5 * XLM), &3, &0, &XLM);
+    f.vault.spend(&f.merchant, &XLM);
+}
+
+#[test]
+fn revoked_vault_owner_ops_cannot_resurrect_spending() {
+    let f = setup();
+    f.vault.revoke();
+    // Every owner knob still turns, none un-revokes.
+    f.vault.unpause();
+    f.vault.update_limits(&(2 * XLM), &(5 * XLM), &3, &0, &0);
+    f.vault.add_merchant(&f.stranger);
+    f.vault.set_merchant_cap(&f.merchant, &XLM);
+    f.vault.deposit(&XLM);
+    assert_eq!(
+        f.vault.try_spend(&f.merchant, &XLM),
+        Err(Ok(Error::Revoked))
+    );
+    assert_eq!(
+        f.vault.try_request_spend(&f.merchant, &XLM),
+        Err(Ok(Error::Revoked))
+    );
+    // Owner can still take everything back.
+    f.vault.withdraw(&(21 * XLM));
+    assert_eq!(f.vault.vault_balance(), 0);
+}

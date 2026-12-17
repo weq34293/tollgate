@@ -78,8 +78,8 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   (capped-agent; merchant cap 1.5 < per-tx cap 2, so it is isolatable
   at any time) and #15 over-threshold (approval-agent) denials.
   Vaults without a guard SKIP, never fake-PASS),
-  `npm test` (81 JS tests), `cd contracts/policy-vault && cargo test`
-  (48 contract tests),
+  `npm test` (92 JS tests), `cd contracts/policy-vault && cargo test`
+  (55 contract tests),
   `bash scripts/deploy-approval.sh` (fresh approval vault + full
   request/approve/reject run), `bash scripts/deploy-testnet.sh` (fresh
   vault + full enforcement run), `npm run dashboard`,
@@ -138,8 +138,8 @@ Rust contract (SDK 30, no_std, ledger-based windows, state-before-transfer,
 parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
-key rotation), 48 contract
-tests + 81 JS tests (incl. MCP server, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check), exact stroops
+key rotation), 55 contract
+tests + 92 JS tests (incl. MCP server, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check), exact stroops
 conversion, zero-dependency dashboard/MCP server, reproducible
 toolchain script, SECURITY.md trust model, honest comparison table
 (docs/COMPARISON.md) incl. where Tollgate is behind, honest notes on

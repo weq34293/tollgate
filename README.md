@@ -239,10 +239,10 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # rolls (see top of README; #14 denial tx is
                             # in "Live on Stellar testnet"). SKIP, never
                             # fake PASS
-npm test                    # 81 JS tests: stroops, simulator+fuzz, recommender, indexer, notifier, scenarios, MCP
+npm test                    # 92 JS tests: stroops, simulator+fuzz+contract-parity, recommender, indexer, notifier, scenarios, MCP
 npm run scenarios           # three owner scenarios replayed offline (above)
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
-cd contracts/policy-vault && cargo test   # 48 contract tests
+cd contracts/policy-vault && cargo test   # 55 contract tests
 cd ../.. && bash scripts/deploy-approval.sh # approval-queue demo (above)
 bash scripts/deploy-testnet.sh  # deploy + enforcement demo
 TOLLGATE_KEEP_LIVE=1 bash scripts/deploy-testnet.sh

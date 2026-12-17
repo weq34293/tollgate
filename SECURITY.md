@@ -23,6 +23,9 @@ starting point.
 - Self-dealing is denied on-chain (#13): the agent cannot pay itself,
   the owner, the vault, or the token contract, and none of them can
   be allowlisted.
+- Deployment requires the owner's auth (`__constructor` calls
+  `owner.require_auth()`), so nobody can deploy a look-alike vault
+  naming a victim as owner and an attacker as agent.
 
 ## Known limits
 
@@ -33,6 +36,12 @@ starting point.
   evidence, not traction claims.
 - Policy changes are owner-only and take effect immediately; a cap
   set or lowered mid-window counts what was already spent.
+- Storage TTL: instance and per-merchant entries are extended ~30
+  days on writes. A vault (or one merchant bucket) idle longer than
+  that archives **fail-closed** — the host errors instead of silently
+  dropping a cap — and anyone can restore the entry, but clients do
+  not yet automate restore, so it surfaces as unavailability, not a
+  typed denial.
 
 ## Reporting
 

@@ -220,9 +220,11 @@ fn bump_ttl(env: &Env) {
 
 /// Decayed share of a previous window's total: linear decay across the
 /// current window, rounding up (conservative: never under-counts by a
-/// stroop). Overflow saturates to i128::MAX, which denies. Shared by
-/// the global window and every per-merchant bucket so the two can
-/// never drift apart.
+/// stroop). Exact for every i128 prev_spent (divide before multiply:
+/// prev/w*remaining <= prev, and the remainder term is < w^2), so an
+/// absurd owner-set limit neither panics on overflow nor saturates
+/// into a false denial. Shared by the global window and every
+/// per-merchant bucket so the two can never drift apart.
 fn decayed_prev(
     env: &Env,
     policy: &Policy,
@@ -230,13 +232,20 @@ fn decayed_prev(
     prev_spent: i128,
 ) -> i128 {
     let w = policy.window_ledgers as i128;
-    let elapsed =
-        (env.ledger().sequence() - window_start_ledger).min(policy.window_ledgers) as i128;
+    // saturating_sub: window_start > now is unreachable on a monotonic
+    // chain, but decay must stay total (full prev counts) if it ever
+    // happened, not underflow-panic.
+    let elapsed = env
+        .ledger()
+        .sequence()
+        .saturating_sub(window_start_ledger)
+        .min(policy.window_ledgers) as i128;
     let remaining = w - elapsed;
-    match prev_spent.checked_mul(remaining) {
-        Some(n) => (n + w - 1) / w,
-        None => i128::MAX,
-    }
+    // ceil(prev_spent * remaining / w), prev_spent >= 0 by construction
+    // (only validated positive amounts are ever recorded).
+    let whole = prev_spent / w * remaining;
+    let rem = prev_spent % w;
+    whole + (rem * remaining + w - 1) / w
 }
 
 /// Roll one weighted two-bucket window to the current ledger, returning
@@ -352,7 +361,11 @@ fn rolled_merchant_window(
 
 fn effective_tx_count(env: &Env, policy: &Policy, window: &WindowState) -> u32 {
     let w = policy.window_ledgers as u64;
-    let elapsed = (env.ledger().sequence() - window.window_start_ledger).min(policy.window_ledgers) as u64;
+    let elapsed = env
+        .ledger()
+        .sequence()
+        .saturating_sub(window.window_start_ledger)
+        .min(policy.window_ledgers) as u64;
     let remaining = w - elapsed;
     let decayed_prev = (window.prev_tx_count as u64 * remaining + w - 1) / w;
     window.tx_count.saturating_add(decayed_prev as u32)
@@ -462,7 +475,11 @@ fn execute_spend(
     mut merchant_window: MerchantWindowState,
 ) {
     window.spent += amount;
-    window.tx_count += 1;
+    // Saturating: tx_count is not bounded by a validated limit when
+    // max_txs_per_window = 0; panic after u32::MAX spends would brick
+    // spending until the window rolls (velocity checks still deny
+    // correctly against the saturated count when a cap is set).
+    window.tx_count = window.tx_count.saturating_add(1);
     env.storage().instance().set(&DataKey::Window, &window);
     // Record into the merchant bucket whether or not a cap is set
     // right now: a cap set/lowered later this window must count
@@ -505,6 +522,14 @@ impl PolicyVault {
         expires_ledger: u32,
         approval_threshold: i128,
     ) -> Result<(), Error> {
+        // The named owner must authorize the vault's creation: without
+        // this anyone could deploy a vault naming a victim as owner
+        // (agent = attacker) and phish a deposit into it, and indexers
+        // could not trust that a vault's owner ever consented to it.
+        // The legitimate flow is unaffected (deployer == owner, whose
+        // source-account auth is implicit; a third-party deployer needs
+        // the owner's co-signature, which is the point).
+        owner.require_auth();
         if per_tx_cap <= 0
             || window_limit < per_tx_cap
             || window_ledgers == 0
