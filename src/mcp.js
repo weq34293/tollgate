@@ -1,8 +1,9 @@
 // Tollgate as an MCP server: the agent-native surface for the policy
 // vault. An MCP client (Claude Code, Cursor, any agent runtime) gets
-// five tools — simulate a policy offline, dry-run a spend against the
-// live contract, spend, queue a large spend for owner approval, and
-// read the pending queue. Every denial comes back as the same typed
+// six tools — simulate a policy offline, recommend a policy from
+// labelled traffic offline, dry-run a spend against the live
+// contract, spend, queue a large spend for owner approval, and read
+// the pending queue. Every denial comes back as the same typed
 // {code, message, fix} the contract returns, so the calling agent can
 // self-correct (split, reroute, queue, stop) instead of guessing.
 //
@@ -15,12 +16,14 @@
 //   TOLLGATE_AGENT_PUBLIC   agent public key (G…) instead of the
 //                           secret: read-only check/pending against
 //                           the live vault, no secret anywhere
-// tollgate_simulate needs neither and works fully offline.
+// tollgate_simulate and tollgate_recommend need neither and work
+// fully offline.
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { VaultClient } from "./vault.js";
 import { simulate } from "./simulate.js";
+import { recommendPolicy } from "./recommend.js";
 
 // outputSchema + structuredContent (MCP spec): structured clients get
 // machine-readable answers; the text block carries the same JSON for
@@ -46,6 +49,36 @@ const SPEND_RESULT_SCHEMA = {
     denied: DENIED_SCHEMA,
     error: { type: "string" },
   },
+};
+// recommendPolicy emits policy amounts as a number when that
+// round-trips exactly, else an exact decimal string (1 stroop), so
+// the output schema says number|string rather than pretending.
+const amountOut = { type: ["number", "string"], description: "XLM decimal" };
+const POLICY_OUT_SCHEMA = {
+  type: "object",
+  required: ["perTxCap", "windowLimit", "windowLedgers", "allowlist"],
+  properties: {
+    perTxCap: amountOut, windowLimit: amountOut,
+    windowLedgers: { type: "number" },
+    maxTxsPerWindow: { type: "number" },
+    approvalThreshold: amountOut,
+    allowlist: { type: "array", items: { type: "string" } },
+    merchantCaps: { type: "object", additionalProperties: amountOut },
+    startLedger: { type: "number" }, expiresLedger: { type: "number" },
+    owner: { type: "string" }, agent: { type: "string" },
+    vault: { type: "string" }, token: { type: "string" },
+  },
+};
+const METRICS_SCHEMA = {
+  legitAllowed: { type: "number" }, legitDenied: { type: "number" },
+  legitApprovalQueued: { type: "number" }, legitTotal: { type: "number" },
+  legitAllowedAmount: { type: "number", description: "XLM" },
+  legitApprovalQueuedAmount: { type: "number", description: "XLM" },
+  legitPassRate: { type: "number" },
+  attackAllowed: { type: "number" }, attackDenied: { type: "number" },
+  attackApprovalQueued: { type: "number" }, attackTotal: { type: "number" },
+  attackAllowedAmount: { type: "number", description: "XLM the attack lands" },
+  score: { type: "number" },
 };
 const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const writes = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
@@ -188,6 +221,122 @@ export const TOOLS = [
     },
     inputSchema: { type: "object", properties: {} },
   },
+  {
+    name: "tollgate_recommend",
+    description:
+      "Offline policy recommender: derive a vault policy from labelled " +
+      "traffic (kind legit|attack; no kind = legit) instead of " +
+      "hand-tuning caps. Searches candidate per-tx caps, window limits, " +
+      "approval thresholds and merchant sub-budgets, scoring each with " +
+      "the contract's exact check order; attack-only merchants are " +
+      "never allowlisted. Returns {policy, report} — policy feeds " +
+      "tollgate_simulate directly. No keys, no network. Use before " +
+      "funding a vault to answer 'what policy should this agent get?'",
+    annotations: readOnly,
+    outputSchema: {
+      type: "object",
+      required: ["policy", "report"],
+      properties: {
+        policy: POLICY_OUT_SCHEMA,
+        report: {
+          type: "object",
+          required: ["legitAllowed", "legitTotal", "attackAllowedAmount",
+                     "score", "candidatesEvaluated", "allowlist",
+                     "excludedMerchants", "attackOnlyMerchants",
+                     "lockdown", "notes"],
+          properties: {
+            ...METRICS_SCHEMA,
+            candidatesEvaluated: { type: "number" },
+            candidateCounts: { type: "object",
+              additionalProperties: { type: "number" } },
+            allowlist: { type: "array", items: { type: "string" } },
+            excludedMerchants: { type: "array", items: { type: "string" } },
+            attackOnlyMerchants: { type: "array", items: { type: "string" } },
+            lockdown: { type: "boolean" },
+            maxAttackLoss: { type: ["number", "null"], description: "XLM" },
+            weights: {
+              type: "object",
+              properties: {
+                attackWeight: { type: "number" },
+                approvalFriction: { type: "number" },
+                countWeight: { type: "number" },
+              },
+            },
+            baseline: {
+              type: ["object", "null"],
+              properties: {
+                policy: POLICY_OUT_SCHEMA, ...METRICS_SCHEMA,
+                feasible: { type: "boolean" },
+                eligible: { type: "boolean" },
+              },
+            },
+            notes: { type: "array", items: { type: "string" } },
+          },
+        },
+      },
+    },
+    inputSchema: {
+      type: "object",
+      required: ["traffic"],
+      properties: {
+        traffic: {
+          type: "array",
+          description: "labelled payments; kind omitted = legit",
+          items: {
+            type: "object",
+            required: ["to", "amount", "ledger"],
+            properties: {
+              to: { type: "string" },
+              amount: { type: "string", description: "XLM decimal" },
+              ledger: { type: "number" },
+              kind: { type: "string", enum: ["legit", "attack"] },
+              label: { type: "string" },
+            },
+          },
+        },
+        options: {
+          type: "object",
+          properties: {
+            windowLedgers: { type: "number",
+              description: "rolling-window length in ledgers (default 17280)" },
+            maxAttackLoss: { type: "string",
+              description: "hard cap on attack amount allowed, XLM decimal" },
+            attackWeight: { type: "number",
+              description: "penalty per XLM stolen (default 2)" },
+            approvalFriction: { type: "number",
+              description: "discount on queued legit amount, 0..1 (default 0.1)" },
+            countWeight: { type: "number",
+              description: "bonus per legit payment allowed (default 0.01)" },
+            maxTxsPerWindow: { type: "number",
+              description: "velocity limit; 0 disables (default: max legit count per window)" },
+            baselinePolicy: {
+              type: "object",
+              description: "hand-tuned policy to beat / compare against",
+              required: ["perTxCap", "windowLimit"],
+              properties: {
+                perTxCap: { type: "string", description: "XLM decimal" },
+                windowLimit: { type: "string", description: "XLM decimal" },
+                windowLedgers: { type: "number" },
+                maxTxsPerWindow: { type: "number" },
+                approvalThreshold: { type: "string", description: "XLM decimal" },
+                allowlist: { type: "array", items: { type: "string" } },
+                merchantCaps: { type: "object",
+                  description: "address -> sub-budget XLM" },
+                startLedger: { type: "number" },
+                expiresLedger: { type: "number" },
+                agent: { type: "string" }, owner: { type: "string" },
+                vault: { type: "string" }, token: { type: "string" },
+              },
+            },
+            startLedger: { type: "number" },
+            expiresLedger: { type: "number" },
+            owner: { type: "string" }, agent: { type: "string" },
+            vault: { type: "string" }, token: { type: "string" },
+          },
+        },
+      },
+    },
+  },
 ];
 
 const text = (obj, isError = false) => ({
@@ -212,7 +361,7 @@ export function vaultFromEnv(env = process.env) {
       "set TOLLGATE_VAULT (policy-vault contract id) and " +
       "TOLLGATE_AGENT_SECRET (agent secret key), or " +
       "TOLLGATE_AGENT_PUBLIC for read-only check/pending — " +
-      "tollgate_simulate works without them");
+      "tollgate_simulate and tollgate_recommend work without them");
   }
   const vault = new VaultClient({
     contractId,
@@ -232,6 +381,12 @@ export async function callTool(name, args = {}, deps = {}) {
     switch (name) {
       case "tollgate_simulate":
         return text(jsonSafe(simulate(args.policy, args.traffic)));
+      case "tollgate_recommend": {
+        if (args.options != null
+            && (typeof args.options !== "object" || Array.isArray(args.options)))
+          throw new Error("options must be an object");
+        return text(jsonSafe(recommendPolicy(args.traffic, args.options ?? {})));
+      }
       case "tollgate_check_spend":
         return result(jsonSafe(await getVault().checkSpend(args)));
       case "tollgate_spend":

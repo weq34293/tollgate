@@ -372,10 +372,15 @@ export function recommendPolicy(traffic, options = {}) {
     ? { policy: baselinePolicy, meta: baselineMeta,
         metrics: evaluate(baselinePolicy, items, ctx) }
     : null;
-  // A baseline that allowlists an attack-only merchant (or breaks the
-  // loss cap) is reported but never recommended.
+  // A baseline that breaks the loss cap, or whose allowlist names
+  // anyone the grid itself would never allowlist — an attack-only or
+  // unseen merchant, an identity address, duplicates, or more than
+  // the on-chain 64 — is reported but never recommended.
   const baselineEligible = !!baseline && baseline.metrics.feasible
-    && !baselineMeta.allowlist.some((a) => attackOnlyMerchants.includes(a));
+    && baselineMeta.allowlist.length <= MAX_ALLOWLIST
+    && new Set(baselineMeta.allowlist).size === baselineMeta.allowlist.length
+    && baselineMeta.allowlist.every(
+      (a) => legitByMerchant.has(a) && !identity.has(a));
 
   const pool = [];
   let candidateCounts = { perTxCap: 0, windowLimit: 0, approvalThreshold: 0, merchantCapProfiles: 0 };

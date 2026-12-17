@@ -100,7 +100,9 @@ approval requests pushed to Slack/Discord (`npm run notify`).
 MCP client: `tollgate_simulate` (offline policy backtest, no keys),
 `tollgate_check_spend` (dry-run against the live contract),
 `tollgate_spend`, `tollgate_request_spend` (queue for owner approval),
-`tollgate_pending`. Config is two env vars — `TOLLGATE_VAULT` +
+`tollgate_pending`, and `tollgate_recommend` (offline: labelled
+legit/attack traffic in, grid-searched policy + report out, no keys).
+Config is two env vars — `TOLLGATE_VAULT` +
 `TOLLGATE_AGENT_SECRET`, or `TOLLGATE_AGENT_PUBLIC` for read-only
 check/pending against the live vault with no secret anywhere:
 
@@ -237,7 +239,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # rolls (see top of README; #14 denial tx is
                             # in "Live on Stellar testnet"). SKIP, never
                             # fake PASS
-npm test                    # 76 JS tests: stroops, simulator+fuzz, recommender, indexer, notifier, scenarios, MCP
+npm test                    # 81 JS tests: stroops, simulator+fuzz, recommender, indexer, notifier, scenarios, MCP
 npm run scenarios           # three owner scenarios replayed offline (above)
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
 cd contracts/policy-vault && cargo test   # 48 contract tests
@@ -248,7 +250,7 @@ TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run vault-demo
 TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run x402-demo
 bash scripts/deploy-fleet.sh  # 5-agent fleet: XLM + USDC + sub-budget + approval, denials on-chain
 npm run dashboard           # http://localhost:4020 (fleet, live-indexed)
-npm run mcp                 # MCP stdio server (simulate/check/spend/request/pending)
+npm run mcp                 # MCP stdio server (simulate/recommend/check/spend/request/pending)
 npm run notify -- --once    # approval notifier: one poll of the live vault
 npm run notify -- --once --vault C… --vault C…
                             # watch several vaults in one process
@@ -320,7 +322,7 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   allowlist; the report shows the hand-tuned baseline it beat (on the
   API-credits scenario plus drain traffic: 17/17 legit through, 0 attack
   loss, vs baseline 16/17 with 0.2 leaked). Deterministic, offline.
-- `src/mcp.js` — MCP stdio server (simulate/check/spend/request/pending; read-only public-key mode; outputSchema + structuredContent, denials as isError).
+- `src/mcp.js` — MCP stdio server (simulate/recommend/check/spend/request/pending; read-only public-key mode; outputSchema + structuredContent, denials as isError).
 - `demo/x402-merchant.js` — 402 paid API settled through the vault:
   quote → policy-checked on-chain spend → retry with tx proof → resource.
 - `src/indexer.js` — event indexer: Soroban spend + owner audit events

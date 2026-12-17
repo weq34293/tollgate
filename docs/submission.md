@@ -78,7 +78,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   (capped-agent; merchant cap 1.5 < per-tx cap 2, so it is isolatable
   at any time) and #15 over-threshold (approval-agent) denials.
   Vaults without a guard SKIP, never fake-PASS),
-  `npm test` (76 JS tests), `cd contracts/policy-vault && cargo test`
+  `npm test` (81 JS tests), `cd contracts/policy-vault && cargo test`
   (48 contract tests),
   `bash scripts/deploy-approval.sh` (fresh approval vault + full
   request/approve/reject run), `bash scripts/deploy-testnet.sh` (fresh
@@ -96,7 +96,8 @@ Tiered autonomy is the product shape owners actually want: the agent
 runs free on small payments and a human signs off on large ones, with
 both tiers enforced by the same contract — not by agent-side code.
 Agent-native surface: `npm run mcp` serves simulate / check / spend /
-request / pending as MCP tools (zero-dependency stdio JSON-RPC), with
+request / pending / recommend (offline policy search from labelled
+traffic) as MCP tools (zero-dependency stdio JSON-RPC), with
 a read-only mode (agent public key only) live-smoked against the
 approval vault — a 2 XLM check returns the contract's typed #15
 denial, no secret involved.
@@ -138,7 +139,7 @@ parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
 key rotation), 48 contract
-tests + 76 JS tests (incl. MCP server, 400-group simulator fuzz, policy recommender), exact stroops
+tests + 81 JS tests (incl. MCP server, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check), exact stroops
 conversion, zero-dependency dashboard/MCP server, reproducible
 toolchain script, SECURITY.md trust model, honest comparison table
 (docs/COMPARISON.md) incl. where Tollgate is behind, honest notes on
