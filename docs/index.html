@@ -38,17 +38,17 @@ read-only mode needs only the agent public key).</p>
 <div class="note">
 <ul>
   <li>Approval queue live: 0.5 XLM auto-spend
-    <a href="https://stellar.expert/explorer/testnet/tx/6ce1a7ac449900482b1be83e89756d62ebabb6d4b19d7ca7c63aa59d2d09bb47">tx</a>,
+    <a href="https://stellar.expert/explorer/testnet/tx/96ad52f67bdd4fcf28796066ea16c38dc8450aa2481fde7d3c50dd47e5d0e80e">tx</a>,
     direct 2 XLM denied #15 on-chain
-    <a href="https://stellar.expert/explorer/testnet/tx/e57fcc50ef564688cee8033341dfa67204da79ebbdc98f4b4a6e16bc62503d18">failed tx</a>,
+    <a href="https://stellar.expert/explorer/testnet/tx/5fd0cfd58dc41854fc28ffd03ed69bc21bfb9ace3a14b88a2c2fd4458e675dbb">failed tx</a>,
     owner-approved execution
-    <a href="https://stellar.expert/explorer/testnet/tx/806b3efe188bc726cc3c07120e1c9ff28d33531ae4ed8d295db371579e02a8bb">tx</a></li>
+    <a href="https://stellar.expert/explorer/testnet/tx/c8cd0679f6a2504ecaf21e5f5c0dce9d3d7cb84ce021f5ec8f1dd1ccc245e445">tx</a></li>
   <li>Per-merchant sub-budget: 1.5 XLM spent, next 1 XLM denied #14 with global
     budget to spare
-    <a href="https://stellar.expert/explorer/testnet/tx/98aadaf0542330a4de27e2a012d6f668d1b655e312f32708a912419dcd97819b">failed tx</a></li>
+    <a href="https://stellar.expert/explorer/testnet/tx/852e72448b36f78adcf1a16a76a1c8d20538c27ef7e5c93a9a28b1921e14f976">failed tx</a></li>
   <li>x402 merchant paid through the vault
     <a href="https://stellar.expert/explorer/testnet/tx/c2393acc2e6d179dab17d04771013c10855012bee643ebf20c431d20e038cd15">tx</a></li>
-  <li>Repo, tests (69 JS + 46 contract), scenarios, MCP server:
+  <li>Repo, tests (61 JS + 48 contract), scenarios, MCP server:
     <a href="https://github.com/weq34293/tollgate">github.com/weq34293/tollgate</a></li>
 </ul>
 <p>Honest limit: testnet only, unaudited, no external users yet — the fleet,
@@ -57,11 +57,11 @@ scenarios and live denials are the evidence, not traction claims.</p>
 
 <script>
 const FLEET = [
-  ["research-agent", "CAZKMJ4DAGLE7SCCYL7K3V4USF3VKAWFWDMCRJO2MGLUW5DAAC2ABROK", "XLM"],
-  ["shopping-agent", "CCMVNXFGKXMSZKINWQA4F5G7CN2N5MN2BWBJM5YUWQRQ5LMFSF2TOCYK", "XLM, tight"],
-  ["api-agent", "CDU35KIXJTLJKTGQFJHZZOMGWU5VIC3KKAOJYLPA6LCESAJS4BZZHA42", "USDC via SEP-41 SAC"],
-  ["capped-agent", "CDJZHIIKZKAZCEV5SR3LPYDX74DBY3CNVFZMHV7WPELSAS5GWQX5BHJK", "merchant sub-budget #14"],
-  ["approval-agent", "CBSPPWJ44S7B5TRQYWGY56G2ASN7AVVZGIW3C227SYYM6HZK2QZIHDF7", "human approval queue #15"],
+  ["research-agent", "CAEKWGPJHKTPDKD5RX4OVFUEGNHA6RSSVXLZ4IDTH7U3NCCRV6LG2ZJR", "XLM"],
+  ["shopping-agent", "CAXRRJHK4K36NRXKOR2WOLGSH37CJDUPQWOX2H4MKRDFEHR2SOX6347D", "XLM, tight"],
+  ["api-agent", "CANZCNSTQJUXSAFQ47AKYCMU2D4L5IQVFM645VGKG5KJOLWOYQBW5VSQ", "USDC via SEP-41 SAC"],
+  ["capped-agent", "CCQMGGGOAB672PT4G34WKQRXC5L7POJVRD6MKCOM2JVKMHADJXXA5QVD", "merchant sub-budget #14"],
+  ["approval-agent", "CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM", "human approval queue #15"],
 ];
 const grid = document.getElementById("fleet");
 for (const [name, id, note] of FLEET) {

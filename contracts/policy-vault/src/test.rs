@@ -1244,3 +1244,39 @@ fn approve_and_reject_require_owner_request_requires_agent() {
     f.vault.approve_spend(&id);
     assert_eq!(f.token.balance(&f.merchant), 2 * XLM);
 }
+
+#[test]
+fn expired_pending_requests_are_pruned_not_wedging_the_queue() {
+    let f = setup_approval();
+    for _ in 1..=MAX_PENDING {
+        f.vault.request_spend(&f.merchant, &(2 * XLM));
+    }
+    assert_eq!(
+        f.vault.try_request_spend(&f.merchant, &(2 * XLM)),
+        Err(Ok(Error::ApprovalQueueFull))
+    );
+    // Jump past the approval window: all 32 expire. The next request
+    // prunes them instead of staying wedged at #18 forever.
+    f.env.ledger().with_mut(|l| {
+        l.sequence_number += APPROVAL_WINDOW_LEDGERS + 1;
+    });
+    let id = f.vault.request_spend(&f.merchant, &(2 * XLM));
+    assert_eq!(id, MAX_PENDING as u64 + 1);
+    assert_eq!(f.vault.get_pending().len(), 1);
+}
+
+#[test]
+#[should_panic]
+fn constructor_rejects_agent_equals_token() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| l.sequence_number = 1_000);
+    let owner = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(owner.clone());
+    // agent == token: InvalidPolicy at construction (host panic here).
+    env.register(
+        PolicyVault,
+        (owner, sac.address(), sac.address(),
+         2 * XLM, 5 * XLM, 100u32, 3u32, 0u32, 0i128),
+    );
+}

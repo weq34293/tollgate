@@ -20,25 +20,22 @@ Built for **Stellar Hacks: Full Orbit** (agent payments × smart-account
 policy — the two gaps the official Ideas page names: agent wallets with
 real limits, and an agent payments dashboard).
 
-## Verify it in ~1 minute (no keys, no Rust)
+## Verify it in ~1-2 minutes (no keys, no Rust)
 
 Requires **Node ≥ 22.12** (the Stellar SDK's floor; `node --version`):
 
 ```bash
-npm install            # ~3 s
-npm run verify-live    # ~10 s: dry-runs spends against the live testnet
+npm ci                 # seconds
+npm run verify-live    # ~10-30 s: dry-runs spends against the live testnet
                        # fleet — compliant spend passes, over-cap (#5),
                        # stranger (#6), self-dealing (#13) and
                        # over-approval-threshold (#15) are denied by the
                        # deployed contracts themselves. Ends with
-                       # "All live checks passed". The merchant
-                       # sub-budget check (#14) is capability-gated and
-                       # SKIPs once the capped vault's window has rolled
-                       # (its cap equals its per-tx cap, so #14 can only
-                       # be isolated after an in-window spend) — the
-                       # on-chain #14 denial tx is in "Live on Stellar
-                       # testnet" below.
-npm test               # 69 JS tests, ~4 s, offline
+                       # "All live checks passed" — including the
+                       # merchant sub-budget check (#14), isolatable at
+                       # any time because the capped vault's merchant
+                       # cap (1.5) is below its per-tx cap (2).
+npm test               # JS tests, offline
 npm run scenarios      # three owner scenarios replayed offline, <1 s
 ```
 
@@ -68,8 +65,10 @@ in `test/scenarios.test.js`):
 3. **Compromised / runaway agent.** 24 units of attack traffic (pay
    itself/owner/vault, pay the attacker, 20 drain attempts through
    the one allowlisted merchant): self-dealing denies #13, attacker
-   #6, and only 5 land — **worst-case loss is the 5-unit window
-   budget, not the vault balance**. A bare agent key loses everything
+   #6, and only 5 land — **worst-case loss is bounded by the window
+   budget (5 units here; the weighted rolling window means any
+   trailing window-length span can release under 2x the limit,
+   never the vault balance)**. A bare agent key loses everything
    it controls to the same traffic; an agent-side JS guard loses
    everything the moment the agent (or its key) stops cooperating.
 
@@ -80,7 +79,7 @@ import { VaultClient } from "./src/vault.js";
 import * as StellarSdk from "@stellar/stellar-sdk";
 
 const vault = new VaultClient({
-  contractId: "CBSPPWJ44S7B5TRQYWGY56G2ASN7AVVZGIW3C227SYYM6HZK2QZIHDF7",
+  contractId: "CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM",
   agentKeypair: StellarSdk.Keypair.fromSecret(process.env.AGENT_SECRET),
 });
 const r = await vault.spend({ to: merchant, amountXlm: "0.2" });
@@ -108,7 +107,7 @@ check/pending against the live vault with no secret anywhere:
 ```json
 { "mcpServers": { "tollgate": {
   "command": "node", "args": ["src/mcp.js"],
-  "env": { "TOLLGATE_VAULT": "CBSPPWJ44S7B5TRQYWGY56G2ASN7AVVZGIW3C227SYYM6HZK2QZIHDF7",
+  "env": { "TOLLGATE_VAULT": "CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM",
            "TOLLGATE_AGENT_PUBLIC": "GB5U5BMVE5XHB4MNKROKRQ2Q3L7IMRABEGRMSHHFAYEWMOQKDQGCMEFK" } } } }
 ```
 
@@ -142,8 +141,7 @@ combination rather than a single cap:
 | Off-chain policy wrappers | Advisory checks in agent-side code | Enforcement the agent cannot bypass by skipping the wrapper; parallel spends cannot race a stale counter |
 
 Trust model, stated plainly: the agent key can only call `spend` /
-`request_spend` on its vault — worst case is the window budget
-(scenario 3 above), and the owner can pause, rotate the agent key,
+`request_spend` on its vault — worst case is window-budget scale — under 2x the limit in any trailing window-length span (scenario 3 above), and the owner can pause, rotate the agent key,
 or revoke one-way and withdraw. The owner key is the root of trust
 (it sets policy and approves large spends); there is no backend
 executor and no off-chain verdict in the payment path — the contract
@@ -156,32 +154,31 @@ policy vault.)
 
 ## Live on Stellar testnet
 
-- Latest hardened policy vault: `CBSPPWJ44S7B5TRQYWGY56G2ASN7AVVZGIW3C227SYYM6HZK2QZIHDF7`
-  ([explorer](https://stellar.expert/explorer/testnet/contract/CBSPPWJ44S7B5TRQYWGY56G2ASN7AVVZGIW3C227SYYM6HZK2QZIHDF7))
+- Latest hardened policy vault: `CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM`
+  ([explorer](https://stellar.expert/explorer/testnet/contract/CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM))
   — the approval-agent of the 5-agent fleet below, deployed by
   `bash scripts/deploy-fleet.sh` on the current contract code:
   human-in-the-loop approval queue (#15: threshold 1 XLM, per-tx cap
   2.5 XLM, window 5 XLM; small spends automatic, large spends need the
   owner's on-chain approval). Live proof: 0.5 XLM auto-spend tx
-  `6ce1a7ac449900482b1be83e89756d62ebabb6d4b19d7ca7c63aa59d2d09bb47`,
+  `96ad52f67bdd4fcf28796066ea16c38dc8450aa2481fde7d3c50dd47e5d0e80e`,
   the agent's direct 2 XLM spend rejected on-chain with #15
   APPROVAL_REQUIRED (failed tx
-  `e57fcc50ef564688cee8033341dfa67204da79ebbdc98f4b4a6e16bc62503d18`),
+  `5fd0cfd58dc41854fc28ffd03ed69bc21bfb9ace3a14b88a2c2fd4458e675dbb`),
   queued via `request_spend` (tx
-  `fbdfb9639f83fea2f4fa5f7a3a3c757124b7f50d06949589d4abc9e892553fc0`),
+  `d2591a15974f2f222ae09f7475c42f555aadee1c3bffbdd8e361e40f94ee79a0`),
   executed by owner `approve_spend` (tx
-  `806b3efe188bc726cc3c07120e1c9ff28d33531ae4ed8d295db371579e02a8bb`),
+  `c8cd0679f6a2504ecaf21e5f5c0dce9d3d7cb84ce021f5ec8f1dd1ccc245e445`),
   and a second 2 XLM request owner-rejected (tx
-  `cb5e92b6585460b4abf3dc0de8e7d212c5e2a181aee796c890ff74415f46023d`).
+  `1929af82e8d0ea8449727fb4f55094f79749838caa656678a819e9c226ff38a3`).
   Evidence in `demo/approval-deployment.json`; a standalone approval
   vault can also be deployed with `bash scripts/deploy-approval.sh`.
-  Fleet capped-agent: `CDJZHIIKZKAZCEV5SR3LPYDX74DBY3CNVFZMHV7WPELSAS5GWQX5BHJK`
+  Fleet capped-agent: `CCQMGGGOAB672PT4G34WKQRXC5L7POJVRD6MKCOM2JVKMHADJXXA5QVD`
   — per-merchant sub-budget live in the fleet (#14: merchant cap
-  2 XLM inside a 5 XLM global window; compliant 1.5 XLM spend tx
-  `2a28c840c3cc9d8cc949386644d967513351d5c382efa122ece8295891aa32f2`,
-  then the agent's next 1 XLM to the same merchant — global window
-  only 2.5 of 5 XLM — rejected on-chain with #14, failed tx
-  `98aadaf0542330a4de27e2a012d6f668d1b655e312f32708a912419dcd97819b`).
+  1.5 XLM inside a 5 XLM global window; compliant 1 XLM spend, then
+  the agent's next 1 XLM to the same merchant — global window only
+  2 of 5 XLM — rejected on-chain with #14, failed tx
+  `852e72448b36f78adcf1a16a76a1c8d20538c27ef7e5c93a9a28b1921e14f976`).
   Previous hardened vault: `CAAZAUZRS42KPUHXAULEIPKTSAIIGE2ISZRVKJVEKND5VWL2QQAZ6DO3`
   — per-merchant sub-budgets (#14: the owner caps what one merchant may
   take per rolling window inside the global budget; spends already made
@@ -227,7 +224,7 @@ policy vault.)
 ## How to run
 
 ```bash
-npm install
+npm ci
 npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # denies over-cap, stranger, self-dealing (#13,
                             # every XLM vault) + over-threshold (#15);
@@ -236,10 +233,10 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # rolls (see top of README; #14 denial tx is
                             # in "Live on Stellar testnet"). SKIP, never
                             # fake PASS
-npm test                    # 69 JS tests: policy, stroops, simulator, indexer, notifier, scenarios, MCP
+npm test                    # 61 JS tests: stroops, simulator, indexer, notifier, scenarios, MCP
 npm run scenarios           # three owner scenarios replayed offline (above)
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
-cd contracts/policy-vault && cargo test   # 46 contract tests
+cd contracts/policy-vault && cargo test   # 48 contract tests
 cd ../.. && bash scripts/deploy-approval.sh # approval-queue demo (above)
 bash scripts/deploy-testnet.sh  # deploy + enforcement demo
 TOLLGATE_KEEP_LIVE=1 bash scripts/deploy-testnet.sh
@@ -306,7 +303,7 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   traffic against a policy before funding it; mirrors contract semantics
   including per-merchant sub-budgets (`policy.merchantCaps`) and the
   approval threshold (`policy.approvalThreshold`).
-- `src/policy.js` — off-chain policy mirror (default-deny allowlist).
+- `src/mcp.js` — MCP stdio server (simulate/check/spend/request/pending; read-only public-key mode).
 - `demo/x402-merchant.js` — 402 paid API settled through the vault:
   quote → policy-checked on-chain spend → retry with tx proof → resource.
 - `src/indexer.js` — event indexer: Soroban spend + owner audit events

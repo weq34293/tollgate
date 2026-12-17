@@ -33,8 +33,8 @@ const attemptsFor = (merchant) => ({
     { label: "#5 per-tx cap", to: merchant, amount: 60000000n, probe: 10000000n },
     { label: "#7 window budget", to: merchant, amount: 50000000n, probe: 10000000n },
   ],
-  // cap 2, window 5, merchant sub-budget 2, spent 1.5: another 1 XLM
-  // fits cap and global window (2.5/5) but breaks only the merchant
+  // cap 2, window 5, merchant sub-budget 1.5, spent 1.0: another 1 XLM
+  // fits cap and global window (2/5) but breaks only the merchant
   // sub-budget (#14).
   "capped-agent": [
     { label: "#14 merchant sub-budget", to: merchant, amount: 10000000n, probe: 1000000n },

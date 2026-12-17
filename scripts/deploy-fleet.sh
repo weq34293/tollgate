@@ -5,7 +5,8 @@
 #   research-agent  XLM, cap 2, window 5
 #   shopping-agent  XLM, cap 0.5, window 1, max 3 txs (tight)
 #   api-agent       USDC via SEP-41 SAC, cap 5, window 12
-#   capped-agent    XLM, cap 2, window 5, merchant sub-budget 2 (#14)
+#   capped-agent    XLM, cap 2, window 5, merchant sub-budget 1.5 (#14;
+#                   cap < per-tx cap so verify-live can isolate #14 any time)
 #   approval-agent  XLM, threshold 1, cap 2.5, window 5 (#15 queue)
 # Every vault lands compliant spends and at least one denial that is
 # force-submitted on-chain as a failed tx (demo/force-denials.js;
@@ -39,7 +40,20 @@ deploy_vault() { # agent_key token cap window maxtxs approval_threshold
     --per_tx_cap "$3" --window_limit "$4" --window_ledgers 17280 \
     --max_txs_per_window "$5" --expires_ledger 0 --approval_threshold "$6"
 }
-invoke() { stellar contract invoke --id "$1" --network $NET "${@:2}"; }
+# Testnet RPC preflight queue fills under load ("preflight queue full;
+# retry later"): retry invokes with backoff instead of aborting the
+# whole fleet deploy half-way.
+invoke() {
+  local attempt
+  for attempt in 1 2 3 4 5 6; do
+    if stellar contract invoke --id "$1" --network $NET "${@:2}"; then
+      return 0
+    fi
+    echo "  invoke retry $attempt (RPC busy?)" >&2
+    sleep $((attempt * 8))
+  done
+  return 1
+}
 
 echo "== research-agent: cap 2 XLM, window 5 XLM"
 VA=$(deploy_vault tollgate-agent-research "$XLM" 20000000 50000000 10 0)
@@ -70,12 +84,12 @@ invoke "$VC" --source tollgate-agent-api -- spend --to "$MERCHANT" --amount 4000
 invoke "$VC" --source tollgate-agent-api -- spend --to "$MERCHANT" --amount 40000000 >/dev/null && echo "  spend 4 USDC ok"
 invoke "$VC" --source tollgate-agent-api -- spend --to "$MERCHANT" --amount 20000000 >/dev/null && echo "  spend 2 USDC ok (10/12; over-cap + window denials forced below)"
 
-echo "== capped-agent: cap 2 XLM, window 5 XLM, merchant sub-budget 2 XLM"
+echo "== capped-agent: cap 2 XLM, window 5 XLM, merchant sub-budget 1.5 XLM"
 VD=$(deploy_vault tollgate-agent-capped "$XLM" 20000000 50000000 10 0)
 invoke "$VD" --source tollgate-owner -- deposit --amount 100000000 >/dev/null
 invoke "$VD" --source tollgate-owner -- add_merchant --merchant "$MERCHANT" >/dev/null
-invoke "$VD" --source tollgate-owner -- set_merchant_cap --merchant "$MERCHANT" --cap 20000000 >/dev/null && echo "  merchant sub-budget set to 2 XLM"
-invoke "$VD" --source tollgate-agent-capped -- spend --to "$MERCHANT" --amount 15000000 >/dev/null && echo "  spend 1.5 ok (next 1 XLM breaks only the sub-budget: #14 forced below, global window has room)"
+invoke "$VD" --source tollgate-owner -- set_merchant_cap --merchant "$MERCHANT" --cap 15000000 >/dev/null && echo "  merchant sub-budget set to 1.5 XLM"
+invoke "$VD" --source tollgate-agent-capped -- spend --to "$MERCHANT" --amount 10000000 >/dev/null && echo "  spend 1.0 ok (next 1 XLM breaks only the sub-budget: #14 forced below, global window has room)"
 
 echo "== approval-agent: threshold 1 XLM, cap 2.5 XLM, window 5 XLM"
 VE=$(deploy_vault tollgate-agent-approval "$XLM" 25000000 50000000 10 10000000)

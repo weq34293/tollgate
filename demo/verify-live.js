@@ -10,10 +10,18 @@
 // no longer isolates that denial SKIPs instead of failing.
 // Nothing is signed, no money moves.
 //
-//   npm install && npm run verify-live
+//   npm ci && npm run verify-live
 import { readFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { VaultClient, explorerContract, rpc, fromStroops } from "../src/vault.js";
+
+// Friendly failure: network/RPC problems should read as "cannot reach
+// testnet, run the offline suite", not a stack trace.
+process.on("unhandledRejection", (e) => {
+  console.error(`\nverify-live could not reach Stellar testnet RPC: ${e?.message ?? e}`);
+  console.error("Check network access to soroban-testnet.stellar.org, or run the offline suite: npm test && npm run scenarios");
+  process.exit(1);
+});
 
 const fleet = JSON.parse(readFileSync(new URL("./vaults.json", import.meta.url)));
 const MERCHANT = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";

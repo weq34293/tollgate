@@ -40,6 +40,7 @@ export function toStroops(amount) {
 
 export function fromStroops(stroops) {
   const v = BigInt(stroops);
+  if (v < 0n) return "-" + fromStroops(-v);
   const whole = v / 10_000_000n;
   const frac = (v % 10_000_000n).toString().padStart(7, "0").replace(/0+$/, "");
   return frac ? `${whole}.${frac}` : `${whole}`;

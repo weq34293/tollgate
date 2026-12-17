@@ -1,7 +1,10 @@
 // Policy simulator: dry-run a spending policy against historical or
 // simulated agent traffic BEFORE funding the vault. Mirrors the on-chain
-// contract's check order and ledger-window semantics exactly, so what the
-// simulator denies is what the contract would deny.
+// contract's check order and ledger-window semantics — including that a
+// denied payment persists nothing (a failed tx does not move the window
+// anchor) — so what the simulator denies is what the contract would
+// deny. Not simulated: revoked/paused/balance (#1/#2/#9); pass
+// policy.revoked / policy.paused / policy.balance to model those.
 import { toStroops } from "./vault.js";
 
 /**
@@ -16,6 +19,11 @@ import { toStroops } from "./vault.js";
  * Returns per-payment verdicts + summary by denial code.
  */
 export function simulate(policy, traffic) {
+  if (!Number.isInteger(policy.windowLedgers) || policy.windowLedgers <= 0)
+    throw new Error("policy.windowLedgers must be a positive integer");
+  for (let i = 1; i < traffic.length; i++)
+    if (traffic[i].ledger < traffic[i - 1].ledger)
+      throw new Error("traffic ledgers must be non-decreasing");
   const cap = toStroops(policy.perTxCap);
   const limit = toStroops(policy.windowLimit);
   let windowStart = policy.startLedger ?? traffic[0]?.ledger ?? 0;
@@ -51,23 +59,31 @@ export function simulate(policy, traffic) {
   };
 
   for (const p of traffic) {
-    const amount = toStroops(p.amount);
+    // Negative/zero amounts deny #4 like the contract, not throw.
+    let amount;
+    try { amount = toStroops(p.amount); }
+    catch { amount = -1n; }
     // Weighted rolling window, mirroring the contract: previous window
     // decays linearly, so the boundary does not restore a full budget.
-    if (p.ledger >= windowStart + 2 * policy.windowLedgers) {
-      windowStart = p.ledger;
-      spent = 0n; prevSpent = 0n; txCount = 0; prevTxCount = 0;
-    } else if (p.ledger >= windowStart + policy.windowLedgers) {
-      windowStart += policy.windowLedgers;
-      prevSpent = spent; prevTxCount = txCount;
-      spent = 0n; txCount = 0;
+    // Compute the rolled state on a copy and commit it only on ALLOW:
+    // a denied payment is a failed tx on-chain and persists nothing,
+    // including the window anchor.
+    let rStart = windowStart, rSpent = spent, rPrev = prevSpent;
+    let rTx = txCount, rPrevTx = prevTxCount;
+    if (p.ledger >= rStart + 2 * policy.windowLedgers) {
+      rStart = p.ledger; rSpent = 0n; rPrev = 0n; rTx = 0; rPrevTx = 0;
+    } else if (p.ledger >= rStart + policy.windowLedgers) {
+      rStart += policy.windowLedgers;
+      rPrev = rSpent; rPrevTx = rTx; rSpent = 0n; rTx = 0;
     }
-    const elapsed = BigInt(Math.min(p.ledger - windowStart, policy.windowLedgers));
+    const elapsed = BigInt(Math.min(p.ledger - rStart, policy.windowLedgers));
     const remaining = W - elapsed;
-    const effectiveSpent = spent + (prevSpent * remaining + W - 1n) / W;
-    const effectiveTx = txCount + Math.ceil((prevTxCount * Number(remaining)) / policy.windowLedgers);
+    const effectiveSpent = rSpent + (rPrev * remaining + W - 1n) / W;
+    const effectiveTx = rTx + Math.ceil((rPrevTx * Number(remaining)) / policy.windowLedgers);
     let code = null;
-    if (policy.expiresLedger && p.ledger > policy.expiresLedger) code = "EXPIRED";
+    if (policy.revoked) code = "REVOKED";
+    else if (policy.paused) code = "PAUSED";
+    else if (policy.expiresLedger && p.ledger > policy.expiresLedger) code = "EXPIRED";
     else if (amount <= 0n) code = "NON_POSITIVE_AMOUNT";
     else if (amount > cap) code = "PER_TX_CAP_EXCEEDED";
     // Self-dealing, same position as the contract: after cap, before
@@ -84,6 +100,9 @@ export function simulate(policy, traffic) {
       code = "MERCHANT_CAP_EXCEEDED";
     else if (policy.maxTxsPerWindow && effectiveTx >= policy.maxTxsPerWindow)
       code = "VELOCITY_EXCEEDED";
+    else if (policy.balance != null
+      && amount > toStroops(policy.balance) - totalSpent)
+      code = "INSUFFICIENT_VAULT_BALANCE";
     // Approval threshold last, mirroring validate(): #15 only fires
     // when the spend is valid in every other respect.
     else if (policy.approvalThreshold != null
@@ -95,8 +114,9 @@ export function simulate(policy, traffic) {
       byCode[code] = (byCode[code] ?? 0) + 1;
       verdicts.push({ ...p, allowed: false, code });
     } else {
-      spent += amount;
-      txCount += 1;
+      windowStart = rStart; prevSpent = rPrev; prevTxCount = rPrevTx;
+      spent = rSpent + amount;
+      txCount = rTx + 1;
       const bucket = rolledMerchant(p.to, p.ledger);
       merchantBuckets.set(p.to, {
         start: bucket.start,

@@ -512,9 +512,15 @@ impl PolicyVault {
         {
             return Err(Error::InvalidPolicy);
         }
-        // Owner == agent collapses the whole model: the spender would
-        // also be the policy author / withdrawer.
-        if owner == agent {
+        // Identity collapse breaks the model: owner == agent makes the
+        // spender its own policy author; owner/agent == token or ==
+        // this vault bricks auth semantics and the self-dealing guard's
+        // assumptions. All four must be distinct (same rule rotate_agent
+        // already applies to the incoming agent).
+        let vault = env.current_contract_address();
+        if owner == agent || owner == token || agent == token
+            || owner == vault || agent == vault || token == vault
+        {
             return Err(Error::InvalidPolicy);
         }
         // Deploying an already-expired vault is a config error: reject it
@@ -834,7 +840,16 @@ impl PolicyVault {
         let policy = load_policy(&env);
         policy.agent.require_auth();
         validate(&env, &policy, &to, amount, false)?;
-        let mut pending = load_pending(&env);
+        // Prune expired requests first: without this, 32 stale entries
+        // would wedge the queue forever (#18) until the owner rejects
+        // each one by hand — a compromised agent could DoS approvals.
+        let now0 = env.ledger().sequence();
+        let mut pending = Vec::new(&env);
+        for r in load_pending(&env).iter() {
+            if r.expires_ledger >= now0 {
+                pending.push_back(r);
+            }
+        }
         if pending.len() >= MAX_PENDING {
             return Err(Error::ApprovalQueueFull);
         }

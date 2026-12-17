@@ -107,3 +107,28 @@ test("approval threshold denies direct spend #15 last, consumes no budget", () =
   ]);
   assert.equal(off.allowed, 1);
 });
+test("denied payment does not move the window anchor (failed tx persists nothing)", () => {
+  // Audit counterexample: anchor must stay at first ALLOW, not first attempt.
+  const Q = { perTxCap: 10, windowLimit: 10, windowLedgers: 100,
+              allowlist: ["GM"], startLedger: 200 };
+  const r = simulate(Q, [
+    { to: "GX", amount: 1, ledger: 250 },   // denied stranger
+    { to: "GM", amount: 10, ledger: 340 },  // fills window anchored 340
+    { to: "GM", amount: 0.5, ledger: 355 }, // still inside: #7
+  ]);
+  assert.equal(r.allowed, 1);
+  assert.deepEqual(r.byCode, { MERCHANT_NOT_ALLOWED: 1, WINDOW_BUDGET_EXCEEDED: 1 });
+});
+test("negative amount denies #4, invalid policy/traffic throws", () => {
+  const r = simulate(P, [{ to: "GM", amount: -1, ledger: 1000 },
+                         { to: "GM", amount: 0, ledger: 1001 }]);
+  assert.equal(r.byCode.NON_POSITIVE_AMOUNT, 2);
+  assert.throws(() => simulate({ ...P, windowLedgers: 0 }, []));
+  assert.throws(() => simulate(P, [
+    { to: "GM", amount: 1, ledger: 1001 },
+    { to: "GM", amount: 1, ledger: 1000 }]));
+  const bal = simulate({ ...P, balance: 1 }, [
+    { to: "GM", amount: 1, ledger: 1000 },
+    { to: "GM", amount: 0.5, ledger: 1001 }]);
+  assert.equal(bal.byCode.INSUFFICIENT_VAULT_BALANCE, 1);
+});

@@ -16,7 +16,7 @@ starting point.
   velocity limit, expiry, and a human approval queue above the
   owner's threshold. The compromised-agent scenario is replayed in
   `examples/scenarios.js` (`npm run scenarios`): 24 units of attack
-  traffic spends exactly the 5-unit window budget, not the balance.
+  traffic spends the 5-unit window budget, not the balance (any trailing window-length span releases under 2x the limit).
 - **No backend executor**: there is no off-chain verdict in the
   payment path. The Soroban contract checks every spend on-chain in a
   fixed order and returns a typed error code (1–18) on denial.

@@ -33,7 +33,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   contract code from one script (`bash scripts/deploy-fleet.sh` always
   rebuilds the wasm and rewrites the complete registry):
   research-agent (XLM), shopping-agent (XLM, tight), api-agent (USDC
-  via SEP-41 SAC), capped-agent (merchant sub-budget 2 XLM: 1.5 spent,
+  via SEP-41 SAC), capped-agent (merchant sub-budget 1.5 XLM: 1 spent,
   next 1 XLM denied #14 on-chain with global budget to spare),
   approval-agent (threshold 1 XLM: 0.5 auto-spent, direct 2 XLM denied
   #15 on-chain, queued, owner-approved and executed, second request
@@ -71,17 +71,15 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   with a loud config error.
 - x402 merchant loop: 402 quote → policy-checked vault spend → retry with
   tx proof → resource. Policy simulator replays traffic before funding.
-- Judges run: `npm install && npm run verify-live` (Node ≥ 22.12, no
+- Judges run: `npm ci && npm run verify-live` (Node ≥ 22.12, no
   keys or toolchain: dry-runs spends against the live fleet and shows
-  the over-cap/stranger denials on every XLM vault plus capability-gated
-  #13 self-dealing (all four XLM vaults) and #15 over-threshold
-  (approval-agent) denials; the #14 merchant sub-budget check SKIPs
-  once the capped vault's window has rolled — its cap equals its
-  per-tx cap, so #14 is only isolable after an in-window spend — and
-  the SKIP line prints the live numbers; the on-chain #14 denial tx
-  is in README. Vaults without a guard SKIP, never fake-PASS),
-  `npm test` (69 JS tests), `cd contracts/policy-vault && cargo test`
-  (46 contract tests),
+  the over-cap/stranger denials on every XLM vault plus #13
+  self-dealing (all four XLM vaults), #14 merchant sub-budget
+  (capped-agent; merchant cap 1.5 < per-tx cap 2, so it is isolatable
+  at any time) and #15 over-threshold (approval-agent) denials.
+  Vaults without a guard SKIP, never fake-PASS),
+  `npm test` (61 JS tests), `cd contracts/policy-vault && cargo test`
+  (48 contract tests),
   `bash scripts/deploy-approval.sh` (fresh approval vault + full
   request/approve/reject run), `bash scripts/deploy-testnet.sh` (fresh
   vault + full enforcement run), `npm run dashboard`,
@@ -115,7 +113,7 @@ unapproved API is refused (#6); (2) a shopping agent — routine orders
 alone, large orders only after owner `approve_spend`, a prompt-injected
 merchant refused, hard cap un-approvable; (3) a compromised agent — 24
 units of attack traffic (self/owner/vault/attacker + 20 drain attempts)
-spends exactly the 5-unit window budget, not the vault balance. That
+spends the 5-unit window budget, not the vault balance (weighted rolling window: any trailing window-length span releases under 2x the limit). That
 bounded worst case is what a bare key and an agent-side JS guard cannot
 offer, and tiered autonomy (free small, human-approved large, both
 enforced by the same contract) is the shape owners actually delegate
@@ -139,8 +137,8 @@ Rust contract (SDK 30, no_std, ledger-based windows, state-before-transfer,
 parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
-key rotation), 46 contract
-tests + 69 JS tests (incl. MCP server), exact stroops
+key rotation), 48 contract
+tests + 61 JS tests (incl. MCP server), exact stroops
 conversion, zero-dependency dashboard/MCP server, reproducible
 toolchain script, SECURITY.md trust model, honest comparison table
 (docs/COMPARISON.md) incl. where Tollgate is behind, honest notes on
@@ -156,13 +154,13 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
   denials #5/#6/#13/#14/#7/#1 all enforced in the same run;
   `npm run verify-live` all live checks passed right after
   (evidence demo/vault-deployment.json).
-- Latest hardened vault: CBSPPWJ44S7B5TRQYWGY56G2ASN7AVVZGIW3C227SYYM6HZK2QZIHDF7 (fleet approval-agent,
+- Latest hardened vault: CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM (fleet approval-agent,
   approval queue live: threshold 1 XLM, 0.5 XLM auto-spent, direct
   2 XLM rejected on-chain #15, queued and owner-approved, second
   request owner-rejected — txs in README, evidence
   demo/approval-deployment.json)
-- Fleet capped-agent: CDJZHIIKZKAZCEV5SR3LPYDX74DBY3CNVFZMHV7WPELSAS5GWQX5BHJK (merchant sub-budget
-  live: cap 2 XLM, 1.5 spent, next 1 XLM rejected on-chain #14 with
+- Fleet capped-agent: CCQMGGGOAB672PT4G34WKQRXC5L7POJVRD6MKCOM2JVKMHADJXXA5QVD (merchant sub-budget
+  live: merchant cap 1.5 XLM, 1 spent, next 1 XLM rejected on-chain #14 with
   global budget to spare — txs in README)
 - Previous vault: CAAZAUZRS42KPUHXAULEIPKTSAIIGE2ISZRVKJVEKND5VWL2QQAZ6DO3 (merchant sub-budget live: 1.5 XLM spent,
   cap set to 2 XLM, next 1 XLM rejected on-chain #14 with global budget
