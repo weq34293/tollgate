@@ -31,10 +31,11 @@ npm run verify-live    # ~10-30 s: dry-runs spends against the live testnet
                        # stranger (#6), self-dealing (#13) and
                        # over-approval-threshold (#15) are denied by the
                        # deployed contracts themselves. Ends with
-                       # "All live checks passed" — including the
-                       # merchant sub-budget check (#14), isolatable at
-                       # any time because the capped vault's merchant
-                       # cap (1.5) is below its per-tx cap (2), and the
+                       # "All live checks passed" — the merchant
+                       # sub-budget check (#14, capped-agent) is
+                       # capability-gated and SKIPs once the capped
+                       # vault's window has rolled (the on-chain #14
+                       # denial tx is below), and the
                        # native x402 evidence: settle/denial txs verified
                        # on Horizon plus a bogus-signer entry rejected
                        # inside the deployed vault's __check_auth.
@@ -423,8 +424,10 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   then it re-checks. Anyone may pay the fee — no contract auth, works
   while paused/revoked. `npm run ttl-keeper -- --check` is read-only;
   maintain mode exits 2 when a vault stays due/archived so cron can
-  alert. Live-verified 2026-12-18: all five fleet vaults extended
-  from ~115k ledgers (~6.7 days) remaining, one tx each.
+  alert. Live-verified 2026-12-18 on both fleets: the previous
+  fleet's five vaults extended from ~115k ledgers (~6.7 days)
+  remaining, and the redeployed fleet extended the same day from
+  ~120k ledgers to 518,400 (~30 days), one tx per vault.
 - `src/simulate.js` — policy simulator: replay historical/simulated agent
   traffic against a policy before funding it; mirrors contract semantics
   including per-merchant sub-budgets (`policy.merchantCaps`) and the

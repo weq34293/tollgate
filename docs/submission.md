@@ -11,24 +11,29 @@ policy. The brake holds even against a buggy or compromised agent.
 
 ### Working product (30)
 Live on Stellar testnet today, verifiable by contract ID and tx hash:
-- Soroban policy-vault contract holding funds; `spend` enforces per-tx cap,
-  human-in-the-loop approval above an owner-set threshold (small spends
+- Soroban policy-vault contract holding funds; `spend` enforces, in a
+  fixed check order (revoked, paused, expired, amount, per-tx cap,
+  self-dealing, merchant allowlist, weighted rolling-window budget,
+  per-merchant sub-budgets, velocity, balance, and finally the
+  human-approval threshold — checked last, so #15 means "valid in
+  every other respect, a human just has to say yes"): small spends are
   automatic; large spends deny #15 and queue via `request_spend` for
   owner `approve_spend`, which re-validates against current
-  policy/budget before executing — filing reserves nothing, queue capped
-  at 32 with ~1-day expiry),
-  weighted rolling-window budget (previous window decays linearly — no boundary double-spend), per-merchant sub-budgets (one merchant cannot
-  eat the whole window; a cap set/lowered mid-window counts what was
-  already spent, and remove/re-add cannot launder the spent bucket),
-  merchant allowlist (default-deny, capped at
-  64 merchants), velocity, expiry (a past expiry ledger is rejected at
-  construction/update, not silently bricked), pause, one-way revoke, and
-  agent key rotation (the owner can rotate a compromised agent key
-  without redeploying or resetting the budget; the old key's next spend
-  fails auth on-chain and rotation cannot un-revoke) —
-  in that order, first failure returned as a typed machine-readable
-  error code (1–20; #19/#20 are the native x402 auth path). Every owner action and approval decision emits an
-  on-chain audit event.
+  policy/budget before executing (filing reserves nothing, queue capped
+  at 32 with ~1-day expiry). The window is weighted rolling (previous
+  window decays linearly — no boundary double-spend); per-merchant
+  sub-budgets mean one merchant cannot eat the whole window (a cap
+  set/lowered mid-window counts what was already spent, and
+  remove/re-add cannot launder the spent bucket); the merchant
+  allowlist is default-deny, capped at 64 merchants; a past expiry
+  ledger is rejected at construction/update, not silently bricked;
+  pause, one-way revoke, and agent key rotation (the owner can rotate
+  a compromised agent key without redeploying or resetting the budget;
+  the old key's next spend fails auth on-chain and rotation cannot
+  un-revoke) are all enforced on-chain. The first failing check is
+  returned as a typed machine-readable error code (1–20; #19/#20 are
+  the native x402 auth path), and every owner action and approval
+  decision emits an on-chain audit event.
 - 5-agent fleet deployed and indexed live from one script
   (`bash scripts/deploy-fleet.sh` always rebuilds the wasm and
   rewrites the complete registry; redeployed 2026-12-18 onto the
@@ -84,8 +89,9 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   at/under ~7 days back to ~30 days and restores archived critical
   entries first — anyone may pay, no contract auth. Live-verified
   2026-12-18 on both fleets: the previous fleet extended from
-  ~6.7 days remaining, and the redeployed fleet extended the same
-  day from ~120k ledgers to 518,400 (~30 days), one tx per vault,
+  ~115k ledgers (~6.7 days) remaining, and the redeployed fleet
+  extended the same day from ~120k ledgers to 518,400 (~30 days),
+  one tx per vault,
   exit-code alerting for cron.
 - x402-style merchant loop (custom scheme, single-use payment proof): 402 quote → policy-checked vault spend → retry with
   tx proof → resource. Policy simulator replays traffic before funding.
@@ -107,9 +113,11 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
 - Judges run: `npm ci && npm run verify-live` (Node ≥ 22.12, no
   keys or toolchain: dry-runs spends against the live fleet and shows
   the over-cap/stranger denials on every XLM vault plus #13
-  self-dealing (all four XLM vaults), #14 merchant sub-budget
-  (capped-agent; merchant cap 1.5 < per-tx cap 2, so it is isolatable
-  at any time) and #15 over-threshold (approval-agent) denials, plus
+  self-dealing (all four XLM vaults), #15 over-threshold
+  (approval-agent) denials, and the #14 merchant sub-budget check
+  (capped-agent, merchant cap 1.5 XLM), which is capability-gated and
+  SKIPs once the capped vault's window has rolled — the on-chain #14
+  denial tx is in the README — plus
   the native x402 evidence txs and bogus-signer `__check_auth` probe.
   Vaults without a guard SKIP, never fake-PASS),
   `npm test` (200 JS tests), `cd contracts/policy-vault && cargo test`
