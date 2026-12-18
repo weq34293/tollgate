@@ -6,10 +6,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lintPolicy, parseLintArgs } from "../src/lint.js";
 
-const M = "G" + "M".repeat(55);
-const M2 = "G" + "N".repeat(55);
-const OWNER = "G" + "O".repeat(55);
-const AGENT = "G" + "A".repeat(55);
+// Real public addresses from demo/vaults.json (fleet vaults/merchants):
+// StrKey checksums must validate, so fixtures cannot be fake strings.
+const M = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
+const M2 = "GA34XXDFDSHABHFHHLQJPZM5MG23YKKRII27SOQDAGN3G7FXQUJ6EX6S";
+const OWNER = "GDXGSGD7I4OGKKDHO4JVKEFXEHDA2UVDOVBBXDUBBIZSZGTNDOP3L62Q";
+const AGENT = "GB5U5BMVE5XHB4MNKROKRQ2Q3L7IMRABEGRMSHHFAYEWMOQKDQGCMEFK";
+const VAULT = "CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG";
+const TOKEN = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+const CONTRACT_MERCHANT = "CBGOAOMEJTL3VTGIY7QHDHHNH3JWLEQVWW4X5ZOIWVUVRYAVDQZCWPZ4";
+const MUXED = "MACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QAAAAAAAAAAAFLBZ2";
 const good = {
   perTxCap: "2", windowLimit: "5", windowLedgers: 17280,
   maxTxsPerWindow: 20, approvalThreshold: "1",
@@ -55,8 +61,10 @@ test("lint: already-expired expiry is an error only against a known ledger", () 
     .includes("EXPIRY_WITHIN_ONE_WINDOW"));
 });
 
-test("lint: allowlist rules mirror set_allowlist (#12/#13, dedupe, empty brick)", () => {
-  const many = Array.from({ length: 65 }, (_, i) => "G" + String(i).padStart(55, "X"));
+test("lint: allowlist rules mirror set_allowlist (#12/#13, dedupe, empty brick)", async () => {
+  const { StrKey } = await import("@stellar/stellar-sdk");
+  const many = Array.from({ length: 65 }, (_, i) =>
+    StrKey.encodeEd25519PublicKey(Buffer.from([i, ...new Array(31).fill(7)])));
   assert.ok(codes(lintPolicy({ ...good, allowlist: many }), "error")
     .includes("ALLOWLIST_TOO_LARGE"));
   // 65 entries but 64 unique: contract dedupes first, so not too large.
@@ -157,4 +165,54 @@ test("lint via MCP tollgate_lint: dead approval tier, no env needed", async () =
   assert.equal(res.structuredContent.ok, true);
   assert.ok(res.structuredContent.findings
     .some((f) => f.code === "APPROVAL_TIER_DEAD"));
+});
+
+test("lint: real fleet StrKey addresses pass; contract merchant/contract-account agent ok", () => {
+  const r = lintPolicy({ ...good, vault: VAULT, token: TOKEN,
+    allowlist: [M, CONTRACT_MERCHANT], merchantCaps: { [M]: "1.5" } });
+  assert.deepEqual(r.findings, []);
+  // Contract-account agent (C...) is a supported spend path, not an error.
+  const ca = lintPolicy({ ...good, agent: CONTRACT_MERCHANT });
+  assert.ok(!codes(ca).some((c) => c.startsWith("ADDRESS")), codes(ca).join());
+});
+
+test("lint: malformed StrKey (bad checksum/truncated/illegal char) is an error with fix", () => {
+  const badChecksum = M.slice(0, -1) + (M.endsWith("A") ? "B" : "A");
+  for (const [patch, field] of [
+    [{ owner: badChecksum }, "owner"],
+    [{ agent: M.slice(0, 40) }, "agent"], // truncated
+    [{ allowlist: [M.replace("G", "G!").slice(0, 56)] }, "allowlist"],
+    [{ allowlist: [M.toLowerCase()] }, "allowlist"],
+    [{ merchantCaps: { [badChecksum]: "1" } }, `merchantCaps.${badChecksum}`],
+    [{ owner: 42 }, "owner"],
+  ]) {
+    const r = lintPolicy({ ...good, ...patch });
+    const f = r.findings.find((x) => x.code === "ADDRESS_INVALID" && x.field === field);
+    assert.ok(f && f.severity === "error" && f.fix.length > 0,
+      `${field}: ${JSON.stringify(r.findings)}`);
+    assert.equal(r.ok, false);
+  }
+});
+
+test("lint: wrong StrKey type for the field is an error (vault/token must be contracts)", () => {
+  for (const [patch, field] of [
+    [{ vault: M }, "vault"],       // account where a contract belongs
+    [{ token: M }, "token"],
+    [{ owner: "S" + "A".repeat(55) }, "owner"], // secret-seed-shaped, never an address
+  ]) {
+    const r = lintPolicy({ ...good, ...patch });
+    const f = r.findings.find((x) => x.code === "ADDRESS_WRONG_TYPE" && x.field === field);
+    assert.ok(f && f.severity === "error" && f.fix.length > 0,
+      `${field}: ${JSON.stringify(r.findings)}`);
+  }
+});
+
+test("lint: muxed M... merchant warns (identity mismatch risk), bad-checksum muxed errors", () => {
+  const r = lintPolicy({ ...good, allowlist: [MUXED], merchantCaps: {} });
+  const f = r.findings.find((x) => x.code === "ADDRESS_MUXED");
+  assert.ok(f && f.severity === "warning" && f.fix.length > 0, JSON.stringify(r.findings));
+  assert.equal(r.ok, true);
+  const bad = MUXED.slice(0, -1) + (MUXED.endsWith("A") ? "B" : "A");
+  assert.ok(codes(lintPolicy({ ...good, allowlist: [bad], merchantCaps: {} }), "error")
+    .includes("ADDRESS_INVALID"));
 });

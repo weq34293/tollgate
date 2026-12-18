@@ -22,6 +22,10 @@
 // Pure and offline: no keys, no network. Amounts are exact stroops
 // (BigInt); identity checks (self-dealing, collapse) apply to
 // whichever of owner/agent/vault/token the caller supplies.
+//
+// Address fields also get full StrKey validation (below): a typo'd
+// merchant address that passes a shape check would deploy fine and
+// then deny every spend #8, or worse, allowlist a stranger.
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -62,6 +66,68 @@ function parseStroops(value) {
   return m[1] === "-" ? -stroops : stroops;
 }
 
+// --- StrKey validation (pure JS, no dependency) ---------------------
+// Stellar StrKey = base32 (RFC 4648, no padding) of
+// versionByte || payload || crc16Xmodem(versionByte || payload),
+// checksum little-endian. Account (G...) and contract (C...) payloads
+// are 32 bytes => 56 chars; muxed account (M...) payload is
+// 32-byte key + 8-byte id => 69 chars.
+const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const STRKEY_TYPES = new Map([
+  [6 << 3, { kind: "account", label: "account (G...)", payload: 32 }],
+  [2 << 3, { kind: "contract", label: "contract (C...)", payload: 32 }],
+  [12 << 3, { kind: "muxed", label: "muxed account (M...)", payload: 40 }],
+  [18 << 3, { kind: "secret", label: "secret seed (S...)", payload: 32 }],
+]);
+
+function crc16Xmodem(bytes) {
+  let crc = 0;
+  for (const b of bytes) {
+    crc ^= b << 8;
+    for (let i = 0; i < 8; i++)
+      crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+  }
+  return crc;
+}
+
+function base32Decode(s) {
+  const out = [];
+  let bits = 0, acc = 0;
+  for (const ch of s) {
+    const v = B32.indexOf(ch);
+    if (v < 0) return null;
+    acc = (acc << 5) | v;
+    bits += 5;
+    if (bits >= 8) { bits -= 8; out.push((acc >> bits) & 0xff); }
+  }
+  // Spare trailing bits must be zero (canonical encoding).
+  if (bits > 0 && (acc & ((1 << bits) - 1)) !== 0) return null;
+  return Uint8Array.from(out);
+}
+
+/**
+ * Validate one StrKey string. Returns { kind } for a well-formed
+ * account/contract/muxed/secret StrKey, else { error } where error is
+ * "format" (not base32 / wrong length / non-canonical), "checksum",
+ * or "type" (decodable but a version byte that is not an address
+ * type we recognise — secret seeds included via kind "secret").
+ */
+export function checkStrKey(value) {
+  if (typeof value !== "string" || !value) return { error: "format" };
+  const raw = base32Decode(value);
+  if (!raw || raw.length < 3) return { error: "format" };
+  const type = STRKEY_TYPES.get(raw[0]);
+  if (!type) return { error: "type", version: raw[0] };
+  if (raw.length !== 1 + type.payload + 2) return { error: "format" };
+  const body = raw.subarray(0, raw.length - 2);
+  const stored = raw[raw.length - 2] | (raw[raw.length - 1] << 8);
+  // Kind is known from the version byte even when the checksum
+  // fails, so callers can report wrong-type (e.g. a secret seed in
+  // an address field) ahead of the checksum error.
+  if (crc16Xmodem(body) !== stored) return { error: "checksum", kind: type.kind };
+  return { kind: type.kind };
+}
+
 const fmt = (stroops) => {
   const v = BigInt(stroops);
   const sign = v < 0n ? "-" : "";
@@ -90,6 +156,42 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
   const add = (severity, code, field, message, fix, onChainError) =>
     findings.push({ severity, code, field, message, fix,
       ...(onChainError ? { onChainError } : {}) });
+
+  // StrKey check for one address field. `kinds` = kinds the field's
+  // semantics accept. Muxed (M...) is only ever a warning: the JS SDK
+  // parses it into an Address, but this repo has no on-chain evidence
+  // the vault's Address comparisons treat M... as its underlying
+  // G... — an allowlisted M... may never match the G... payee a spend
+  // presents, silently bricking that merchant. Warn, don't block.
+  const checkAddress = (field, value, kinds, expectLabel) => {
+    const r = checkStrKey(value);
+    const wrongType = r.error === "type" || r.kind === "secret"
+      || (r.kind && r.kind !== "muxed" && !kinds.includes(r.kind));
+    if (!wrongType && (r.error === "format" || r.error === "checksum")) {
+      add("error", "ADDRESS_INVALID", field,
+        `${field} ${JSON.stringify(value)} is not a valid Stellar address (${r.error === "checksum" ? "StrKey checksum mismatch — likely a typo" : "not canonical base32 StrKey of the right length"})`,
+        `paste the exact ${expectLabel} address; a typo'd address deploys fine and then never matches a real payee`);
+    } else if (wrongType) {
+      add("error", "ADDRESS_WRONG_TYPE", field,
+        r.kind === "secret"
+          ? `${field} is a secret seed (S...), not an address — never put a secret in a policy`
+          : `${field} ${JSON.stringify(value)} is ${r.kind ? `${r.kind === "account" ? "an" : "a"} ${r.kind} StrKey` : "an unrecognised StrKey type"}, but this field needs ${expectLabel}`,
+        `use a ${expectLabel} address for ${field}`);
+    } else if (r.kind === "muxed") {
+      add("warning", "ADDRESS_MUXED", field,
+        `${field} is a muxed address (M...): unverified whether the vault's on-chain Address comparison matches it against the underlying G... payee, so this entry may never match a spend`,
+        "use the underlying G... account address unless muxed matching is verified on-chain");
+    }
+  };
+  // owner/agent: account or contract-account (both are valid Soroban
+  // Address signers; native x402 additionally needs ed25519, but the
+  // spend path supports contract agents). vault/token: contracts only.
+  for (const [field, kinds, label] of [
+    ["owner", ["account", "contract"], "account (G...) or contract-account (C...)"],
+    ["agent", ["account", "contract"], "account (G...) or contract-account (C...)"],
+    ["vault", ["contract"], "contract (C...)"],
+    ["token", ["contract"], "contract (C...)"],
+  ]) if (policy[field] != null) checkAddress(field, policy[field], kinds, label);
 
   // Amount fields: parse once, report unrepresentable as an error and
   // skip dependent comparisons for that field (null).
@@ -188,6 +290,9 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
         `allowlist has ${allowlist.length - bad.length - unique.length} duplicate entr${allowlist.length - bad.length - unique.length === 1 ? "y" : "ies"}; the contract dedupes, so the effective size is ${unique.length}`,
         "drop the duplicates so the list reads as the contract stores it");
     for (const a of unique)
+      checkAddress("allowlist", a, ["account", "contract"],
+        "account (G...) or contract (C...) merchant");
+    for (const a of unique)
       if (selfDealing.has(a))
         add("error", "ALLOWLIST_SELF_DEALING", "allowlist",
           `allowlist contains ${a}, which is the owner/agent/vault/token; set_allowlist rejects the whole list`,
@@ -208,6 +313,8 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
       "pass merchantCaps as an object {address: capXlm}", 10);
   } else {
     for (const [merchant, capXlm] of Object.entries(caps)) {
+      checkAddress(`merchantCaps.${merchant}`, merchant,
+        ["account", "contract"], "account (G...) or contract (C...) merchant");
       let v;
       try { v = parseStroops(capXlm); }
       catch (e) {

@@ -307,7 +307,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 171 JS tests: stroops, policy linter, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report
+npm test                    # 175 JS tests: stroops, policy linter, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
 TOLLGATE_OWNER_SECRET=$(stellar keys secret tollgate-owner) npm run ttl-keeper
                             # extend due entries (~7d left -> ~30d) and
@@ -456,6 +456,11 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   #15; merchant sub-budget >= window limit, so #7 always beats #14),
   an empty-allowlist brick, and a window budget unreachable under the
   velocity limit warn with the real effective ceiling in exact stroops.
+  Every address field (owner/agent/vault/token/allowlist/merchant-cap
+  keys) gets full StrKey validation — base32 + CRC16 checksum + type
+  per field (vault/token must be contracts; a secret seed or a typo'd
+  merchant is an error, a muxed M... merchant warns) — implemented in
+  pure JS with no dependency, differentially checked against the SDK.
 - `src/report.js` — owner audit export (`npm run report`): one
   ledger-ordered row per spend (direct vs native x402 labelled),
   denial (typed code; replay-recovered codes stay labelled

@@ -108,7 +108,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   at any time) and #15 over-threshold (approval-agent) denials, plus
   the native x402 evidence txs and bogus-signer `__check_auth` probe.
   Vaults without a guard SKIP, never fake-PASS),
-  `npm test` (171 JS tests), `cd contracts/policy-vault && cargo test`
+  `npm test` (175 JS tests), `cd contracts/policy-vault && cargo test`
   (67 contract tests),
   `bash scripts/deploy-native-x402.sh` (fresh native x402 vault:
   settle + #5/#15 auth-layer denials),
@@ -121,7 +121,8 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   `npm run lint -- policy.json` (policy linter: contract-rejected
   configs are errors; dead guards — approval threshold >= per-tx cap,
   merchant sub-budget >= window limit — empty-allowlist brick and
-  velocity-unreachable budgets warn with the real effective ceiling).
+  velocity-unreachable budgets warn with the real effective ceiling;
+  every address field gets full StrKey checksum/type validation).
 
 ### Innovation (25)
 Agent-payment tools answer "how does the agent pay?" Tollgate answers
@@ -196,7 +197,7 @@ parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
 key rotation, native x402 `__check_auth` payer), 67 contract
-tests + 171 JS tests (incl. MCP server, policy linter, owner audit report export, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder + facilitator buyer path), exact stroops
+tests + 175 JS tests (incl. MCP server, policy linter, owner audit report export, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder + facilitator buyer path), exact stroops
 conversion, zero-dependency dashboard/MCP server, reproducible
 toolchain script, SECURITY.md trust model, honest comparison table
 (docs/COMPARISON.md) incl. where Tollgate is behind, honest notes on
