@@ -9,7 +9,9 @@ third-party facilitators — Coinbase (`x402.org/facilitator`) and
 OpenZeppelin hosted testnet — have since accepted the vault as
 payer through their real `/verify` + `/settle` endpoints and settled
 0.5 XLM each on-chain. The 5-agent fleet was redeployed onto the
-same wasm 2026-12-18 (wasm hash `8b3e6aaaf6c83d23fbde71efa328b8f1f9f6479fc7bc7c16aeb1e627d5c22a91`).
+same wasm 2026-12-18 (wasm hash `8b3e6aaaf6c83d23fbde71efa328b8f1f9f6479fc7bc7c16aeb1e627d5c22a91`),
+and a fleet vault (research-agent) has since settled a native x402
+payment through the Coinbase facilitator (Evidence below).
 Testnet-only, unaudited —
 same as the rest of Tollgate.
 
@@ -133,6 +135,24 @@ below went through the facilitators' own endpoints.
 - Accounting after all of the above: window spent exactly 1.5 XLM /
   tx_count 3 (direct settle + two facilitator settles), vault
   balance 8.5 XLM — the denials recorded nothing.
+- **Fleet vault native payment (2026-12-18):** research-agent fleet
+  vault `CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG`
+  (per-tx cap 2 XLM, no approval threshold, window 5 XLM with 1.5 XLM
+  already spent, balance 18.5 XLM, merchant
+  `GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B`
+  allowlisted) settled 0.5 XLM as payer through the Coinbase
+  facilitator's real `/verify` (`{"isValid":true}`) + `/settle`
+  (success), tx
+  `1421399fb18f4b84390e35d64f89aa78e0676eae174a09766212529c189318dd`
+  (ledger 6308537). Before paying, an over-cap 3 XLM payment was
+  denied #5 PER_TX_CAP_EXCEEDED and a stranger payee 0.1 XLM denied
+  #6 MERCHANT_NOT_ALLOWED, both in enforce-mode simulation against
+  the fleet vault's `__check_auth`. Afterwards window spent was
+  exactly 2 XLM / tx_count 2 and balance 18 XLM. Reproduce with
+  `demo/fleet-native-demo.js`; raw evidence in
+  `demo/fleet-native-evidence.json`, re-checked keylessly by
+  `npm run verify-live` (Horizon SUCCESS + payer still in the fleet
+  registry).
 - `npm run verify-live` re-checks this keylessly: evidence txs on
   Horizon (SUCCESS/FAILED), denial codes re-decoded from RPC
   diagnostics while retention lasts, and a bogus-signer auth entry
@@ -164,12 +184,15 @@ below went through the facilitators' own endpoints.
    with a hand-built payload and no `@x402/*` packages. What
    remains unproven is mainnet facilitator behavior and the stock
    `@x402/stellar` client signer (gap 3).
-2. **Fleet on the current wasm — done, native fleet payment not yet
+2. **Fleet on the current wasm — done, native fleet payment
    exercised.** The 5 testnet fleet vaults were redeployed onto the
    current wasm 2026-12-18 (registry `demo/vaults.json`), so every
-   fleet vault now has `__check_auth`; the facilitator settle
-   evidence above is still from the standalone vault, and no fleet
-   vault has yet settled a native x402 payment.
+   fleet vault now has `__check_auth`, and research-agent has
+   settled a 0.5 XLM native x402 payment through the Coinbase
+   facilitator (Evidence above). The other four fleet vaults have
+   not individually settled a native payment; they run the identical
+   wasm and are covered by `verify-live`'s per-vault `check_spend`
+   dry-runs.
 3. **Stock client signer compatibility.** Whether
    `@x402/stellar`'s signer interface can produce a custom-account
    signature (vs. assuming a G payer) is unverified; today the agent

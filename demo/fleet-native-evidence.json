@@ -1,0 +1,81 @@
+{
+  "network": "testnet",
+  "fleetAgent": "research-agent",
+  "vault": "CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG",
+  "agent": "GDXGSGD7I4OGKKDHO4JVKEFXEHDA2UVDOVBBXDUBBIZSZGTNDOP3L62Q",
+  "merchant": "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B",
+  "explorer": "https://stellar.expert/explorer/testnet/contract/CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG",
+  "at": "2026-12-18T03:58:52.753Z",
+  "steps": [
+    {
+      "label": "over-cap denial (enforce simulation)",
+      "to": "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B",
+      "amountXlm": "3",
+      "simulation": {
+        "ok": false,
+        "errorCode": 5
+      }
+    },
+    {
+      "label": "stranger denial (enforce simulation)",
+      "to": "GDWKGJTYOYMVC2J6PJY5QX25GNAVOLP4BJF4EBTGE7H7L662HBIPQT2S",
+      "amountXlm": "0.1",
+      "simulation": {
+        "ok": false,
+        "errorCode": 6
+      }
+    },
+    {
+      "label": "facilitator settle",
+      "facilitator": "coinbase",
+      "facilitatorUrl": "https://x402.org/facilitator",
+      "payer": "CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG",
+      "payTo": "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B",
+      "asset": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "amountStroops": "5000000",
+      "amountXlm": "0.5",
+      "currentLedger": 6308536,
+      "signatureExpirationLedger": 6308651,
+      "credentials": "legacy Address, BytesN<64> signature",
+      "verify": {
+        "status": 200,
+        "body": {
+          "isValid": true,
+          "payer": "CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG"
+        }
+      },
+      "settle": {
+        "status": 200,
+        "body": {
+          "success": true,
+          "transaction": "1421399fb18f4b84390e35d64f89aa78e0676eae174a09766212529c189318dd",
+          "network": "stellar:testnet",
+          "payer": "CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG"
+        }
+      },
+      "txHash": "1421399fb18f4b84390e35d64f89aa78e0676eae174a09766212529c189318dd",
+      "explorer": "https://stellar.expert/explorer/testnet/tx/1421399fb18f4b84390e35d64f89aa78e0676eae174a09766212529c189318dd"
+    }
+  ],
+  "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+  "policyBefore": {
+    "perTxCapStroops": "20000000",
+    "approvalThresholdStroops": "0",
+    "windowLimitStroops": "50000000",
+    "windowLedgers": 17280,
+    "maxTxsPerWindow": 10,
+    "allowlist": [
+      "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B"
+    ],
+    "windowEffectiveSpentStroops": "15000000",
+    "windowTxCount": 1,
+    "vaultBalanceStroops": "185000000",
+    "paused": false,
+    "revoked": false
+  },
+  "accountingAfter": {
+    "windowEffectiveSpentStroops": "20000000",
+    "windowTxCount": 2,
+    "vaultBalanceStroops": "180000000"
+  }
+}

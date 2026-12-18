@@ -1,0 +1,301 @@
+// Fleet vault native x402 (__check_auth) live evidence on Stellar
+// testnet: one of the 5 fleet vaults in demo/vaults.json (default
+// research-agent) settles a compliant exact payment as payer through
+// a third-party facilitator's real /verify + /settle (default
+// Coinbase x402.org; no @x402/* packages, payload hand-built by
+// src/facilitator.js). If the facilitator path fails, the merchant
+// account settles the agent-signed auth entry directly instead —
+// whichever path actually settled is recorded verbatim, never both
+// claimed. Over-cap and stranger-payee payments are denied in
+// enforce-mode simulation (the facilitator /verify equivalent)
+// before any money moves. Evidence (ids + tx hashes only, no
+// secrets) is written incrementally to demo/fleet-native-evidence.json.
+//
+// Env:
+//   TOLLGATE_AGENT_SECRET     fleet agent secret (stellar keys secret
+//                             tollgate-agent-research for research-agent)
+//   TOLLGATE_MERCHANT_SECRET  merchant secret, only used for the
+//                             direct-settle fallback
+//   FLEET_AGENT_NAME          default research-agent
+//   FACILITATOR_URL           default https://x402.org/facilitator
+//   FACILITATOR_NAME          label for the evidence file
+//   FACILITATOR_API_KEY       optional Bearer key (never written)
+//   AMOUNT_STROOPS            default 5000000 (0.5 XLM)
+//   TIMEOUT_MS                default 120000
+//   MAX_TIMEOUT_SECONDS       default 600
+import { readFileSync, writeFileSync } from "node:fs";
+import * as StellarSdk from "@stellar/stellar-sdk";
+import { rpc, DENY_REASONS, fromStroops } from "../src/vault.js";
+import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
+import { buildFacilitatorPayment, facilitatorPost } from "../src/facilitator.js";
+import { extractContractErrorCode } from "../src/indexer.js";
+
+const { xdr } = StellarSdk;
+const need = (name) => {
+  const v = process.env[name];
+  if (!v) throw new Error(`set ${name} (see header of demo/fleet-native-demo.js)`);
+  return v;
+};
+const fleet = JSON.parse(readFileSync(new URL("./vaults.json", import.meta.url), "utf8"));
+const name = process.env.FLEET_AGENT_NAME ?? "research-agent";
+const entry = fleet.find((f) => f.name === name);
+if (!entry) throw new Error(`no fleet vault named ${name} in demo/vaults.json`);
+if (entry.asset !== "XLM") throw new Error(`${name} is ${entry.asset}, this demo pays native XLM`);
+const VAULT = entry.contractId;
+const MERCHANT = entry.merchant;
+const agentKeypair = StellarSdk.Keypair.fromSecret(need("TOLLGATE_AGENT_SECRET"));
+if (agentKeypair.publicKey() !== entry.agent) {
+  throw new Error(`agent key does not match ${name} agent ${entry.agent}`);
+}
+const amountStroops = BigInt(process.env.AMOUNT_STROOPS ?? "5000000");
+const facilitatorUrl = process.env.FACILITATOR_URL ?? "https://x402.org/facilitator";
+const timeoutMs = Number(process.env.TIMEOUT_MS ?? "120000");
+const maxTimeoutSeconds = Number(process.env.MAX_TIMEOUT_SECONDS ?? "600");
+
+const evidence = {
+  network: "testnet",
+  fleetAgent: name,
+  vault: VAULT,
+  agent: entry.agent,
+  merchant: MERCHANT,
+  explorer: `https://stellar.expert/explorer/testnet/contract/${VAULT}`,
+  at: new Date().toISOString(),
+  steps: [],
+};
+const evidenceUrl = new URL("./fleet-native-evidence.json", import.meta.url);
+const save = () => writeFileSync(evidenceUrl, JSON.stringify(evidence, null, 2) + "\n");
+save();
+
+const addr = (a) => StellarSdk.Address.fromString(a).toScVal();
+const i128 = (v) => StellarSdk.nativeToScVal(v, { type: "i128" });
+
+async function readCall(method, args = []) {
+  const account = await rpc.getAccount(MERCHANT);
+  const tx = new StellarSdk.TransactionBuilder(account, {
+    fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET,
+  }).addOperation(new StellarSdk.Contract(VAULT).call(method, ...args))
+    .setTimeout(60).build();
+  const sim = await rpc.simulateTransaction(tx);
+  if (StellarSdk.rpc.Api.isSimulationError(sim)) throw new Error(sim.error);
+  return StellarSdk.scValToNative(sim.result.retval);
+}
+
+let failures = 0;
+function expect(label, cond, detail) {
+  console.log(`${cond ? "PASS" : "FAIL"}  ${label}${detail ? ` — ${detail}` : ""}`);
+  if (!cond) failures++;
+}
+const codeLabel = (n) => (n != null && DENY_REASONS[n] ? `#${n} ${DENY_REASONS[n].code}` : `#${n}`);
+
+// 0. On-chain policy snapshot: the payment must fit the live policy,
+//    and the merchant must already be allowlisted (this demo never
+//    edits policy — fleet demo state stays untouched).
+const policy = await readCall("get_policy");
+const allowlist = await readCall("get_allowlist");
+const windowBefore = await readCall("window_state");
+const balanceBefore = BigInt(await readCall("vault_balance"));
+evidence.token = policy.token;
+evidence.policyBefore = {
+  perTxCapStroops: BigInt(policy.per_tx_cap).toString(),
+  approvalThresholdStroops: BigInt(policy.approval_threshold).toString(),
+  windowLimitStroops: BigInt(policy.window_limit).toString(),
+  windowLedgers: Number(policy.window_ledgers),
+  maxTxsPerWindow: Number(policy.max_txs_per_window),
+  allowlist,
+  windowEffectiveSpentStroops: BigInt(windowBefore.effective_spent).toString(),
+  windowTxCount: Number(windowBefore.tx_count),
+  vaultBalanceStroops: balanceBefore.toString(),
+  paused: policy.paused,
+  revoked: policy.revoked,
+};
+save();
+expect("merchant is allowlisted on-chain", allowlist.includes(MERCHANT), MERCHANT);
+expect("amount within per-tx cap and window headroom",
+  amountStroops <= BigInt(policy.per_tx_cap)
+    && BigInt(windowBefore.effective_spent) + amountStroops <= BigInt(policy.window_limit)
+    && (BigInt(policy.approval_threshold) === 0n
+      || amountStroops <= BigInt(policy.approval_threshold)),
+  `${fromStroops(amountStroops)} XLM, cap ${fromStroops(BigInt(policy.per_tx_cap))}, `
+  + `window spent ${fromStroops(BigInt(windowBefore.effective_spent))}/`
+  + `${fromStroops(BigInt(policy.window_limit))}, balance ${fromStroops(balanceBefore)}`);
+if (failures) { console.log("policy preconditions failed; not paying"); process.exit(1); }
+
+// Enforce-mode simulation of one native payment (runs __check_auth).
+async function simulatePayment({ to, amount }) {
+  const latest = await rpc.getLatestLedger();
+  const { entry: authEntry } = buildNativeX402AuthEntry({
+    vaultId: VAULT, tokenId: policy.token, to, amountStroops: amount,
+    agentKeypair, signatureExpirationLedger: latest.sequence + 100,
+  });
+  const account = await rpc.getAccount(MERCHANT);
+  const func = xdr.HostFunction.hostFunctionTypeInvokeContract(
+    new xdr.InvokeContractArgs({
+      contractAddress: StellarSdk.Address.fromString(policy.token).toScAddress(),
+      functionName: "transfer",
+      args: [addr(VAULT), addr(to), i128(amount)],
+    }));
+  const tx = new StellarSdk.TransactionBuilder(account, {
+    fee: "1000000", networkPassphrase: StellarSdk.Networks.TESTNET,
+  }).addOperation(StellarSdk.Operation.invokeHostFunction({ func, auth: [authEntry] }))
+    .setTimeout(60).build();
+  const sim = await rpc.simulateTransaction(tx, undefined, "enforce");
+  if (!StellarSdk.rpc.Api.isSimulationError(sim)) return { ok: true };
+  let code = extractContractErrorCode(sim.events ?? sim.diagnosticEvents, VAULT);
+  if (code == null) {
+    const m = String(sim.error ?? "").match(/Error\(Contract, #(\d+)\)/);
+    code = m ? Number(m[1]) : null;
+  }
+  return { ok: false, errorCode: code };
+}
+
+// 1. Denials first (no money moves): over-cap to the allowlisted
+//    merchant (#5) and a stranger payee (#6), both in the auth layer.
+const overCap = BigInt(policy.per_tx_cap) + 10000000n;
+{
+  const sim = await simulatePayment({ to: MERCHANT, amount: overCap });
+  expect(`enforce-sim over-cap ${fromStroops(overCap)} XLM denied #5`,
+    sim.ok === false && sim.errorCode === 5, codeLabel(sim.errorCode));
+  evidence.steps.push({
+    label: "over-cap denial (enforce simulation)", to: MERCHANT,
+    amountXlm: fromStroops(overCap), simulation: sim,
+  });
+  save();
+}
+{
+  const stranger = StellarSdk.Keypair.random().publicKey();
+  const sim = await simulatePayment({ to: stranger, amount: 1000000n });
+  expect("enforce-sim stranger 0.1 XLM denied #6 MERCHANT_NOT_ALLOWED",
+    sim.ok === false && sim.errorCode === 6, codeLabel(sim.errorCode));
+  evidence.steps.push({
+    label: "stranger denial (enforce simulation)", to: stranger,
+    amountXlm: "0.1", simulation: sim,
+  });
+  save();
+}
+
+// 2. Compliant payment via third-party facilitator /verify + /settle.
+let settledTx = null;
+{
+  const latest = await rpc.getLatestLedger();
+  const { paymentPayload, paymentRequirements, signatureExpirationLedger } =
+    buildFacilitatorPayment({
+      vaultId: VAULT, tokenId: policy.token, payTo: MERCHANT,
+      amountStroops, agentKeypair, currentLedger: latest.sequence,
+      maxTimeoutSeconds,
+    });
+  const attempt = {
+    label: "facilitator settle",
+    facilitator: process.env.FACILITATOR_NAME ?? facilitatorUrl,
+    facilitatorUrl, payer: VAULT, payTo: MERCHANT, asset: policy.token,
+    amountStroops: amountStroops.toString(), amountXlm: fromStroops(amountStroops),
+    currentLedger: latest.sequence, signatureExpirationLedger,
+    credentials: "legacy Address, BytesN<64> signature",
+  };
+  evidence.steps.push(attempt);
+  save();
+  try {
+    const verify = await facilitatorPost({
+      facilitatorUrl, route: "/verify", paymentPayload, paymentRequirements,
+      apiKey: process.env.FACILITATOR_API_KEY || undefined, timeoutMs,
+    });
+    attempt.verify = verify;
+    save();
+    console.log(`verify -> HTTP ${verify.status} ${JSON.stringify(verify.body)}`);
+    if (verify.body?.isValid === true) {
+      const settle = await facilitatorPost({
+        facilitatorUrl, route: "/settle", paymentPayload, paymentRequirements,
+        apiKey: process.env.FACILITATOR_API_KEY || undefined, timeoutMs,
+      });
+      attempt.settle = settle;
+      if (settle.body?.transaction) {
+        settledTx = settle.body.transaction;
+        attempt.txHash = settledTx;
+        attempt.explorer = `https://stellar.expert/explorer/testnet/tx/${settledTx}`;
+      }
+      save();
+      console.log(`settle -> HTTP ${settle.status} ${JSON.stringify(settle.body)}`);
+    }
+  } catch (e) {
+    attempt.transportError = `${e.name}: ${e.message}`;
+    save();
+    console.log(`facilitator transport error: ${attempt.transportError} (recorded)`);
+  }
+  expect(`facilitator settled ${fromStroops(amountStroops)} XLM from fleet vault`,
+    settledTx != null && attempt.settle?.body?.success === true,
+    settledTx ? `tx ${settledTx}` : "falling back to merchant-direct settle");
+}
+
+// 3. Fallback only if the facilitator did not settle: merchant
+//    submits the agent-signed auth entry directly (facilitator
+//    settlement role), exactly as demo/native-x402-demo.js does.
+if (!settledTx) {
+  failures--; // facilitator miss is recorded, not fatal if fallback settles
+  const merchantKeypair = StellarSdk.Keypair.fromSecret(need("TOLLGATE_MERCHANT_SECRET"));
+  if (merchantKeypair.publicKey() !== MERCHANT) throw new Error("merchant key mismatch");
+  const latest = await rpc.getLatestLedger();
+  const { entry: authEntry } = buildNativeX402AuthEntry({
+    vaultId: VAULT, tokenId: policy.token, to: MERCHANT, amountStroops,
+    agentKeypair, signatureExpirationLedger: latest.sequence + 100,
+  });
+  const account = await rpc.getAccount(MERCHANT);
+  const func = xdr.HostFunction.hostFunctionTypeInvokeContract(
+    new xdr.InvokeContractArgs({
+      contractAddress: StellarSdk.Address.fromString(policy.token).toScAddress(),
+      functionName: "transfer",
+      args: [addr(VAULT), addr(MERCHANT), i128(amountStroops)],
+    }));
+  const tx = new StellarSdk.TransactionBuilder(account, {
+    fee: "1000000", networkPassphrase: StellarSdk.Networks.TESTNET,
+  }).addOperation(StellarSdk.Operation.invokeHostFunction({ func, auth: [authEntry] }))
+    .setTimeout(120).build();
+  const sim = await rpc.simulateTransaction(tx, undefined, "enforce");
+  if (StellarSdk.rpc.Api.isSimulationError(sim)) {
+    throw new Error(`compliant payment denied in simulation: ${sim.error}`);
+  }
+  const prepared = StellarSdk.rpc.assembleTransaction(tx, sim).build();
+  prepared.sign(merchantKeypair);
+  const sent = await rpc.sendTransaction(prepared);
+  if (sent.status === "ERROR") throw new Error(`send rejected: ${JSON.stringify(sent).slice(0, 300)}`);
+  let got;
+  for (let i = 0; i < 45; i++) {
+    got = await rpc.getTransaction(sent.hash);
+    if (got.status !== "NOT_FOUND") break;
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  settledTx = sent.hash;
+  evidence.steps.push({
+    label: "merchant-direct settle (facilitator fallback)", payer: VAULT,
+    payTo: MERCHANT, amountXlm: fromStroops(amountStroops),
+    txHash: settledTx, txStatus: got.status, ledger: got.ledger,
+    explorer: `https://stellar.expert/explorer/testnet/tx/${settledTx}`,
+  });
+  save();
+  expect("merchant-direct settle landed", got.status === "SUCCESS",
+    `tx ${settledTx} ledger ${got.ledger}`);
+}
+
+// 4. Accounting: exactly one compliant payment recorded on top of the
+//    pre-payment snapshot; the simulated denials recorded nothing.
+{
+  const windowAfter = await readCall("window_state");
+  const balanceAfter = BigInt(await readCall("vault_balance"));
+  const spentAfter = BigInt(windowAfter.effective_spent);
+  evidence.accountingAfter = {
+    windowEffectiveSpentStroops: spentAfter.toString(),
+    windowTxCount: Number(windowAfter.tx_count),
+    vaultBalanceStroops: balanceAfter.toString(),
+  };
+  save();
+  expect("window spent grew by exactly the settled amount",
+    spentAfter === BigInt(windowBefore.effective_spent) + amountStroops
+      && Number(windowAfter.tx_count) === Number(windowBefore.tx_count) + 1,
+    `spent ${fromStroops(spentAfter)} XLM, tx_count ${windowAfter.tx_count}`);
+  expect("vault balance fell by exactly the settled amount",
+    balanceAfter === balanceBefore - amountStroops,
+    `${fromStroops(balanceAfter)} XLM`);
+}
+
+console.log(failures === 0
+  ? "\nFleet native x402 evidence complete: demo/fleet-native-evidence.json"
+  : `\n${failures} check(s) failed.`);
+process.exit(failures === 0 ? 0 : 1);

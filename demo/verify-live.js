@@ -8,7 +8,10 @@
 // tried, and a vault that predates a guard, has it disabled
 // (threshold 0 / no merchant cap), or whose current window/balance
 // no longer isolates that denial SKIPs instead of failing.
-// The native x402 section (when demo/native-x402-deployment.json
+// The fleet native x402 section (when demo/fleet-native-evidence.json
+// exists) verifies on Horizon that a fleet vault itself settled a
+// native x402 payment through a third-party facilitator. The native
+// x402 section (when demo/native-x402-deployment.json
 // exists) verifies the __check_auth evidence txs on Horizon/RPC and
 // probes the deployed vault with a bogus-signer auth entry in
 // enforce-mode simulation: the vault's own __check_auth must run and
@@ -338,6 +341,43 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
           diag.includes("failed ED25519 verification") && diag.includes(ev.contractId),
           "vault __check_auth ran and rejected the non-agent signature");
       }
+    }
+  }
+}
+
+// Fleet native x402 evidence (demo/fleet-native-evidence.json, written
+// by demo/fleet-native-demo.js): a fleet vault — not only the
+// standalone native-x402 vault — settled a native x402 payment as
+// payer through a third-party facilitator. Read-only Horizon check
+// that the recorded settle tx succeeded, and that the payer is a
+// current fleet registry member (a redeployed fleet would make the
+// evidence historical, which SKIPs instead of failing).
+{
+  let fev = null;
+  try {
+    fev = JSON.parse(readFileSync(new URL("./fleet-native-evidence.json", import.meta.url)));
+  } catch { /* no evidence file: skip below */ }
+  const settle = (fev?.steps ?? []).find((s) => s.txHash && s.settle?.body?.success === true)
+    ?? (fev?.steps ?? []).find((s) => s.txHash && s.txStatus === "SUCCESS");
+  if (!fev?.vault || !settle) {
+    console.log("\nSKIP  no fleet native x402 evidence file (demo/fleet-native-evidence.json)");
+  } else if (!fleet.some((f) => f.contractId === fev.vault)) {
+    console.log(`\nSKIP  fleet native x402 payer ${fev.vault} is no longer in the fleet registry (historical evidence)`);
+  } else {
+    console.log(`\nfleet native-x402 vault  ${fev.fleetAgent}  ${explorerContract(fev.vault)}`);
+    try {
+      const res = await fetch(`${HORIZON}/transactions/${settle.txHash}`);
+      if (res.status === 404) {
+        expect("fleet native x402 settle tx exists on Horizon", false, settle.txHash);
+      } else if (!res.ok) {
+        console.log(`SKIP  Horizon HTTP ${res.status} for fleet native x402 settle tx`);
+      } else {
+        const rec = await res.json();
+        expect(`fleet vault native x402 settle (${settle.facilitator ?? settle.label}) tx SUCCESS on Horizon`,
+          rec.successful === true, `ledger ${rec.ledger}`);
+      }
+    } catch (e) {
+      console.log(`SKIP  Horizon unreachable for fleet native x402 settle tx (${e?.message ?? e})`);
     }
   }
 }

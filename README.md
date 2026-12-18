@@ -263,8 +263,8 @@ policy vault.)
 
 ![Tollgate fleet dashboard](docs/assets/dashboard-fleet.png)
 
-(Screenshot shows the previous fleet; retake pending after the
-2026-12-18 redeploy — the live dashboard indexes the new fleet.)
+(Live fleet dashboard after the 2026-12-18 redeploy, indexed
+2026-12-18T03:58:30Z: 5 agents, 9 spends, 7 denials stopped.)
 
 ## How to run
 
