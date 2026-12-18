@@ -130,8 +130,11 @@ XLM/USDC).
 MCP client: `tollgate_simulate` (offline policy backtest, no keys),
 `tollgate_check_spend` (dry-run against the live contract),
 `tollgate_spend`, `tollgate_request_spend` (queue for owner approval),
-`tollgate_pending`, and `tollgate_recommend` (offline: labelled
-legit/attack traffic in, grid-searched policy + report out, no keys).
+`tollgate_pending`, `tollgate_recommend` (offline: labelled
+legit/attack traffic in, grid-searched policy + report out, no keys),
+`tollgate_lint` (offline policy validity + dead-guard check) and
+`tollgate_diff` (offline weakening/tightening preview of a policy
+change) — eight tools in all.
 Config is two env vars — `TOLLGATE_VAULT` +
 `TOLLGATE_AGENT_SECRET`, or `TOLLGATE_AGENT_PUBLIC` for read-only
 check/pending against the live vault with no secret anywhere:
@@ -328,13 +331,13 @@ npm run dashboard           # http://localhost:4020 (fleet, live-indexed; per-va
                             # policy lint + read-only diff preview of a proposed
                             # policy change, weakening highlighted; /api/preview JSON)
 npm run report -- --format csv --out audit.csv  # owner audit export: spends/denials/approvals/owner actions, exact stroops, per-asset totals
-npm run lint -- policy.json # policy linter: contract-rejected configs (#10/#12/#13)
+npm run lint -- examples/policy.json # policy linter: contract-rejected configs (#10/#12/#13)
                             # are errors; dead guards (approval threshold >=
                             # per-tx cap, merchant cap >= window limit),
                             # empty-allowlist brick and velocity-unreachable
                             # budgets warn with the real effective ceiling
                             # (--strict fails on warnings, --json for CI)
-npm run mcp                 # MCP stdio server (lint/simulate/recommend/check/spend/request/pending)
+npm run mcp                 # MCP stdio server, 8 tools (lint/diff/simulate/recommend/check/spend/request/pending)
 npm run notify -- --once    # approval notifier: one poll of the live vault
 npm run notify -- --once --vault C… --vault C…
                             # watch several vaults in one process
@@ -370,8 +373,8 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   #15 and queue via `request_spend`). Host-tested locally (legacy +
   AddressV2 credentials) and proven live on testnet (settle + #5/#15
   auth-layer denial txs above, plus Coinbase and OpenZeppelin
-  facilitator `/verify`+`/settle` acceptance); fleet redeploy is
-  still pending — see
+  facilitator `/verify`+`/settle` acceptance); the 5-agent fleet was
+  redeployed onto this same wasm 2026-12-18 — see
   [docs/NATIVE-X402.md](docs/NATIVE-X402.md). `src/x402-auth.js`
   builds the signed authorization entry. The threshold is
   checked last so #15 means "valid in every other respect, a human
@@ -434,7 +437,7 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   allowlist; the report shows the hand-tuned baseline it beat (on the
   API-credits scenario plus drain traffic: 17/17 legit through, 0 attack
   loss, vs baseline 16/17 with 0.2 leaked). Deterministic, offline.
-- `src/mcp.js` — MCP stdio server (simulate/recommend/check/spend/request/pending; read-only public-key mode; outputSchema + structuredContent, denials as isError).
+- `src/mcp.js` — MCP stdio server, 8 tools (lint/diff/simulate/recommend/check/spend/request/pending; read-only public-key mode; outputSchema + structuredContent, denials as isError).
 - `demo/x402-merchant.js` — 402 paid API settled through the vault:
   quote → policy-checked on-chain spend → retry with tx proof → resource.
 - `src/indexer.js` — event indexer: Soroban spend + owner audit events
@@ -456,7 +459,7 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   weakening highlighted and the ceiling ratio quantified — before the
   owner applies anything on-chain (the dashboard holds no keys;
   `/api/preview` returns the same preview as JSON).
-- `src/lint.js` — policy linter (`npm run lint -- policy.json`, MCP
+- `src/lint.js` — policy linter (`npm run lint -- examples/policy.json`, MCP
   `tollgate_lint`): the simulator mirrors `validate()` and deliberately
   does not enforce policy validity, so the linter mirrors the
   constructor/setter rules instead — configs the contract would reject
@@ -470,7 +473,7 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   per field (vault/token must be contracts; a secret seed or a typo'd
   merchant is an error, a muxed M... merchant warns) — implemented in
   pure JS with no dependency, differentially checked against the SDK.
-- `src/diff.js` — policy diff (`npm run diff -- old.json new.json`,
+- `src/diff.js` — policy diff (`npm run diff -- examples/policy.json examples/policy-proposed.json`,
   `--strict` exits 1 on any weakening, MCP `tollgate_diff`): before
   applying a policy change, every guard move is labelled weakening /
   tightening / neutral — limits or sub-budgets raised, allowlist

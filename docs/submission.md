@@ -122,12 +122,12 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   `npm run report -- --format csv` (owner audit export: spends/
   denials/approvals/owner actions, exact stroops, per-asset totals),
   `npm run notify -- --once` (approval notifier poll),
-  `npm run lint -- policy.json` (policy linter: contract-rejected
+  `npm run lint -- examples/policy.json` (policy linter: contract-rejected
   configs are errors; dead guards — approval threshold >= per-tx cap,
   merchant sub-budget >= window limit — empty-allowlist brick and
   velocity-unreachable budgets warn with the real effective ceiling;
   every address field gets full StrKey checksum/type validation),
-  `npm run diff -- old.json new.json` (policy diff: every guard move
+  `npm run diff -- examples/policy.json examples/policy-proposed.json` (policy diff: every guard move
   labelled weakening/tightening/neutral — approval-tier removal or
   death, allowlist additions, expiry removal, owner/agent change —
   with the effective-ceiling ratio and worst weakening named;
@@ -224,11 +224,11 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
   (evidence demo/vault-deployment.json).
 - Native x402 vault (current wasm): CBCJIWN4D5XHNVUPC6T225SS5DOF5SC2ZHVGIJYCDIWAOOOVBL7NDXEI
   (0.5 XLM settled through `__check_auth` tx
-  78acadc397be925b44ab535c573e2d88b37c496edf7b455926b103d2fa54811a;
+  0063060816dc33024f7a91736fe80e0ea62a7828a93140049d48ffba495c7442;
   3 XLM denied #5 tx
-  42f91842fb1ccc5862b5d82348e2b2cbe464f811d3f2f41e01241eb4f316cdd6;
+  0d74c90660d604ea9f7983bae7834e730be9c9cc79beec66fd1f7ad6e0b79f7a;
   1.5 XLM denied #15 tx
-  f1d34943dc02e2bc622e384fd814601ee4587cadadea9fcb10bbed52e495a108;
+  4de32e05451adf4fbaddcabe39173676b50654a90376ddbb8718fb8354b7e41a;
   evidence demo/native-x402-deployment.json)
 - Fleet approval-agent vault: CDVZTKDCKIKENFWW22J5R5XQVCE4QSMZDY6AGCATJIRASPTFQUWUDY4X (
   approval queue live: threshold 1 XLM, 0.5 XLM auto-spent, direct

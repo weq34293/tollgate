@@ -16,10 +16,10 @@ Sources are the projects' public repos/docs at the date above.
 | Typed agent-facing denials `{code,message,fix}` | ✅ codes 1–20 | — | partial | attacks table | — | — |
 | Self-dealing guard (agent/owner/vault/token) | ✅ #13 | — | — | — | — | — |
 | Agent key rotation, budget inherited | ✅ | signer revoke | passkey | — | — | — |
-| Fleet dashboard + approval notifier | ✅ 5 live vaults, Slack/Discord, per-vault policy lint + weakening-highlighted diff preview |
-| Owner audit export (CSV/JSON) | ✅ spends/denials/approvals, exact stroops, per-asset totals | — | — | — | — | — | — | hosted workspace | live landing | — | — |
+| Fleet dashboard + approval notifier | ✅ 5 live vaults, Slack/Discord, per-vault policy lint + weakening-highlighted diff preview | — | hosted workspace | live landing | — | — |
+| Owner audit export (CSV/JSON) | ✅ spends/denials/approvals, exact stroops, per-asset totals | — | — | — | — | — |
 | Policy linter (dead-guard detection) | ✅ approval tier / sub-budget that can never fire, velocity-unreachable budget, exact effective ceiling | — | — | — | — | — |
-| MCP tools for agents | ✅ lint/simulate/check/spend/request/pending/recommend | — | ✅ | — | — | — |
+| MCP tools for agents | ✅ 8 tools: lint/diff/simulate/check/spend/request/pending/recommend | — | ✅ | — | — | — |
 | Native x402 `__check_auth` payer | ✅ live on testnet (settle + #5/#15 auth-layer denial txs; Coinbase + OpenZeppelin facilitators `/verify`+`/settle` accepted; 5-agent fleet redeployed onto the same wasm 2026-12-18) | smart-account native | ✅ | ✅ channels | ✅ | — |
 | Semantic/intent review | ❌ rules only, no off-chain verdict | — | ✅ GenLayer | — | oracle guard | watchers can freeze |
 | Live product entry | console page + verify-live | docs | hosted + Telegram | ✅ live app + demo | testnet proof | testnet v2 |

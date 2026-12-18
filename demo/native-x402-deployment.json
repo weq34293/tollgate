@@ -6,7 +6,7 @@
   "agent": "GAAGIY7J4VZM2LG63TJ43OGR2ZNNGKFFSEXLQW7HW2VILUXMXWHZXHKW",
   "merchant": "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B",
   "settler": "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B",
-  "settlerRole": "merchant account submitting the signed auth entry directly (facilitator settlement role); no third-party facilitator /verify+/settle yet",
+  "settlerRole": "merchant account submitting the signed auth entry directly (facilitator settlement role) for the steps below; third-party facilitator /verify+/settle evidence is in demo/facilitator-evidence.json",
   "credentials": "legacy Address (x402 exact shape)",
   "policy": {
     "perTxCapStroops": 20000000,
