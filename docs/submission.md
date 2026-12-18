@@ -108,7 +108,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   at any time) and #15 over-threshold (approval-agent) denials, plus
   the native x402 evidence txs and bogus-signer `__check_auth` probe.
   Vaults without a guard SKIP, never fake-PASS),
-  `npm test` (132 JS tests), `cd contracts/policy-vault && cargo test`
+  `npm test` (135 JS tests), `cd contracts/policy-vault && cargo test`
   (67 contract tests),
   `bash scripts/deploy-native-x402.sh` (fresh native x402 vault:
   settle + #5/#15 auth-layer denials),
@@ -160,7 +160,13 @@ finished combination the stock pieces do not ship together: merchant
 allowlist + per-merchant sub-budgets, tx-count velocity, a human
 approval queue above a threshold, typed agent-facing denials, and a
 fleet dashboard/notifier — decided by the contract on-chain, with no
-backend executor or off-chain verdict in the payment path. Honest
+backend executor or off-chain verdict in the payment path. A buyer
+can feel the integration before funding anything: `npm run
+quickstart` runs the full 402 -> policy gate -> typed-denial
+self-correction loop offline against a local merchant (#14 falls
+back to a backup merchant, #15 queues for the owner, #6 is refused;
+asserted in tests), and going live swaps the offline gate for
+`VaultClient.spend` with identical denial handling. Honest
 limit: testnet only today, unaudited, no external users yet — the
 fleet, scenarios and live denials are the evidence, not traction
 claims.
@@ -171,7 +177,7 @@ parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
 key rotation, native x402 `__check_auth` payer), 67 contract
-tests + 132 JS tests (incl. MCP server, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder), exact stroops
+tests + 135 JS tests (incl. MCP server, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder), exact stroops
 conversion, zero-dependency dashboard/MCP server, reproducible
 toolchain script, SECURITY.md trust model, honest comparison table
 (docs/COMPARISON.md) incl. where Tollgate is behind, honest notes on

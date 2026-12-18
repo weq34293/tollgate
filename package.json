@@ -13,6 +13,7 @@
     "notify": "node src/notify.js",
     "ttl-keeper": "node src/ttl-keeper.js",
     "scenarios": "node examples/scenarios.js",
+    "quickstart": "node examples/buyer-quickstart.js",
     "mcp": "node src/mcp.js"
   },
   "keywords": [],

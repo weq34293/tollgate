@@ -40,6 +40,9 @@ npm run verify-live    # ~10-30 s: dry-runs spends against the live testnet
                        # inside the deployed vault's __check_auth.
 npm test               # JS tests, offline
 npm run scenarios      # three owner scenarios replayed offline, <1 s
+npm run quickstart     # buyer loop offline: local 402 merchant, policy
+                       # gate, typed-denial self-correction (#14 fall
+                       # back, #15 queue, #6 refuse) — no keys
 ```
 
 On-chain evidence (contract IDs, explorer links, denial/approval tx
@@ -76,6 +79,15 @@ in `test/scenarios.test.js`):
    everything the moment the agent (or its key) stops cooperating.
 
 ## Integrate in an agent (10 lines)
+
+Try the buyer loop first with no keys and no chain:
+`npm run quickstart` (`examples/buyer-quickstart.js`) runs a local
+402 merchant against the policy simulator and shows the agent
+self-correcting on typed denials — merchant sub-budget exhausted
+(#14) falls back to a backup merchant, an over-threshold purchase
+(#15) queues for the owner, an unallowlisted merchant (#6) is
+refused outright. Going live swaps the offline gate for
+`VaultClient.spend` below; the denial handling is identical.
 
 ```js
 import { VaultClient } from "./src/vault.js";
@@ -280,13 +292,14 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 132 JS tests: stroops, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, MCP, native x402 auth entries
+npm test                    # 135 JS tests: stroops, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
 TOLLGATE_OWNER_SECRET=$(stellar keys secret tollgate-owner) npm run ttl-keeper
                             # extend due entries (~7d left -> ~30d) and
                             # restore archived ones; weekly cron keeps an
                             # idle vault from archiving (exit 2 = alert)
 npm run scenarios           # three owner scenarios replayed offline (above)
+npm run quickstart          # buyer loop offline: 402 merchant + typed-denial self-correction (above)
 bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
 cd contracts/policy-vault && cargo test   # 67 contract tests
 cd ../.. && bash scripts/deploy-approval.sh # approval-queue demo (above)

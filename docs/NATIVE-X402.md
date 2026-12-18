@@ -171,7 +171,7 @@ below went through the facilitators' own endpoints.
   (legacy + V2 credentials settle and record exactly once; over-cap
   transfer denied by host auth; `spend`/`withdraw` do not
   double-count).
-- `npm test`: 132 JS tests, including 5 for the entry builder
+- `npm test`: 135 JS tests, including 5 for the entry builder
   (exact-transfer shape, vault-as-payer credentials, signature
   verifies against an independently recomputed payload hash for both
   credential versions, payee/amount tampering invalidates it).

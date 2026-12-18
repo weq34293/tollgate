@@ -1,0 +1,164 @@
+// Buyer quickstart: the whole agent-payment loop, offline, in seconds.
+//
+//   npm run quickstart
+//
+// A local HTTP merchant answers 402 with a quote; the agent pays only
+// if the owner's policy allows it, retries with a single-use proof,
+// and — the part that matters — self-corrects on typed denials:
+// merchant sub-budget exhausted (#14) -> fall back to a backup
+// merchant; above the approval threshold (#15) -> queue for the
+// owner instead of retrying; merchant nobody allowlisted (#6) ->
+// refuse to pay at all. No keys, no network beyond localhost.
+//
+// Honest scope: this is an offline model of the buyer loop. Policy
+// verdicts come from src/simulate.js, which mirrors the deployed
+// contract's check order exactly (parity-tested), and the proof
+// token stands in for the on-chain spend tx hash. The live version
+// of the same loop is demo/x402-merchant.js (real vault spend on
+// testnet, merchant verifies the tx); swapping this file's
+// `policyGate` for `VaultClient.spend` / `requestSpend` (README
+// "Integrate in an agent") is the only change a real buyer makes —
+// the denial handling below is written against the same
+// {code, message, fix} shape the contract client returns.
+import { createServer } from "node:http";
+import { createHash } from "node:crypto";
+import { simulate } from "../src/simulate.js";
+import { DENY_REASONS, fromStroops } from "../src/vault.js";
+
+const DENIAL_BY_CODE = Object.fromEntries(
+  Object.entries(DENY_REASONS).map(([n, d]) => [d.code, { errorCode: Number(n), ...d }]));
+
+// Owner policy: 5/day window, 0.5 per tx, human sign-off above 0.3,
+// the data API sub-capped at 0.5 so it cannot eat the day.
+export const QUICKSTART_POLICY = {
+  perTxCap: 0.5, windowLimit: 5, windowLedgers: 17_280,
+  maxTxsPerWindow: 200, approvalThreshold: 0.3,
+  allowlist: ["GDATA_API", "GSEARCH_API"],
+  merchantCaps: { GDATA_API: 0.5 },
+  startLedger: 1_000_000,
+};
+
+const CATALOG = {
+  "/data":   { payTo: "GDATA_API",   amount: "0.25", resource: "premium dataset" },
+  "/search": { payTo: "GSEARCH_API", amount: "0.1",  resource: "search results" },
+  "/report": { payTo: "GSEARCH_API", amount: "0.4",  resource: "deep report" },
+  "/deal":   { payTo: "GUNKNOWN_API", amount: "0.1", resource: "too-good deal" },
+};
+
+/** Local 402 merchant: quote -> single-use proof -> resource. */
+export function createMerchant() {
+  const redeemed = new Set();
+  const server = createServer((req, res) => {
+    const send = (status, obj) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(obj));
+    };
+    const item = CATALOG[req.url];
+    if (!item) return send(404, { error: "not found" });
+    const proof = req.headers["x-payment-proof"];
+    if (!proof)
+      return send(402, { error: "payment required",
+        accepts: [{ scheme: "tollgate-vault", payTo: item.payTo,
+                    amount: item.amount, asset: "XLM" }] });
+    if (redeemed.has(proof))
+      return send(402, { error: "payment proof already redeemed (single-use)" });
+    redeemed.add(proof);
+    return send(200, { data: item.resource, paidProof: proof });
+  });
+  return server;
+}
+
+/**
+ * The agent. `policyGate(to, amount)` returns {ok:true, proof} or
+ * {ok:false, denied:{errorCode, code, message, fix}} — the exact
+ * shape VaultClient.spend returns live. Denial handling is the
+ * integration surface a buyer actually writes.
+ */
+export function createAgent({ base, policyGate, log = () => {} }) {
+  const pending = [];   // #15 queue: owner decides, agent moves on
+  const journal = [];   // every attempt, for the summary/tests
+  async function buy(path, { fallbackPath } = {}) {
+    const quoteRes = await fetch(`${base}${path}`);
+    if (quoteRes.status !== 402) throw new Error(`expected 402 for ${path}`);
+    const quote = (await quoteRes.json()).accepts[0];
+    const pay = await policyGate(quote.payTo, quote.amount);
+    if (!pay.ok) {
+      const { code, fix } = pay.denied;
+      log(`DENY ${quote.amount} -> ${quote.payTo} [${code}] fix: ${fix}`);
+      journal.push({ path, ...quote, outcome: "denied", code });
+      if (code === "MERCHANT_CAP_EXCEEDED" && fallbackPath) {
+        log(`  self-correct: falling back to ${fallbackPath}`);
+        return buy(fallbackPath);
+      }
+      if (code === "APPROVAL_REQUIRED") {
+        pending.push({ path, ...quote });
+        log(`  self-correct: queued for owner approval (request_spend live)`);
+        return { status: "queued", path };
+      }
+      log(`  self-correct: refusing to pay, moving on`);
+      return { status: "refused", path, code };
+    }
+    const res = await fetch(`${base}${path}`,
+      { headers: { "x-payment-proof": pay.proof } });
+    const body = await res.json();
+    log(`PAID ${quote.amount} -> ${quote.payTo} for ${path}: ${res.status} ${body.data ?? body.error}`);
+    journal.push({ path, ...quote, outcome: res.status === 200 ? "paid" : "proof-rejected", proof: pay.proof });
+    return { status: res.status === 200 ? "ok" : "proof-rejected", path, body, proof: pay.proof };
+  }
+  return { buy, pending, journal };
+}
+
+/** Offline policy gate backed by the contract-parity simulator. */
+export function offlinePolicyGate(policy = QUICKSTART_POLICY) {
+  const history = []; // allowed spends only; denials persist nothing
+  let ledger = policy.startLedger;
+  let nonce = 0;
+  return async (to, amount) => {
+    const attempt = { to, amount, ledger: ledger++ };
+    const verdict = simulate(policy, [...history, attempt]).verdicts.at(-1);
+    if (!verdict.allowed)
+      return { ok: false, denied: DENIAL_BY_CODE[verdict.code] };
+    history.push(attempt);
+    // Stands in for the on-chain spend tx hash (single-use at merchant).
+    const proof = createHash("sha256")
+      .update(`${to}:${amount}:${nonce++}`).digest("hex");
+    return { ok: true, proof };
+  };
+}
+
+export async function runQuickstart({ log = console.log } = {}) {
+  const server = createMerchant();
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const agent = createAgent({ base, policyGate: offlinePolicyGate(), log });
+    log("Owner policy: 5/day, per-tx cap 0.5, approval above 0.3, data API sub-capped 0.5\n");
+    await agent.buy("/data");                            // 0.25 lands
+    await agent.buy("/data");                            // 0.25 lands (sub-budget now full)
+    await agent.buy("/data", { fallbackPath: "/search" }); // #14 -> backup merchant 0.1
+    await agent.buy("/report");                          // #15 -> owner queue
+    await agent.buy("/deal");                            // #6  -> refused
+    const spent = agent.journal.filter((j) => j.outcome === "paid")
+      .reduce((a, j) => a + BigInt(Math.round(Number(j.amount) * 1e7)), 0n);
+    const summary = {
+      paid: agent.journal.filter((j) => j.outcome === "paid").length,
+      denied: agent.journal.filter((j) => j.outcome === "denied")
+        .map((j) => j.code),
+      queued: agent.pending.length,
+      spent: fromStroops(spent),
+    };
+    log(`\n=> ${summary.paid} resources bought, spent ${summary.spent} of the 5/day window; ` +
+        `denials handled ${JSON.stringify(summary.denied)}; ` +
+        `${summary.queued} purchase waiting on the owner. ` +
+        `Worst case was never the vault balance — it is the window budget.`);
+    return { agent, summary, base, server };
+  } catch (e) {
+    server.close();
+    throw e;
+  }
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const { server } = await runQuickstart();
+  server.close();
+}
