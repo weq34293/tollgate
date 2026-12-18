@@ -5,7 +5,7 @@ import { handleMessage, callTool, TOOLS } from "../src/mcp.js";
 const rpc = (method, params, id = 1) => ({ jsonrpc: "2.0", id, method, params });
 const body = (res) => JSON.parse(res.result.content[0].text);
 
-test("initialize + tools/list expose the six tollgate tools", async () => {
+test("initialize + tools/list expose the seven tollgate tools", async () => {
   const init = await handleMessage(rpc("initialize", { protocolVersion: "2024-11-05" }));
   assert.equal(init.result.serverInfo.name, "tollgate");
   assert.equal(init.result.protocolVersion, "2024-11-05");
@@ -13,7 +13,8 @@ test("initialize + tools/list expose the six tollgate tools", async () => {
   assert.deepEqual(
     list.result.tools.map((t) => t.name),
     ["tollgate_simulate", "tollgate_check_spend", "tollgate_spend",
-     "tollgate_request_spend", "tollgate_pending", "tollgate_recommend"]);
+     "tollgate_request_spend", "tollgate_pending", "tollgate_recommend",
+     "tollgate_lint"]);
   for (const t of TOOLS) assert.equal(t.inputSchema.type, "object");
 });
 

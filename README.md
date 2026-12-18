@@ -307,7 +307,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 160 JS tests: stroops, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report
+npm test                    # 171 JS tests: stroops, policy linter, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
 TOLLGATE_OWNER_SECRET=$(stellar keys secret tollgate-owner) npm run ttl-keeper
                             # extend due entries (~7d left -> ~30d) and
@@ -326,7 +326,13 @@ TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run x402-demo
 bash scripts/deploy-fleet.sh  # 5-agent fleet: XLM + USDC + sub-budget + approval, denials on-chain
 npm run dashboard           # http://localhost:4020 (fleet, live-indexed)
 npm run report -- --format csv --out audit.csv  # owner audit export: spends/denials/approvals/owner actions, exact stroops, per-asset totals
-npm run mcp                 # MCP stdio server (simulate/recommend/check/spend/request/pending)
+npm run lint -- policy.json # policy linter: contract-rejected configs (#10/#12/#13)
+                            # are errors; dead guards (approval threshold >=
+                            # per-tx cap, merchant cap >= window limit),
+                            # empty-allowlist brick and velocity-unreachable
+                            # budgets warn with the real effective ceiling
+                            # (--strict fails on warnings, --json for CI)
+npm run mcp                 # MCP stdio server (lint/simulate/recommend/check/spend/request/pending)
 npm run notify -- --once    # approval notifier: one poll of the live vault
 npm run notify -- --once --vault C… --vault C…
                             # watch several vaults in one process
@@ -441,6 +447,15 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
 - `src/dashboard.js` — zero-dependency fleet dashboard (HTML + /api/fleet),
   showing each capped merchant's sub-budget used / cap, the approval
   threshold, the live pending queue, and approval outcomes.
+- `src/lint.js` — policy linter (`npm run lint -- policy.json`, MCP
+  `tollgate_lint`): the simulator mirrors `validate()` and deliberately
+  does not enforce policy validity, so the linter mirrors the
+  constructor/setter rules instead — configs the contract would reject
+  (#10/#12/#13) are errors before a deploy tx is spent, and guards that
+  can never fire (approval threshold >= per-tx cap, so #5 always beats
+  #15; merchant sub-budget >= window limit, so #7 always beats #14),
+  an empty-allowlist brick, and a window budget unreachable under the
+  velocity limit warn with the real effective ceiling in exact stroops.
 - `src/report.js` — owner audit export (`npm run report`): one
   ledger-ordered row per spend (direct vs native x402 labelled),
   denial (typed code; replay-recovered codes stay labelled

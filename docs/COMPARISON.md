@@ -18,11 +18,12 @@ Sources are the projects' public repos/docs at the date above.
 | Agent key rotation, budget inherited | ✅ | signer revoke | passkey | — | — | — |
 | Fleet dashboard + approval notifier | ✅ 5 live vaults, Slack/Discord |
 | Owner audit export (CSV/JSON) | ✅ spends/denials/approvals, exact stroops, per-asset totals | — | — | — | — | — | — | hosted workspace | live landing | — | — |
-| MCP tools for agents | ✅ simulate/check/spend/request/pending/recommend | — | ✅ | — | — | — |
+| Policy linter (dead-guard detection) | ✅ approval tier / sub-budget that can never fire, velocity-unreachable budget, exact effective ceiling | — | — | — | — | — |
+| MCP tools for agents | ✅ lint/simulate/check/spend/request/pending/recommend | — | ✅ | — | — | — |
 | Native x402 `__check_auth` payer | ✅ live on testnet (settle + #5/#15 auth-layer denial txs; Coinbase + OpenZeppelin facilitators `/verify`+`/settle` accepted; 5-agent fleet redeployed onto the same wasm 2026-12-18) | smart-account native | ✅ | ✅ channels | ✅ | — |
 | Semantic/intent review | ❌ rules only, no off-chain verdict | — | ✅ GenLayer | — | oracle guard | watchers can freeze |
 | Live product entry | console page + verify-live | docs | hosted + Telegram | ✅ live app + demo | testnet proof | testnet v2 |
-| Tests | 160 JS + 67 contract | audited library | — | 49 + CI | 11 contract | 38 |
+| Tests | 171 JS + 67 contract | audited library | — | 49 + CI | 11 contract | 38 |
 
 Where Tollgate is behind, plainly: its native x402 payer
 (`__check_auth`, docs/NATIVE-X402.md) is proven live on testnet

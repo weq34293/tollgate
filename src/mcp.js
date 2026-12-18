@@ -1,6 +1,7 @@
 // Tollgate as an MCP server: the agent-native surface for the policy
 // vault. An MCP client (Claude Code, Cursor, any agent runtime) gets
-// six tools — simulate a policy offline, recommend a policy from
+// seven tools — lint a policy offline, simulate it offline,
+// recommend a policy from
 // labelled traffic offline, dry-run a spend against the live
 // contract, spend, queue a large spend for owner approval, and read
 // the pending queue. Every denial comes back as the same typed
@@ -16,7 +17,8 @@
 //   TOLLGATE_AGENT_PUBLIC   agent public key (G…) instead of the
 //                           secret: read-only check/pending against
 //                           the live vault, no secret anywhere
-// tollgate_simulate and tollgate_recommend need neither and work
+// tollgate_lint, tollgate_simulate and tollgate_recommend need
+// neither and work
 // fully offline.
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
@@ -24,6 +26,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { VaultClient } from "./vault.js";
 import { simulate } from "./simulate.js";
 import { recommendPolicy } from "./recommend.js";
+import { lintPolicy } from "./lint.js";
 
 // outputSchema + structuredContent (MCP spec): structured clients get
 // machine-readable answers; the text block carries the same JSON for
@@ -337,6 +340,53 @@ export const TOOLS = [
       },
     },
   },
+  {
+    name: "tollgate_lint",
+    description:
+      "Offline policy linter: check a vault policy before deploying or " +
+      "funding it. Errors mirror the contract's construction/setter " +
+      "rejections (#10/#12/#13); warnings flag guards that can never " +
+      "fire (approval threshold >= per-tx cap, merchant sub-budget >= " +
+      "window limit), an empty-allowlist brick, and a window budget " +
+      "unreachable under the velocity limit, naming the real effective " +
+      "ceiling. No keys, no network. Run before tollgate_simulate.",
+    annotations: readOnly,
+    outputSchema: {
+      type: "object",
+      required: ["ok", "errors", "warnings", "findings", "summary"],
+      properties: {
+        ok: { type: "boolean", description: "no errors (warnings allowed)" },
+        errors: { type: "number" }, warnings: { type: "number" },
+        findings: { type: "array", items: { type: "object" } },
+        summary: { type: "object" },
+      },
+    },
+    inputSchema: {
+      type: "object",
+      required: ["policy"],
+      properties: {
+        policy: {
+          type: "object",
+          required: ["perTxCap", "windowLimit", "windowLedgers", "allowlist"],
+          properties: {
+            perTxCap: { type: "string", description: "XLM decimal" },
+            windowLimit: { type: "string", description: "XLM decimal" },
+            windowLedgers: { type: "number" },
+            maxTxsPerWindow: { type: "number" },
+            allowlist: { type: "array", items: { type: "string" } },
+            merchantCaps: { type: "object", description: "address -> sub-budget XLM" },
+            approvalThreshold: { type: "string", description: "XLM decimal" },
+            expiresLedger: { type: "number" },
+            balance: { type: "string", description: "XLM decimal" },
+            agent: { type: "string" }, owner: { type: "string" },
+            vault: { type: "string" }, token: { type: "string" },
+          },
+        },
+        currentLedger: { type: "number",
+          description: "enables already-expired / expiry-soon checks" },
+      },
+    },
+  },
 ];
 
 const text = (obj, isError = false) => ({
@@ -361,7 +411,7 @@ export function vaultFromEnv(env = process.env) {
       "set TOLLGATE_VAULT (policy-vault contract id) and " +
       "TOLLGATE_AGENT_SECRET (agent secret key), or " +
       "TOLLGATE_AGENT_PUBLIC for read-only check/pending — " +
-      "tollgate_simulate and tollgate_recommend work without them");
+      "tollgate_lint, tollgate_simulate and tollgate_recommend work without them");
   }
   const vault = new VaultClient({
     contractId,
@@ -379,6 +429,9 @@ export async function callTool(name, args = {}, deps = {}) {
   const getVault = deps.getVault ?? (() => vaultFromEnv(deps.env));
   try {
     switch (name) {
+      case "tollgate_lint":
+        return text(jsonSafe(lintPolicy(args.policy,
+          { currentLedger: args.currentLedger ?? null })));
       case "tollgate_simulate":
         return text(jsonSafe(simulate(args.policy, args.traffic)));
       case "tollgate_recommend": {

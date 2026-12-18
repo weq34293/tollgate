@@ -15,7 +15,8 @@
     "scenarios": "node examples/scenarios.js",
     "quickstart": "node examples/buyer-quickstart.js",
     "mcp": "node src/mcp.js",
-    "report": "node src/report.js"
+    "report": "node src/report.js",
+    "lint": "node src/lint.js"
   },
   "keywords": [],
   "author": "",
