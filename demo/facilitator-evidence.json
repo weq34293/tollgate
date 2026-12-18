@@ -1,0 +1,165 @@
+{
+  "network": "testnet",
+  "vault": "CA4PQ2AUFJVCSK4TXCPAVT2YGRPHC667GANOVKRO2P3C4LJNI5QIB6GA",
+  "attempts": [
+    {
+      "facilitator": "Coinbase x402 facilitator (x402.org)",
+      "facilitatorUrl": "https://x402.org/facilitator",
+      "at": "2026-12-17T23:11:51.885Z",
+      "payer": "CA4PQ2AUFJVCSK4TXCPAVT2YGRPHC667GANOVKRO2P3C4LJNI5QIB6GA",
+      "payTo": "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B",
+      "asset": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "amountStroops": "5000000",
+      "currentLedger": 6305091,
+      "signatureExpirationLedger": 6305146,
+      "credentials": "legacy Address, BytesN<64> signature",
+      "interrupted": "client process died before the /verify response was recorded; no settlement occurred (merchant payment history unchanged); superseded by a fresh attempt with a new nonce"
+    },
+    {
+      "facilitator": "Coinbase x402 facilitator (x402.org)",
+      "facilitatorUrl": "https://x402.org/facilitator",
+      "at": "2026-12-17T23:47:34.299Z",
+      "payer": "CA4PQ2AUFJVCSK4TXCPAVT2YGRPHC667GANOVKRO2P3C4LJNI5QIB6GA",
+      "payTo": "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B",
+      "asset": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "amountStroops": "5000000",
+      "currentLedger": 6305519,
+      "signatureExpirationLedger": 6305574,
+      "credentials": "legacy Address, BytesN<64> signature",
+      "interrupted": "client process died before the /verify response was recorded (2nd such interruption, 07:47 CST); no settlement occurred (re-verified 2026-12-18 08:02 CST: merchant latest payment still 2026-12-17T22:02:49Z tx 78acadc3..., vault balance 95000000 stroops, window spent 5000000); superseded by a fresh bounded-timeout attempt with a new nonce"
+    },
+    {
+      "facilitator": "Coinbase x402 facilitator (x402.org)",
+      "facilitatorUrl": "https://x402.org/facilitator",
+      "at": "2026-12-18T00:03:53.993Z",
+      "payer": "CA4PQ2AUFJVCSK4TXCPAVT2YGRPHC667GANOVKRO2P3C4LJNI5QIB6GA",
+      "payTo": "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B",
+      "asset": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "amountStroops": "5000000",
+      "currentLedger": 6305715,
+      "signatureExpirationLedger": 6305770,
+      "credentials": "legacy Address, BytesN<64> signature",
+      "verifyError": "TimeoutError: The operation was aborted due to timeout"
+    },
+    {
+      "facilitator": "OpenZeppelin hosted testnet (Built on Stellar)",
+      "facilitatorUrl": "https://channels.openzeppelin.com/x402/testnet",
+      "at": "2026-12-18T00:35:36.176Z",
+      "payer": "CA4PQ2AUFJVCSK4TXCPAVT2YGRPHC667GANOVKRO2P3C4LJNI5QIB6GA",
+      "payTo": "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B",
+      "asset": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "amountStroops": "5000000",
+      "currentLedger": 6306096,
+      "signatureExpirationLedger": 6306151,
+      "credentials": "legacy Address, BytesN<64> signature",
+      "verifyError": "TimeoutError: The operation was aborted due to timeout"
+    },
+    {
+      "facilitator": "Coinbase x402 facilitator (x402.org)",
+      "facilitatorUrl": "https://x402.org/facilitator",
+      "at": "2026-12-18T01:54:04.226Z",
+      "payer": "CA4PQ2AUFJVCSK4TXCPAVT2YGRPHC667GANOVKRO2P3C4LJNI5QIB6GA",
+      "payTo": "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B",
+      "asset": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "amountStroops": "5000000",
+      "currentLedger": 6307037,
+      "signatureExpirationLedger": 6307152,
+      "credentials": "legacy Address, BytesN<64> signature",
+      "timeoutMs": 120000,
+      "maxTimeoutSeconds": 600,
+      "verify": {
+        "status": 200,
+        "body": {
+          "isValid": false,
+          "invalidReason": "invalid_exact_stellar_payload_event_not_transfer",
+          "payer": "CA4PQ2AUFJVCSK4TXCPAVT2YGRPHC667GANOVKRO2P3C4LJNI5QIB6GA"
+        }
+      }
+    },
+    {
+      "facilitator": "OpenZeppelin hosted testnet (Built on Stellar)",
+      "facilitatorUrl": "https://channels.openzeppelin.com/x402/testnet",
+      "at": "2026-12-18T01:54:07.750Z",
+      "payer": "CA4PQ2AUFJVCSK4TXCPAVT2YGRPHC667GANOVKRO2P3C4LJNI5QIB6GA",
+      "payTo": "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B",
+      "asset": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "amountStroops": "5000000",
+      "currentLedger": 6307038,
+      "signatureExpirationLedger": 6307153,
+      "credentials": "legacy Address, BytesN<64> signature",
+      "timeoutMs": 120000,
+      "maxTimeoutSeconds": 600,
+      "verify": {
+        "status": 200,
+        "body": {
+          "invalidMessage": "Non-transfer contract event detected",
+          "invalidReason": "invalid_exact_stellar_payload_event_not_transfer",
+          "isValid": false,
+          "payer": "CA4PQ2AUFJVCSK4TXCPAVT2YGRPHC667GANOVKRO2P3C4LJNI5QIB6GA"
+        }
+      }
+    },
+    {
+      "facilitator": "coinbase",
+      "facilitatorUrl": "https://x402.org/facilitator",
+      "at": "2026-12-18T02:15:58.206Z",
+      "payer": "CBCJIWN4D5XHNVUPC6T225SS5DOF5SC2ZHVGIJYCDIWAOOOVBL7NDXEI",
+      "payTo": "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B",
+      "asset": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "amountStroops": "5000000",
+      "currentLedger": 6307300,
+      "signatureExpirationLedger": 6307415,
+      "credentials": "legacy Address, BytesN<64> signature",
+      "timeoutMs": 120000,
+      "maxTimeoutSeconds": 600,
+      "verify": {
+        "status": 200,
+        "body": {
+          "isValid": true,
+          "payer": "CBCJIWN4D5XHNVUPC6T225SS5DOF5SC2ZHVGIJYCDIWAOOOVBL7NDXEI"
+        }
+      },
+      "settle": {
+        "status": 200,
+        "body": {
+          "success": true,
+          "transaction": "f9142dfa5849ecb6206ffe542099461a62e6b4bf5a093b39f1146bf1c7b75697",
+          "network": "stellar:testnet",
+          "payer": "CBCJIWN4D5XHNVUPC6T225SS5DOF5SC2ZHVGIJYCDIWAOOOVBL7NDXEI"
+        }
+      },
+      "explorer": "https://stellar.expert/explorer/testnet/tx/f9142dfa5849ecb6206ffe542099461a62e6b4bf5a093b39f1146bf1c7b75697"
+    },
+    {
+      "facilitator": "openzeppelin",
+      "facilitatorUrl": "https://channels.openzeppelin.com/x402/testnet",
+      "at": "2026-12-18T02:16:28.022Z",
+      "payer": "CBCJIWN4D5XHNVUPC6T225SS5DOF5SC2ZHVGIJYCDIWAOOOVBL7NDXEI",
+      "payTo": "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B",
+      "asset": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "amountStroops": "5000000",
+      "currentLedger": 6307306,
+      "signatureExpirationLedger": 6307421,
+      "credentials": "legacy Address, BytesN<64> signature",
+      "timeoutMs": 120000,
+      "maxTimeoutSeconds": 600,
+      "verify": {
+        "status": 200,
+        "body": {
+          "isValid": true,
+          "payer": "CBCJIWN4D5XHNVUPC6T225SS5DOF5SC2ZHVGIJYCDIWAOOOVBL7NDXEI"
+        }
+      },
+      "settle": {
+        "status": 200,
+        "body": {
+          "network": "stellar:testnet",
+          "payer": "CBCJIWN4D5XHNVUPC6T225SS5DOF5SC2ZHVGIJYCDIWAOOOVBL7NDXEI",
+          "success": true,
+          "transaction": "b556e7fcbf36fc9303f508181603cbf0ef4016536b16c66f5913d40cd3e702ff"
+        }
+      },
+      "explorer": "https://stellar.expert/explorer/testnet/tx/b556e7fcbf36fc9303f508181603cbf0ef4016536b16c66f5913d40cd3e702ff"
+    }
+  ]
+}

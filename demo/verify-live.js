@@ -274,6 +274,30 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
         }
       }
     }
+    // Third-party facilitator settles (demo/facilitator-evidence.json):
+    // each recorded successful settle for THIS vault must be a
+    // SUCCESS tx on Horizon. Rejections stay in the evidence file
+    // as measured history; only successes are asserted here.
+    try {
+      const fev = JSON.parse(readFileSync(
+        new URL("./facilitator-evidence.json", import.meta.url)));
+      for (const a of fev.attempts ?? []) {
+        const tx = a.settle?.body?.transaction;
+        if (!tx || a.payer !== ev.contractId || a.settle?.body?.success !== true) continue;
+        try {
+          const res = await fetch(`${HORIZON}/transactions/${tx}`);
+          if (!res.ok) {
+            console.log(`SKIP  Horizon HTTP ${res.status} for ${a.facilitator} settle tx`);
+          } else {
+            const rec = await res.json();
+            expect(`facilitator ${a.facilitator} settle tx SUCCESS on Horizon`,
+              rec.successful === true, `ledger ${rec.ledger}`);
+          }
+        } catch (e) {
+          console.log(`SKIP  Horizon unreachable for ${a.facilitator} settle tx (${e?.message ?? e})`);
+        }
+      }
+    } catch { /* no facilitator evidence file: nothing to assert */ }
     // Bogus-signer __check_auth probe (enforce-mode simulation).
     const latest = await rpc.getLatestLedger();
     const { entry } = buildNativeX402AuthEntry({

@@ -86,16 +86,17 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   exact `transfer(from = vault, …)` authorization entry is
   policy-checked and accounted in the auth layer itself (agent
   signature, single exact-transfer context, default-deny). Proven
-  live on testnet 2026-12-18 (vault CA4PQ2AU…6GA, current wasm):
-  compliant 0.5 XLM settled through `__check_auth` (tx 78acadc3…),
+  live on testnet 2026-12-18 (vault CBCJIWN4…DXEI, current wasm):
+  compliant 0.5 XLM settled through `__check_auth` (tx 00630608…),
   over-cap 3 XLM denied #5 and over-threshold 1.5 XLM denied #15 in
-  the auth layer as failed txs, window spent exactly 0.5 afterwards;
+  the auth layer as failed txs; Coinbase and OpenZeppelin hosted
+  facilitators both accepted the vault as payer via real
+  `/verify`+`/settle` and settled 0.5 XLM each (txs f9142dfa…,
+  b556e7fc…), window spent exactly 1.5 afterwards;
   `npm run verify-live` re-checks the evidence txs keylessly plus a
   bogus-signer probe rejected inside the deployed `__check_auth`.
-  The merchant submitted the entries directly (facilitator settlement
-  role); third-party facilitator `/verify`+`/settle` acceptance and
-  fleet redeploy are not yet done — docs/NATIVE-X402.md states the
-  gaps plainly.
+  Fleet redeploy onto the current wasm is not yet done —
+  docs/NATIVE-X402.md states the remaining gaps plainly.
 - Judges run: `npm ci && npm run verify-live` (Node ≥ 22.12, no
   keys or toolchain: dry-runs spends against the live fleet and shows
   the over-cap/stranger denials on every XLM vault plus #13
@@ -104,8 +105,8 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   at any time) and #15 over-threshold (approval-agent) denials, plus
   the native x402 evidence txs and bogus-signer `__check_auth` probe.
   Vaults without a guard SKIP, never fake-PASS),
-  `npm test` (109 JS tests), `cd contracts/policy-vault && cargo test`
-  (66 contract tests),
+  `npm test` (131 JS tests), `cd contracts/policy-vault && cargo test`
+  (67 contract tests),
   `bash scripts/deploy-native-x402.sh` (fresh native x402 vault:
   settle + #5/#15 auth-layer denials),
   `bash scripts/deploy-approval.sh` (fresh approval vault + full
@@ -166,8 +167,8 @@ Rust contract (SDK 30, no_std, ledger-based windows, state-before-transfer,
 parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
-key rotation, native x402 `__check_auth` payer), 66 contract
-tests + 109 JS tests (incl. MCP server, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder), exact stroops
+key rotation, native x402 `__check_auth` payer), 67 contract
+tests + 131 JS tests (incl. MCP server, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder), exact stroops
 conversion, zero-dependency dashboard/MCP server, reproducible
 toolchain script, SECURITY.md trust model, honest comparison table
 (docs/COMPARISON.md) incl. where Tollgate is behind, honest notes on
@@ -183,7 +184,7 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
   denials #5/#6/#13/#14/#7/#1 all enforced in the same run;
   `npm run verify-live` all live checks passed right after
   (evidence demo/vault-deployment.json).
-- Native x402 vault (current wasm): CA4PQ2AUFJVCSK4TXCPAVT2YGRPHC667GANOVKRO2P3C4LJNI5QIB6GA
+- Native x402 vault (current wasm): CBCJIWN4D5XHNVUPC6T225SS5DOF5SC2ZHVGIJYCDIWAOOOVBL7NDXEI
   (0.5 XLM settled through `__check_auth` tx
   78acadc397be925b44ab535c573e2d88b37c496edf7b455926b103d2fa54811a;
   3 XLM denied #5 tx

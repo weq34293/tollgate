@@ -46,6 +46,20 @@ export function decodeEvent(ev) {
       at: ev.ledgerClosedAt ?? null,
     };
   }
+  if (topics[0] === "transfer" && topics.length >= 3) {
+    // SEP-41 transfer (topics: transfer, from, to; data: amount).
+    // Native x402 spends emit no vault `spend` event — facilitators
+    // reject non-transfer events — so the transfer out of the vault
+    // is the spend record. fetchVaultEvents keeps only transfers
+    // whose `from` is a tracked vault and dedupes against the
+    // richer `spend` event direct spends emit in the same tx.
+    return {
+      kind: "spend", via: "transfer", contractId: topics[1],
+      to: topics[2], amount: BigInt(native(ev.value)),
+      windowSpent: null, ledger: ev.ledger, txHash: ev.txHash,
+      at: ev.ledgerClosedAt ?? null,
+    };
+  }
   if (topics[0] === "revoked") {
     return { kind: "revoked", contractId: contractIdOf(ev), ledger: ev.ledger, txHash: ev.txHash, at: ev.ledgerClosedAt ?? null };
   }
@@ -81,29 +95,44 @@ export function decodeEvent(ev) {
   return null;
 }
 
-/** All spend/revoked/owner events for the vaults within RPC retention. */
-export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000 } = {}) {
+/**
+ * All spend/revoked/owner events for the vaults within RPC retention.
+ * Pass the vaults' token contract ids to also recover native x402
+ * spends from SEP-41 transfer events (the auth path emits no vault
+ * event); transfers already covered by a same-tx `spend` event, and
+ * owner withdrawals, are deduped out.
+ */
+export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000, tokenContractIds = [] } = {}) {
   const latest = await rpc.getLatestLedger();
   const startLedger = Math.max(1, latest.sequence - lookbackLedgers);
+  const vaultSet = new Set(contractIds);
   const events = [];
   let cursor, prevCursor;
   // RPC scans a bounded ledger range per page: an empty page is not the
   // end, only a cursor that stops advancing (or reaches latest) is.
   for (let page = 0; page < 500; page++) {
     const res = await rpc.getEvents({
-      filters: [{ type: "contract", contractIds }],
+      filters: [{ type: "contract", contractIds: [...contractIds, ...tokenContractIds] }],
       limit: 1000,
       ...(cursor ? { cursor } : { startLedger }),
     });
     for (const ev of res.events ?? []) {
       const decoded = decodeEvent(ev);
-      if (decoded) events.push(decoded);
+      if (!decoded) continue;
+      if (decoded.via === "transfer" && !vaultSet.has(decoded.contractId)) continue;
+      events.push(decoded);
     }
     prevCursor = cursor;
     cursor = res.cursor;
     if (!cursor || cursor === prevCursor) break;
   }
-  return events.sort((a, b) => a.ledger - b.ledger);
+  const covered = new Set(events
+    .filter((e) => e.via !== "transfer"
+      && (e.kind === "spend" || (e.kind === "owner" && e.action === "withdraw")))
+    .map((e) => `${e.txHash}:${e.contractId}`));
+  return events
+    .filter((e) => e.via !== "transfer" || !covered.has(`${e.txHash}:${e.contractId}`))
+    .sort((a, b) => a.ledger - b.ledger);
 }
 
 /** Extract {to, amount, errorCode} from a failed spend tx, or null. */
@@ -310,15 +339,17 @@ export function summarizeFleet(vaults) {
 
 /** Index a whole fleet: registry entries {name, contractId, agent, asset}. */
 export async function indexFleet(registry, { checkSpendFor } = {}) {
-  const events = await fetchVaultEvents(registry.map((v) => v.contractId));
+  const states = await Promise.all(
+    registry.map((entry) => fetchVaultState(entry).catch(() => null)));
+  const tokenContractIds = [...new Set(
+    states.map((s) => s?.policy?.token).filter(Boolean))];
+  const events = await fetchVaultEvents(
+    registry.map((v) => v.contractId), { tokenContractIds });
   const vaults = [];
-  for (const entry of registry) {
-    const [state, denials] = await Promise.all([
-      fetchVaultState(entry).catch(() => null),
-      fetchDenials(entry, checkSpendFor?.(entry)).catch(() => []),
-    ]);
+  for (const [i, entry] of registry.entries()) {
+    const denials = await fetchDenials(entry, checkSpendFor?.(entry)).catch(() => []);
     vaults.push({
-      ...entry, state, denials,
+      ...entry, state: states[i], denials,
       events: events.filter((e) => e.contractId === entry.contractId),
     });
   }

@@ -31,9 +31,12 @@ starting point.
   agents deny #20) and running the identical policy/accounting as
   `spend`. Everything else denies #19. Above-threshold native
   payments deny #15 and must queue for approval. Proven live on
-  testnet (settle + #5/#15 denial txs, docs/NATIVE-X402.md);
-  third-party facilitator acceptance is not yet proven and the
-  5-agent fleet wasm predates this path.
+  testnet (settle + #5/#15 denial txs, and Coinbase + OpenZeppelin
+  facilitator `/verify`+`/settle` acceptance, docs/NATIVE-X402.md);
+  the 5-agent fleet wasm predates this path. The auth path emits no
+  vault event (facilitators reject non-transfer events under the
+  exact scheme); indexers recover native spends from the transfer
+  event.
 - Deployment requires the owner's auth (`__constructor` calls
   `owner.require_auth()`), so nobody can deploy a look-alike vault
   naming a victim as owner and an attacker as agent.

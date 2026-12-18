@@ -1,0 +1,150 @@
+// Third-party facilitator acceptance check for the native x402 vault
+// payer (docs/NATIVE-X402.md, gap 1).
+//
+// Builds ONE compliant exact payment (default 0.5 XLM, payer = the
+// live native-x402 vault, payTo = its allowlisted merchant) with the
+// hand-built client in src/facilitator.js — no @x402/* packages —
+// then POSTs it to a real facilitator's /verify and, only if the
+// facilitator says the payment is valid, to /settle. A rejection is
+// recorded verbatim: a measured "no" from a facilitator is evidence
+// too, and docs must not claim acceptance that did not happen.
+//
+// Env:
+//   TOLLGATE_AGENT_SECRET   agent secret (stellar keys secret tollgate-agent)
+//   FACILITATOR_URL         e.g. https://x402.org/facilitator
+//                           or https://channels.openzeppelin.com/x402/testnet
+//   FACILITATOR_API_KEY     optional Bearer key (never written to disk)
+//   FACILITATOR_NAME        label for the evidence file
+//   AMOUNT_STROOPS          optional, default 5000000 (0.5 XLM)
+//   TIMEOUT_MS              optional, default 120000 (measured: both
+//                           public facilitators' backend routes hang
+//                           >30s from some egresses; run in background)
+//   MAX_TIMEOUT_SECONDS     optional, default 600 (auth-entry window;
+//                           must outlive a slow verify + settle pair)
+//
+// Evidence (ids, responses, tx hashes — no secrets) is appended to
+// demo/facilitator-evidence.json after every step.
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import * as StellarSdk from "@stellar/stellar-sdk";
+import { rpc } from "../src/vault.js";
+import { buildFacilitatorPayment, facilitatorPost } from "../src/facilitator.js";
+
+const deployment = JSON.parse(
+  readFileSync(new URL("./native-x402-deployment.json", import.meta.url), "utf8"),
+);
+const need = (name) => {
+  const v = process.env[name];
+  if (!v) throw new Error(`set ${name} (see header of demo/facilitator-demo.js)`);
+  return v;
+};
+const agentKeypair = StellarSdk.Keypair.fromSecret(need("TOLLGATE_AGENT_SECRET"));
+if (agentKeypair.publicKey() !== deployment.agent) {
+  throw new Error("agent key does not match the native-x402 deployment agent");
+}
+const facilitatorUrl = need("FACILITATOR_URL");
+const apiKey = process.env.FACILITATOR_API_KEY || undefined;
+const amountStroops = BigInt(process.env.AMOUNT_STROOPS ?? "5000000");
+const timeoutMs = Number(process.env.TIMEOUT_MS ?? "120000");
+const maxTimeoutSeconds = Number(process.env.MAX_TIMEOUT_SECONDS ?? "600");
+
+const evidenceUrl = new URL("./facilitator-evidence.json", import.meta.url);
+const evidence = existsSync(evidenceUrl)
+  ? JSON.parse(readFileSync(evidenceUrl, "utf8"))
+  : { network: "testnet", vault: deployment.contractId, attempts: [] };
+const save = () => writeFileSync(evidenceUrl, JSON.stringify(evidence, null, 2) + "\n");
+// Optional append-only checkpoint log (CHECKPOINT_LOG=/path): intent is
+// appended BEFORE each request and the raw response right after it
+// returns, so a client-process death cannot lose a facilitator answer.
+const checkpoint = (line) => {
+  if (process.env.CHECKPOINT_LOG) {
+    appendFileSync(process.env.CHECKPOINT_LOG, `- ${new Date().toISOString()} ${line}\n`);
+  }
+};
+
+const latest = await rpc.getLatestLedger();
+const { paymentPayload, paymentRequirements, signatureExpirationLedger } =
+  buildFacilitatorPayment({
+    vaultId: deployment.contractId,
+    tokenId: deployment.token,
+    payTo: deployment.merchant,
+    amountStroops,
+    agentKeypair,
+    currentLedger: latest.sequence,
+    maxTimeoutSeconds,
+  });
+
+const attempt = {
+  facilitator: process.env.FACILITATOR_NAME ?? facilitatorUrl,
+  facilitatorUrl,
+  at: new Date().toISOString(),
+  payer: deployment.contractId,
+  payTo: deployment.merchant,
+  asset: deployment.token,
+  amountStroops: amountStroops.toString(),
+  currentLedger: latest.sequence,
+  signatureExpirationLedger,
+  credentials: "legacy Address, BytesN<64> signature",
+  timeoutMs,
+  maxTimeoutSeconds,
+};
+evidence.attempts.push(attempt);
+save();
+console.log(
+  `facilitator ${attempt.facilitator}: verify 0.5 XLM exact, payer ${attempt.payer}`,
+);
+checkpoint(
+  `INTENT verify facilitator=${facilitatorUrl} payer=${attempt.payer} payTo=${attempt.payTo} amountStroops=${attempt.amountStroops} ledger=${attempt.currentLedger} sigExp=${attempt.signatureExpirationLedger} timeoutMs=${timeoutMs} maxTimeoutSeconds=${maxTimeoutSeconds}`,
+);
+
+let verify;
+try {
+  verify = await facilitatorPost({
+    facilitatorUrl,
+    route: "/verify",
+    paymentPayload,
+    paymentRequirements,
+    apiKey,
+    timeoutMs,
+  });
+} catch (e) {
+  attempt.verifyError = `${e.name}: ${e.message}`;
+  save();
+  checkpoint(`VERIFY-ERROR ${attempt.verifyError}`);
+  console.log(`verify transport error: ${attempt.verifyError} (recorded)`);
+  process.exit(2);
+}
+attempt.verify = verify;
+save();
+checkpoint(`VERIFY-RESP HTTP ${verify.status} ${JSON.stringify(verify.body)}`);
+console.log(`verify -> HTTP ${verify.status} ${JSON.stringify(verify.body)}`);
+
+if (verify.body?.isValid === true) {
+  checkpoint(`INTENT settle facilitator=${facilitatorUrl} amountStroops=${attempt.amountStroops}`);
+  let settle;
+  try {
+    settle = await facilitatorPost({
+      facilitatorUrl,
+      route: "/settle",
+      paymentPayload,
+      paymentRequirements,
+      apiKey,
+      timeoutMs,
+    });
+  } catch (e) {
+    attempt.settleError = `${e.name}: ${e.message}`;
+    save();
+    checkpoint(`SETTLE-ERROR ${attempt.settleError}`);
+    console.log(`settle transport error: ${attempt.settleError} (recorded)`);
+    process.exit(3);
+  }
+  attempt.settle = settle;
+  if (settle.body?.transaction) {
+    attempt.explorer = `https://stellar.expert/explorer/testnet/tx/${settle.body.transaction}`;
+  }
+  save();
+  checkpoint(`SETTLE-RESP HTTP ${settle.status} ${JSON.stringify(settle.body)}`);
+  console.log(`settle -> HTTP ${settle.status} ${JSON.stringify(settle.body)}`);
+} else {
+  console.log("verify not valid; settle not attempted (recorded verbatim above)");
+}
+console.log("evidence appended to demo/facilitator-evidence.json");

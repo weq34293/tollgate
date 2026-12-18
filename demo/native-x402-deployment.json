@@ -1,6 +1,6 @@
 {
   "network": "testnet",
-  "contractId": "CA4PQ2AUFJVCSK4TXCPAVT2YGRPHC667GANOVKRO2P3C4LJNI5QIB6GA",
+  "contractId": "CBCJIWN4D5XHNVUPC6T225SS5DOF5SC2ZHVGIJYCDIWAOOOVBL7NDXEI",
   "token": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
   "owner": "GCCL2Q5OUO3EEWLTYI3DZNJNWEFMAAGN46RPDLDVPN34Z4W2YNNTUCLC",
   "agent": "GAAGIY7J4VZM2LG63TJ43OGR2ZNNGKFFSEXLQW7HW2VILUXMXWHZXHKW",
@@ -16,9 +16,9 @@
     "maxTxsPerWindow": 10,
     "depositStroops": 100000000
   },
-  "wasmSha256": "f9be1c42bba85a857a0996607e55a647c265798559ca9dc01b1f963824ae78d2",
-  "explorer": "https://stellar.expert/explorer/testnet/contract/CA4PQ2AUFJVCSK4TXCPAVT2YGRPHC667GANOVKRO2P3C4LJNI5QIB6GA",
-  "deployedAt": "2026-12-17T22:02:40.503Z",
+  "wasmSha256": "8b3e6aaaf6c83d23fbde71efa328b8f1f9f6479fc7bc7c16aeb1e627d5c22a91",
+  "explorer": "https://stellar.expert/explorer/testnet/contract/CBCJIWN4D5XHNVUPC6T225SS5DOF5SC2ZHVGIJYCDIWAOOOVBL7NDXEI",
+  "deployedAt": "2026-12-18T02:15:20.485Z",
   "steps": [
     {
       "label": "compliant settle",
@@ -27,10 +27,10 @@
       "simulation": {
         "ok": true
       },
-      "txHash": "78acadc397be925b44ab535c573e2d88b37c496edf7b455926b103d2fa54811a",
+      "txHash": "0063060816dc33024f7a91736fe80e0ea62a7828a93140049d48ffba495c7442",
       "txStatus": "SUCCESS",
-      "ledger": 6304263,
-      "explorer": "https://stellar.expert/explorer/testnet/tx/78acadc397be925b44ab535c573e2d88b37c496edf7b455926b103d2fa54811a"
+      "ledger": 6307294,
+      "explorer": "https://stellar.expert/explorer/testnet/tx/0063060816dc33024f7a91736fe80e0ea62a7828a93140049d48ffba495c7442"
     },
     {
       "label": "over-cap denial",
@@ -40,11 +40,11 @@
         "ok": false,
         "errorCode": 5
       },
-      "txHash": "42f91842fb1ccc5862b5d82348e2b2cbe464f811d3f2f41e01241eb4f316cdd6",
+      "txHash": "0d74c90660d604ea9f7983bae7834e730be9c9cc79beec66fd1f7ad6e0b79f7a",
       "txStatus": "FAILED",
-      "ledger": 6304264,
+      "ledger": 6307295,
       "errorCode": 5,
-      "explorer": "https://stellar.expert/explorer/testnet/tx/42f91842fb1ccc5862b5d82348e2b2cbe464f811d3f2f41e01241eb4f316cdd6"
+      "explorer": "https://stellar.expert/explorer/testnet/tx/0d74c90660d604ea9f7983bae7834e730be9c9cc79beec66fd1f7ad6e0b79f7a"
     },
     {
       "label": "over-approval-threshold denial",
@@ -54,11 +54,11 @@
         "ok": false,
         "errorCode": 15
       },
-      "txHash": "f1d34943dc02e2bc622e384fd814601ee4587cadadea9fcb10bbed52e495a108",
+      "txHash": "4de32e05451adf4fbaddcabe39173676b50654a90376ddbb8718fb8354b7e41a",
       "txStatus": "FAILED",
-      "ledger": 6304266,
+      "ledger": 6307296,
       "errorCode": 15,
-      "explorer": "https://stellar.expert/explorer/testnet/tx/f1d34943dc02e2bc622e384fd814601ee4587cadadea9fcb10bbed52e495a108"
+      "explorer": "https://stellar.expert/explorer/testnet/tx/4de32e05451adf4fbaddcabe39173676b50654a90376ddbb8718fb8354b7e41a"
     },
     {
       "label": "stranger denial (simulation only)",

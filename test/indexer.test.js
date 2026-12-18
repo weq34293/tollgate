@@ -26,6 +26,22 @@ test("decodeEvent parses a spend event", () => {
   assert.equal(e.ledger, 6224345);
 });
 
+test("decodeEvent parses a SEP-41 transfer as a native x402 spend", () => {
+  const topic = [
+    StellarSdk.nativeToScVal("transfer", { type: "symbol" }),
+    StellarSdk.Address.fromString(VAULT).toScVal(),
+    StellarSdk.Address.fromString(MERCHANT).toScVal(),
+  ].map((v) => v.toXDR("base64"));
+  const value = StellarSdk.nativeToScVal(5000000n, { type: "i128" }).toXDR("base64");
+  const e = decodeEvent({ contractId: VAULT, topic, value, ledger: 6224400, txHash: "cd".repeat(32), ledgerClosedAt: "2026-12-18T00:00:00Z" });
+  assert.equal(e.kind, "spend");
+  assert.equal(e.via, "transfer");
+  assert.equal(e.contractId, VAULT);
+  assert.equal(e.to, MERCHANT);
+  assert.equal(e.amount, 5000000n);
+  assert.equal(e.windowSpent, null);
+});
+
 test("decodeEvent ignores foreign events", () => {
   const ev = spendEvent();
   ev.topic[0] = StellarSdk.nativeToScVal("transfer", { type: "symbol" }).toXDR("base64");

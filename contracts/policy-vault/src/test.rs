@@ -1724,6 +1724,34 @@ fn check_auth_valid_transfer_records_spend_without_moving_token() {
 }
 
 #[test]
+fn check_auth_emits_no_vault_event_for_facilitator_exact_scheme() {
+    // Hosted x402 facilitators (Coinbase, OpenZeppelin) reject a
+    // simulation containing any non-transfer contract event with
+    // `invalid_exact_stellar_payload_event_not_transfer`, so the
+    // auth path must emit nothing; the token's transfer event is
+    // the only event and indexers recover the spend from it.
+    let x = setup_x402(0);
+    let ctx = transfer_context(&x.f.env, &x.f.token_id, &x.f.vault_id, &x.f.merchant, XLM);
+    assert_eq!(check_auth(&x, &x.agent_key, vec![&x.f.env, ctx]), Ok(()));
+    assert_eq!(
+        x.f.env.events().all().filter_by_contract(&x.f.vault_id),
+        vec![&x.f.env]
+    );
+    // Direct spend() keeps the richer spend event for indexers.
+    x.f.env.mock_all_auths();
+    x.f.vault.spend(&x.f.merchant, &XLM);
+    assert_vault_event(
+        &x.f,
+        vec![
+            &x.f.env,
+            symbol_short!("spend").into_val(&x.f.env),
+            x.f.merchant.clone().into_val(&x.f.env),
+        ],
+        (XLM, 2 * XLM, 1_000u32).into_val(&x.f.env),
+    );
+}
+
+#[test]
 fn check_auth_policy_denials_are_typed_and_record_nothing() {
     let x = setup_x402(0);
     let cases = [

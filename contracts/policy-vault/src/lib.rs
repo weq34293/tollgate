@@ -506,6 +506,7 @@ fn record_spend(
     amount: i128,
     mut window: WindowState,
     mut merchant_window: MerchantWindowState,
+    emit_spend_event: bool,
 ) {
     window.spent += amount;
     // Saturating: tx_count is not bounded by a validated limit when
@@ -527,10 +528,20 @@ fn record_spend(
     if env.storage().persistent().has(&cap_key) {
         bump_persistent_ttl(env, &cap_key);
     }
-    env.events().publish(
-        (symbol_short!("spend"), to.clone()),
-        (amount, window.spent, env.ledger().sequence()),
-    );
+    // The native x402 `__check_auth` path must NOT emit this event:
+    // the exact scheme allows only the token's `transfer` event in
+    // the simulation, and both hosted facilitators tested
+    // (Coinbase, OpenZeppelin; 2026-12-18) reject any other contract
+    // event with `invalid_exact_stellar_payload_event_not_transfer`.
+    // Indexers recover native-x402 spends from the transfer event
+    // itself (see src/indexer.js); direct `spend`/`approve_spend`
+    // keep the richer event.
+    if emit_spend_event {
+        env.events().publish(
+            (symbol_short!("spend"), to.clone()),
+            (amount, window.spent, env.ledger().sequence()),
+        );
+    }
 }
 
 /// Record, then move the token. State updates before the transfer;
@@ -543,7 +554,7 @@ fn execute_spend(
     window: WindowState,
     merchant_window: MerchantWindowState,
 ) {
-    record_spend(env, to, amount, window, merchant_window);
+    record_spend(env, to, amount, window, merchant_window, true);
     token::Client::new(env, &policy.token).transfer(
         &env.current_contract_address(),
         to,
@@ -1177,7 +1188,9 @@ impl CustomAccountInterface for PolicyVault {
         env.crypto()
             .ed25519_verify(&agent_pubkey, &signature_payload.into(), &signature);
         let (window, merchant_window) = validate(&env, &policy, &to, amount, true, false)?;
-        record_spend(&env, &to, amount, window, merchant_window);
+        // No `spend` event here: facilitators reject non-transfer
+        // events under the exact scheme (see record_spend).
+        record_spend(&env, &to, amount, window, merchant_window, false);
         bump_ttl(&env);
         Ok(())
     }

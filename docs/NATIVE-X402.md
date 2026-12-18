@@ -4,9 +4,12 @@ Status as of 2026-12-18: **implemented, host-tested locally, and
 proven live on Stellar testnet** — a dedicated vault on the current
 wasm settled a compliant x402 exact payment through `__check_auth`
 and denied over-cap (#5) / over-approval-threshold (#15) payments in
-the auth layer on-chain (tx hashes under Evidence below). The
-5-agent fleet still runs the previous wasm, and third-party
-facilitator acceptance is not yet proven. Testnet-only, unaudited —
+the auth layer on-chain (tx hashes under Evidence below). Two
+third-party facilitators — Coinbase (`x402.org/facilitator`) and
+OpenZeppelin hosted testnet — have since accepted the vault as
+payer through their real `/verify` + `/settle` endpoints and settled
+0.5 XLM each on-chain. The 5-agent fleet still runs the previous
+wasm. Testnet-only, unaudited —
 same as the rest of Tollgate.
 
 ## Why
@@ -50,7 +53,14 @@ the vault that skips the policy, and no backend executor is added.
   the auth-path recording back if it cannot pay. The native path
   therefore never returns `#9`; `check_spend` still does.
 - Accounting happens in `__check_auth` (window, merchant bucket,
-  velocity, `spend` event), before the token moves. Facilitator
+  velocity), before the token moves. The auth path deliberately
+  emits **no** vault `spend` event: the exact scheme allows only
+  the token's `transfer` event in the simulation, and both hosted
+  facilitators reject any other contract event with
+  `invalid_exact_stellar_payload_event_not_transfer` (measured
+  2026-12-18, see Evidence). Direct `spend()`/`approve_spend()`
+  keep the richer event; the indexer recovers native-x402 spends
+  from the SEP-41 transfer event itself. Facilitator
   `/verify` simulation discards the recording; settlement executes it
   for real. Any later failure in the transaction rolls the recording
   back with everything else. Replay protection is the host's auth
@@ -81,30 +91,47 @@ rebuilds the wasm, deploys a fresh vault, funds + allowlists, runs
 `demo/native-x402-demo.js`, writes `demo/native-x402-deployment.json`).
 Policy: per-tx cap 2 XLM, approval threshold 1 XLM, window 5 XLM,
 10 XLM deposited. The merchant account submits the agent-signed auth
-entry directly, playing the facilitator's settlement role — no
-third-party facilitator is involved in these txs.
+entry directly for the denial evidence; the facilitator settles
+below went through the facilitators' own endpoints.
 
-- Vault `CA4PQ2AUFJVCSK4TXCPAVT2YGRPHC667GANOVKRO2P3C4LJNI5QIB6GA`
-  ([explorer](https://stellar.expert/explorer/testnet/contract/CA4PQ2AUFJVCSK4TXCPAVT2YGRPHC667GANOVKRO2P3C4LJNI5QIB6GA)),
-  wasm sha256 `f9be1c42bba85a857a0996607e55a647c265798559ca9dc01b1f963824ae78d2`.
+- Vault `CBCJIWN4D5XHNVUPC6T225SS5DOF5SC2ZHVGIJYCDIWAOOOVBL7NDXEI`
+  ([explorer](https://stellar.expert/explorer/testnet/contract/CBCJIWN4D5XHNVUPC6T225SS5DOF5SC2ZHVGIJYCDIWAOOOVBL7NDXEI)),
+  wasm sha256 `8b3e6aaaf6c83d23fbde71efa328b8f1f9f6479fc7bc7c16aeb1e627d5c22a91`.
 - Compliant 0.5 XLM exact payment (legacy Address credentials)
   settled through `__check_auth`: tx
-  `78acadc397be925b44ab535c573e2d88b37c496edf7b455926b103d2fa54811a`
-  (ledger 6304263). Enforce-mode simulation (the facilitator
-  `/verify` equivalent) passed first.
+  `0063060816dc33024f7a91736fe80e0ea62a7828a93140049d48ffba495c7442`
+  (ledger 6307294). Enforce-mode simulation passed first.
+- **Third-party facilitator acceptance (2026-12-18):** hand-built
+  exact payloads (`src/facilitator.js`, no `@x402/*` packages) for
+  0.5 XLM, payer = this vault, were POSTed to both public
+  facilitators. Coinbase `https://x402.org/facilitator`:
+  `/verify` → `{"isValid":true}`, `/settle` → success, tx
+  `f9142dfa5849ecb6206ffe542099461a62e6b4bf5a093b39f1146bf1c7b75697`.
+  OpenZeppelin hosted testnet
+  `https://channels.openzeppelin.com/x402/testnet`: `/verify` →
+  `{"isValid":true}`, `/settle` → success, tx
+  `b556e7fcbf36fc9303f508181603cbf0ef4016536b16c66f5913d40cd3e702ff`.
+  Raw responses are appended in `demo/facilitator-evidence.json`.
+  The first attempts against the previous vault were rejected by
+  both with `invalid_exact_stellar_payload_event_not_transfer`
+  because `__check_auth` emitted a vault `spend` event; suppressing
+  that event on the auth path (regression-tested) is what made
+  acceptance pass — a real interoperability constraint, found by
+  measuring, not assumed.
 - Over-cap 3 XLM denied by the auth layer, #5 PER_TX_CAP_EXCEEDED:
   enforce-simulation denial, then force-submitted failed tx
-  `42f91842fb1ccc5862b5d82348e2b2cbe464f811d3f2f41e01241eb4f316cdd6`
-  (ledger 6304264; #5 re-decoded from its diagnostic events).
+  `0d74c90660d604ea9f7983bae7834e730be9c9cc79beec66fd1f7ad6e0b79f7a`
+  (ledger 6307295; #5 re-decoded from its diagnostic events).
 - Over-threshold 1.5 XLM denied by the auth layer, #15
   APPROVAL_REQUIRED: enforce-simulation denial, then force-submitted
   failed tx
-  `f1d34943dc02e2bc622e384fd814601ee4587cadadea9fcb10bbed52e495a108`
-  (ledger 6304266). Native x402 is the automatic tier only, live.
+  `4de32e05451adf4fbaddcabe39173676b50654a90376ddbb8718fb8354b7e41a`
+  (ledger 6307296). Native x402 is the automatic tier only, live.
 - Stranger payee 0.1 XLM denied #6 MERCHANT_NOT_ALLOWED in
   enforce-mode simulation (default-deny allowlist, no tx needed).
-- Accounting after all of the above: window spent exactly 0.5 XLM /
-  tx_count 1, vault balance 9.5 XLM — the denials recorded nothing.
+- Accounting after all of the above: window spent exactly 1.5 XLM /
+  tx_count 3 (direct settle + two facilitator settles), vault
+  balance 8.5 XLM — the denials recorded nothing.
 - `npm run verify-live` re-checks this keylessly: evidence txs on
   Horizon (SUCCESS/FAILED), denial codes re-decoded from RPC
   diagnostics while retention lasts, and a bogus-signer auth entry
@@ -114,7 +141,7 @@ third-party facilitator is involved in these txs.
 
 ## Evidence (local, reproducible)
 
-- `cargo test` in `contracts/policy-vault`: 66 tests, including 11
+- `cargo test` in `contracts/policy-vault`: 67 tests, including 12
   new ones — direct `__check_auth` invocation (valid recording,
   typed policy denials, every non-exact context shape, bad signature,
   cumulative window budget across auth-only payments, approval
@@ -123,23 +150,19 @@ third-party facilitator is involved in these txs.
   (legacy + V2 credentials settle and record exactly once; over-cap
   transfer denied by host auth; `spend`/`withdraw` do not
   double-count).
-- `npm test`: 109 JS tests, including 5 for the entry builder
+- `npm test`: 131 JS tests, including 5 for the entry builder
   (exact-transfer shape, vault-as-payer credentials, signature
   verifies against an independently recomputed payload hash for both
   credential versions, payee/amount tampering invalidates it).
 
 ## Not yet proven / remaining work
 
-1. **Facilitator acceptance.** No live `/verify` + `/settle` against
-   a facilitator (Built on Stellar / Coinbase) with a
-   contract-account payer and a `BytesN<64>` signature has been run.
-   The entry is protocol-shaped, host-verified locally, and now
-   settled/denied on testnet with the merchant submitting directly,
-   but a facilitator could still reject C-address payers or
-   non-standard signature shapes in its own pre-checks. Proving this
-   needs either the `@x402/*` client packages (third-party install,
-   pending owner approval) or a manual facilitator API call with a
-   hand-built payload against the live vault above.
+1. **Facilitator acceptance — proven on testnet, mainnet open.**
+   Coinbase and OpenZeppelin hosted testnet facilitators both
+   verified and settled the vault-payer payment (Evidence above),
+   with a hand-built payload and no `@x402/*` packages. What
+   remains unproven is mainnet facilitator behavior and the stock
+   `@x402/stellar` client signer (gap 3).
 2. **Live fleet runs the previous wasm.** The 5 testnet fleet vaults
    do not have `__check_auth` yet (the evidence vault above is
    standalone); redeploying the fleet on the current wasm is the
