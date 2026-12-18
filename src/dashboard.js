@@ -9,13 +9,18 @@ import { fromStroops, explorerTx, explorerContract } from "./vault.js";
 const registryPath = new URL("../demo/vaults.json", import.meta.url);
 const registry = existsSync(registryPath)
   ? JSON.parse(readFileSync(registryPath)) : [];
-let cache = null, cacheAt = 0;
+let cache = null, cacheAt = 0, inflight = null;
 
+// A full index scan takes ~1 minute against the public RPC's
+// getEvents limits (src/indexer.js), so cache for 5 minutes — the
+// page shows indexedAt — and share one in-flight scan across
+// concurrent requests instead of starting a scan per request.
 async function fleet() {
-  if (cache && Date.now() - cacheAt < 30_000) return cache;
-  cache = await indexFleet(registry);
-  cacheAt = Date.now();
-  return cache;
+  if (cache && Date.now() - cacheAt < 300_000) return cache;
+  inflight ??= indexFleet(registry)
+    .then((data) => { cache = data; cacheAt = Date.now(); return data; })
+    .finally(() => { inflight = null; });
+  return inflight;
 }
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) =>

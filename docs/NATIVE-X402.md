@@ -8,8 +8,9 @@ the auth layer on-chain (tx hashes under Evidence below). Two
 third-party facilitators — Coinbase (`x402.org/facilitator`) and
 OpenZeppelin hosted testnet — have since accepted the vault as
 payer through their real `/verify` + `/settle` endpoints and settled
-0.5 XLM each on-chain. The 5-agent fleet still runs the previous
-wasm. Testnet-only, unaudited —
+0.5 XLM each on-chain. The 5-agent fleet was redeployed onto the
+same wasm 2026-12-18 (wasm hash `8b3e6aaaf6c83d23fbde71efa328b8f1f9f6479fc7bc7c16aeb1e627d5c22a91`).
+Testnet-only, unaudited —
 same as the rest of Tollgate.
 
 ## Why
@@ -150,7 +151,7 @@ below went through the facilitators' own endpoints.
   (legacy + V2 credentials settle and record exactly once; over-cap
   transfer denied by host auth; `spend`/`withdraw` do not
   double-count).
-- `npm test`: 131 JS tests, including 5 for the entry builder
+- `npm test`: 132 JS tests, including 5 for the entry builder
   (exact-transfer shape, vault-as-payer credentials, signature
   verifies against an independently recomputed payload hash for both
   credential versions, payee/amount tampering invalidates it).
@@ -163,10 +164,12 @@ below went through the facilitators' own endpoints.
    with a hand-built payload and no `@x402/*` packages. What
    remains unproven is mainnet facilitator behavior and the stock
    `@x402/stellar` client signer (gap 3).
-2. **Live fleet runs the previous wasm.** The 5 testnet fleet vaults
-   do not have `__check_auth` yet (the evidence vault above is
-   standalone); redeploying the fleet on the current wasm is the
-   next step after facilitator acceptance.
+2. **Fleet on the current wasm — done, native fleet payment not yet
+   exercised.** The 5 testnet fleet vaults were redeployed onto the
+   current wasm 2026-12-18 (registry `demo/vaults.json`), so every
+   fleet vault now has `__check_auth`; the facilitator settle
+   evidence above is still from the standalone vault, and no fleet
+   vault has yet settled a native x402 payment.
 3. **Stock client signer compatibility.** Whether
    `@x402/stellar`'s signer interface can produce a custom-account
    signature (vs. assuming a G payer) is unverified; today the agent

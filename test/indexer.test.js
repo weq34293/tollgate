@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { decodeEvent, decodeFailedSpend, summarizeFleet, extractContractErrorCode, fetchDenials } from "../src/indexer.js";
+import { decodeEvent, decodeFailedSpend, summarizeFleet, extractContractErrorCode, fetchDenials, buildEventFilters, segmentRanges, cursorLedger } from "../src/indexer.js";
 
 const MERCHANT = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
 const VAULT = "CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL";
@@ -244,4 +244,32 @@ test("fetchDenials follows Horizon pagination and labels reason source", async (
   assert.ok(denials.every((d) => d.errorCode === 14
     && d.reason.code === "MERCHANT_CAP_EXCEEDED"
     && d.reasonSource === "diagnostic"));
+});
+
+test("buildEventFilters keeps filters <=5 ids and narrows token transfers", () => {
+  // 5 fleet vaults + 2 token contracts in one filter is rejected by
+  // Soroban RPC ("maximum 5 contract IDs per filter"), and an
+  // unfiltered native-SAC scan exceeds its processing limit.
+  const vaults = [VAULT, CAPPED];
+  const tokens = ["CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"];
+  const filters = buildEventFilters([...vaults, VAULT], tokens);
+  assert.ok(filters.every((f) => f.contractIds.length <= 5));
+  assert.deepEqual(filters[0].contractIds, vaults); // deduped vault chunk
+  const tokenFilters = filters.slice(1);
+  assert.equal(tokenFilters.length, 1); // one per token, patterns per vault
+  assert.deepEqual(tokenFilters[0].contractIds, tokens);
+  assert.equal(tokenFilters[0].topics.length, 2);
+  for (const [i, [sym, from, to]] of tokenFilters[0].topics.entries()) {
+    assert.equal(StellarSdk.scValToNative(
+      StellarSdk.xdr.ScVal.fromXDR(sym, "base64")), "transfer");
+    assert.equal(StellarSdk.scValToNative(
+      StellarSdk.xdr.ScVal.fromXDR(from, "base64")), vaults[i]);
+    assert.equal(to, "*");
+  }
+  assert.deepEqual(buildEventFilters([]), []);
+  assert.deepEqual(segmentRanges(1, 12_000),
+    [[1, 5_000], [5_001, 10_000], [10_001, 12_000]]);
+  assert.deepEqual(segmentRanges(7, 7), [[7, 7]]);
+  assert.equal(cursorLedger("0027092408890032127-4294967295"), 6307943);
+  assert.equal(cursorLedger(null), null);
 });

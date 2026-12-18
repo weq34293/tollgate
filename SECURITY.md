@@ -33,7 +33,8 @@ starting point.
   payments deny #15 and must queue for approval. Proven live on
   testnet (settle + #5/#15 denial txs, and Coinbase + OpenZeppelin
   facilitator `/verify`+`/settle` acceptance, docs/NATIVE-X402.md);
-  the 5-agent fleet wasm predates this path. The auth path emits no
+  the 5-agent fleet was redeployed onto this wasm 2026-12-18
+  (wasm hash `8b3e6aaaf6c83d23fbde71efa328b8f1f9f6479fc7bc7c16aeb1e627d5c22a91`). The auth path emits no
   vault event (facilitators reject non-transfer events under the
   exact scheme); indexers recover native spends from the transfer
   event.
@@ -63,8 +64,8 @@ starting point.
   first (`restoreFootprint`); anyone may pay the fee, no contract
   auth is involved, and it works while paused/revoked. Run weekly
   (cron) it keeps an idle vault alive indefinitely — live-verified
-  2026-12-18, when all five fleet vaults were extended from ~6.7
-  days remaining. Remaining limit: a missing merchant entry cannot
+  2026-12-18 on both fleets, most recently extending the redeployed
+  fleet from ~120k ledgers to 518,400 (~30 days). Remaining limit: a missing merchant entry cannot
   be distinguished from a never-created one via `getLedgerEntries`,
   so the keeper reports it "absent" and never tries to restore it;
   if a merchant bucket itself archived, the vault still restores and

@@ -2,13 +2,13 @@
   "asset": "USDC",
   "issuer": "GBYP6ZRDE3RA57LXX5634ZGXRNATCGYUIWCFM2WEGL5NBYQFYWRHUT5Q",
   "sac": "CAJYLXZ43XGGFDWI2YCGY5RO6ZW6HWLLYPURIJE4FG3PD2T7KYWI435S",
-  "vault": "CANZCNSTQJUXSAFQ47AKYCMU2D4L5IQVFM645VGKG5KJOLWOYQBW5VSQ",
+  "vault": "CBBFWADGPG76PT6NTWJJ5ZRZK5Z2Q3DHQIASX6NAGBBK7FWBCPH2C7QT",
   "note": "Test-issuer USDC wrapped in the SEP-41 Stellar Asset Contract; the vault sees a standard SEP-41 token, so Circle USDC on mainnet is a config change.",
   "policy": {
     "perTxCap": "5 USDC",
     "windowLimit": "12 USDC",
     "deposited": "50 USDC"
   },
-  "explorer": "https://stellar.expert/explorer/testnet/contract/CANZCNSTQJUXSAFQ47AKYCMU2D4L5IQVFM645VGKG5KJOLWOYQBW5VSQ",
-  "deployedAt": "2026-12-17T12:25:13.669Z"
+  "explorer": "https://stellar.expert/explorer/testnet/contract/CBBFWADGPG76PT6NTWJJ5ZRZK5Z2Q3DHQIASX6NAGBBK7FWBCPH2C7QT",
+  "deployedAt": "2026-12-18T02:58:11.044Z"
 }

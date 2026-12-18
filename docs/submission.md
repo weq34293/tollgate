@@ -31,8 +31,9 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   on-chain audit event.
 - 5-agent fleet deployed and indexed live from one script
   (`bash scripts/deploy-fleet.sh` always rebuilds the wasm and
-  rewrites the complete registry; fleet wasm predates `__check_auth`,
-  the native x402 vault below runs the current wasm):
+  rewrites the complete registry; redeployed 2026-12-18 onto the
+  current wasm including `__check_auth`, wasm hash
+  `8b3e6aaaf6c83d23fbde71efa328b8f1f9f6479fc7bc7c16aeb1e627d5c22a91`):
   research-agent (XLM), shopping-agent (XLM, tight), api-agent (USDC
   via SEP-41 SAC), capped-agent (merchant sub-budget 1.5 XLM: 1 spent,
   next 1 XLM denied #14 on-chain with global budget to spare),
@@ -78,8 +79,10 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   merchant's cap/window entries + token balance, extends entries
   at/under ~7 days back to ~30 days and restores archived critical
   entries first — anyone may pay, no contract auth. Live-verified
-  2026-12-18: all five fleet vaults extended from ~6.7 days
-  remaining, one tx each, exit-code alerting for cron.
+  2026-12-18 on both fleets: the previous fleet extended from
+  ~6.7 days remaining, and the redeployed fleet extended the same
+  day from ~120k ledgers to 518,400 (~30 days), one tx per vault,
+  exit-code alerting for cron.
 - x402-style merchant loop (custom scheme, single-use payment proof): 402 quote → policy-checked vault spend → retry with
   tx proof → resource. Policy simulator replays traffic before funding.
 - Native x402 payer: the vault implements `__check_auth`, so an x402
@@ -95,7 +98,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   b556e7fc…), window spent exactly 1.5 afterwards;
   `npm run verify-live` re-checks the evidence txs keylessly plus a
   bogus-signer probe rejected inside the deployed `__check_auth`.
-  Fleet redeploy onto the current wasm is not yet done —
+  The 5-agent fleet was redeployed onto the same wasm 2026-12-18;
   docs/NATIVE-X402.md states the remaining gaps plainly.
 - Judges run: `npm ci && npm run verify-live` (Node ≥ 22.12, no
   keys or toolchain: dry-runs spends against the live fleet and shows
@@ -105,7 +108,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   at any time) and #15 over-threshold (approval-agent) denials, plus
   the native x402 evidence txs and bogus-signer `__check_auth` probe.
   Vaults without a guard SKIP, never fake-PASS),
-  `npm test` (131 JS tests), `cd contracts/policy-vault && cargo test`
+  `npm test` (132 JS tests), `cd contracts/policy-vault && cargo test`
   (67 contract tests),
   `bash scripts/deploy-native-x402.sh` (fresh native x402 vault:
   settle + #5/#15 auth-layer denials),
@@ -168,7 +171,7 @@ parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
 key rotation, native x402 `__check_auth` payer), 67 contract
-tests + 131 JS tests (incl. MCP server, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder), exact stroops
+tests + 132 JS tests (incl. MCP server, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder), exact stroops
 conversion, zero-dependency dashboard/MCP server, reproducible
 toolchain script, SECURITY.md trust model, honest comparison table
 (docs/COMPARISON.md) incl. where Tollgate is behind, honest notes on
@@ -192,12 +195,12 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
   1.5 XLM denied #15 tx
   f1d34943dc02e2bc622e384fd814601ee4587cadadea9fcb10bbed52e495a108;
   evidence demo/native-x402-deployment.json)
-- Fleet approval-agent vault: CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM (
+- Fleet approval-agent vault: CDVZTKDCKIKENFWW22J5R5XQVCE4QSMZDY6AGCATJIRASPTFQUWUDY4X (
   approval queue live: threshold 1 XLM, 0.5 XLM auto-spent, direct
   2 XLM rejected on-chain #15, queued and owner-approved, second
   request owner-rejected — txs in README, evidence
   demo/approval-deployment.json)
-- Fleet capped-agent: CCQMGGGOAB672PT4G34WKQRXC5L7POJVRD6MKCOM2JVKMHADJXXA5QVD (merchant sub-budget
+- Fleet capped-agent: CBOOSBX5RBWUKYJISMPIFJYJUWHB3ZECERIDTJVMKXBQF5GZUF2ONFNF (merchant sub-budget
   live: merchant cap 1.5 XLM, 1 spent, next 1 XLM rejected on-chain #14 with
   global budget to spare — txs in README)
 - Previous vault: CAAZAUZRS42KPUHXAULEIPKTSAIIGE2ISZRVKJVEKND5VWL2QQAZ6DO3 (merchant sub-budget live: 1.5 XLM spent,
@@ -205,7 +208,8 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
   to spare — txs in README)
 - First vault: CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL
 - Fleet registry: demo/vaults.json · USDC evidence: demo/usdc-demo.json
-- Dashboard screenshot: docs/assets/dashboard-fleet.png
+- Dashboard screenshot: docs/assets/dashboard-fleet.png (shows the
+  previous fleet; retake pending after the 2026-12-18 redeploy)
 - Demo video: docs/assets/tollgate-demo.mp4
 
 ## Submission checklist (submitted 2026-12-16, BUIDL https://dorahacks.io/build/54881, under review; deadline 2026-12-30 04:00 CST)

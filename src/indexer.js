@@ -95,6 +95,32 @@ export function decodeEvent(ev) {
   return null;
 }
 
+/** Soroban RPC rejects a getEvents filter with >5 contract ids
+ * ("maximum 5 contract IDs per filter") — a 5-vault fleet plus its
+ * token contracts is already 7 — so chunk vault ids into filters of
+ * at most 5. Token contracts get one filter per vault narrowed by
+ * topic to `transfer(from = vault, *)`: an unfiltered scan of a busy
+ * token (the native SAC) over the lookback window exceeds the RPC
+ * processing limit, and only transfers out of a vault are spends. */
+export function buildEventFilters(contractIds, tokenContractIds = [], maxPerFilter = 5) {
+  const vaultIds = [...new Set(contractIds)];
+  const filters = [];
+  for (let i = 0; i < vaultIds.length; i += maxPerFilter) {
+    filters.push({ type: "contract", contractIds: vaultIds.slice(i, i + maxPerFilter) });
+  }
+  const transfer = StellarSdk.nativeToScVal("transfer", { type: "symbol" }).toXDR("base64");
+  // One filter per token, one topic pattern per vault: RPC caps a
+  // request at 5 filters, and per-vault filters would need 11.
+  for (const token of [...new Set(tokenContractIds)]) {
+    filters.push({
+      type: "contract", contractIds: [token],
+      topics: vaultIds.map((vault) => [transfer,
+        StellarSdk.Address.fromString(vault).toScVal().toXDR("base64"), "*"]),
+    });
+  }
+  return filters;
+}
+
 /**
  * All spend/revoked/owner events for the vaults within RPC retention.
  * Pass the vaults' token contract ids to also recover native x402
@@ -102,30 +128,79 @@ export function decodeEvent(ev) {
  * event); transfers already covered by a same-tx `spend` event, and
  * owner withdrawals, are deduped out.
  */
+/** Split [start, end] into inclusive ranges of at most `size` ledgers. */
+export function segmentRanges(start, end, size = 5_000) {
+  const ranges = [];
+  for (let s = start; s <= end; s += size) {
+    ranges.push([s, Math.min(end, s + size - 1)]);
+  }
+  return ranges;
+}
+
+/** Ledger encoded in a getEvents cursor (a TOID: ledger in the high
+ * 32 bits), or null. Cursor pages ignore endLedger — measured: a
+ * page after a 5k segment scanned the next 10k ledgers and then hit
+ * the processing limit — so paging must stop at the segment end. */
+export function cursorLedger(cursor) {
+  const toid = Number(String(cursor ?? "").split("-")[0]);
+  return Number.isFinite(toid) && toid > 0 ? Math.floor(toid / 4294967296) : null;
+}
+
 export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000, tokenContractIds = [] } = {}) {
   const latest = await rpc.getLatestLedger();
   const startLedger = Math.max(1, latest.sequence - lookbackLedgers);
   const vaultSet = new Set(contractIds);
+  const filters = buildEventFilters(contractIds, tokenContractIds);
   const events = [];
-  let cursor, prevCursor;
-  // RPC scans a bounded ledger range per page: an empty page is not the
-  // end, only a cursor that stops advancing (or reaches latest) is.
-  for (let page = 0; page < 500; page++) {
-    const res = await rpc.getEvents({
-      filters: [{ type: "contract", contractIds: [...contractIds, ...tokenContractIds] }],
-      limit: 1000,
-      ...(cursor ? { cursor } : { startLedger }),
-    });
-    for (const ev of res.events ?? []) {
-      const decoded = decodeEvent(ev);
-      if (!decoded) continue;
-      if (decoded.via === "transfer" && !vaultSet.has(decoded.contractId)) continue;
-      events.push(decoded);
+  // RPC caps a request at 5 filters, and scanning a busy token
+  // contract over a wide ledger range exceeds its processing limit
+  // (measured 2026-12-18: dense 10k-ledger segments fail, 5k
+  // passes), so scan filter groups x 5k-ledger segments and split
+  // a segment in half whenever the RPC rejects it that way.
+  async function scanSegment(group, segStart, segEnd) {
+    const found = [];
+    try {
+      let cursor, prevCursor;
+      // RPC scans a bounded ledger range per page: an empty page is
+      // not the end, only a cursor that stops advancing is.
+      for (let page = 0; page < 500; page++) {
+        const res = await rpc.getEvents({
+          filters: group,
+          limit: 1000,
+          ...(cursor ? { cursor } : { startLedger: segStart, endLedger: segEnd }),
+        });
+        for (const ev of res.events ?? []) {
+          if (ev.ledger > segEnd) continue;
+          const decoded = decodeEvent(ev);
+          if (!decoded) continue;
+          if (decoded.via === "transfer" && !vaultSet.has(decoded.contractId)) continue;
+          found.push(decoded);
+        }
+        prevCursor = cursor;
+        cursor = res.cursor;
+        if (!cursor || cursor === prevCursor) break;
+        if ((cursorLedger(cursor) ?? 0) >= segEnd) break;
+      }
+    } catch (e) {
+      if (!/processing limit/.test(String(e?.message ?? e))
+          || segEnd - segStart < 1250) throw e;
+      const mid = segStart + Math.floor((segEnd - segStart) / 2);
+      await scanSegment(group, segStart, mid);
+      await scanSegment(group, mid + 1, segEnd);
+      return;
     }
-    prevCursor = cursor;
-    cursor = res.cursor;
-    if (!cursor || cursor === prevCursor) break;
+    events.push(...found);
   }
+  const jobs = [];
+  for (let g = 0; g < filters.length; g += 5) {
+    for (const [segStart, segEnd] of segmentRanges(startLedger, latest.sequence)) {
+      jobs.push([filters.slice(g, g + 5), segStart, segEnd]);
+    }
+  }
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(3, jobs.length) }, async () => {
+    while (next < jobs.length) await scanSegment(...jobs[next++]);
+  }));
   const covered = new Set(events
     .filter((e) => e.via !== "transfer"
       && (e.kind === "spend" || (e.kind === "owner" && e.action === "withdraw")))

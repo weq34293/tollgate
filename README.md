@@ -82,7 +82,7 @@ import { VaultClient } from "./src/vault.js";
 import * as StellarSdk from "@stellar/stellar-sdk";
 
 const vault = new VaultClient({
-  contractId: "CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM",
+  contractId: "CDVZTKDCKIKENFWW22J5R5XQVCE4QSMZDY6AGCATJIRASPTFQUWUDY4X",
   agentKeypair: StellarSdk.Keypair.fromSecret(process.env.AGENT_SECRET),
 });
 const r = await vault.spend({ to: merchant, amountXlm: "0.2" });
@@ -112,7 +112,7 @@ check/pending against the live vault with no secret anywhere:
 ```json
 { "mcpServers": { "tollgate": {
   "command": "node", "args": ["src/mcp.js"],
-  "env": { "TOLLGATE_VAULT": "CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM",
+  "env": { "TOLLGATE_VAULT": "CDVZTKDCKIKENFWW22J5R5XQVCE4QSMZDY6AGCATJIRASPTFQUWUDY4X",
            "TOLLGATE_AGENT_PUBLIC": "GB5U5BMVE5XHB4MNKROKRQ2Q3L7IMRABEGRMSHHFAYEWMOQKDQGCMEFK" } } } }
 ```
 
@@ -131,9 +131,9 @@ Full capability table vs OpenZeppelin, Stellar Policy Pay, Leash
 Orbit, AgentVault and Bridle — including where Tollgate is behind
 (native x402 `__check_auth` payer proven live on testnet — settle +
 #5/#15 auth-layer denials on-chain and `/verify`+`/settle` accepted
-by both Coinbase and OpenZeppelin hosted facilitators — but not yet
-deployed to the 5-agent fleet, no semantic review, no external
-users):
+by both Coinbase and OpenZeppelin hosted facilitators, and the
+5-agent fleet redeployed onto that same wasm 2026-12-18; still no
+semantic review, no external users):
 [docs/COMPARISON.md](docs/COMPARISON.md),
 [docs/NATIVE-X402.md](docs/NATIVE-X402.md).
 
@@ -168,31 +168,32 @@ policy vault.)
 
 ## Live on Stellar testnet
 
-- Fleet approval-agent vault: `CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM`
-  ([explorer](https://stellar.expert/explorer/testnet/contract/CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM))
-  — deployed by `bash scripts/deploy-fleet.sh` (fleet wasm predates
-  `__check_auth`; the native x402 vault below is the current wasm):
+- Fleet approval-agent vault: `CDVZTKDCKIKENFWW22J5R5XQVCE4QSMZDY6AGCATJIRASPTFQUWUDY4X`
+  ([explorer](https://stellar.expert/explorer/testnet/contract/CDVZTKDCKIKENFWW22J5R5XQVCE4QSMZDY6AGCATJIRASPTFQUWUDY4X))
+  — deployed by `bash scripts/deploy-fleet.sh`, redeployed
+  2026-12-18 onto the current wasm including `__check_auth`
+  (wasm hash `8b3e6aaaf6c83d23fbde71efa328b8f1f9f6479fc7bc7c16aeb1e627d5c22a91`):
   human-in-the-loop approval queue (#15: threshold 1 XLM, per-tx cap
   2.5 XLM, window 5 XLM; small spends automatic, large spends need the
   owner's on-chain approval). Live proof: 0.5 XLM auto-spend tx
-  `96ad52f67bdd4fcf28796066ea16c38dc8450aa2481fde7d3c50dd47e5d0e80e`,
+  `82f23ab3419ad5a075933e94a6ea62cf09d23b76bd69f7a056110e49d94ce3ed`,
   the agent's direct 2 XLM spend rejected on-chain with #15
   APPROVAL_REQUIRED (failed tx
-  `5fd0cfd58dc41854fc28ffd03ed69bc21bfb9ace3a14b88a2c2fd4458e675dbb`),
+  `ad07fe59239f1e91b32de83db1baf26d22452dcba8f3b4ee652562691a03d91e`),
   queued via `request_spend` (tx
-  `d2591a15974f2f222ae09f7475c42f555aadee1c3bffbdd8e361e40f94ee79a0`),
+  `0b0405b96ec3e8290c962209e54b34c285fa1d623e2a01a7b1be0e8395268bd2`),
   executed by owner `approve_spend` (tx
-  `c8cd0679f6a2504ecaf21e5f5c0dce9d3d7cb84ce021f5ec8f1dd1ccc245e445`),
+  `3034aa7482b26f91395a0a754c015ec4e5b8d2fd6d8105f125aab634bc437260`),
   and a second 2 XLM request owner-rejected (tx
-  `1929af82e8d0ea8449727fb4f55094f79749838caa656678a819e9c226ff38a3`).
+  `3bdc5a10d324bb0ece6cee6ec4e2a0afd0f82c7122e8322cbfb34c6de11d7e72`).
   Evidence in `demo/approval-deployment.json`; a standalone approval
   vault can also be deployed with `bash scripts/deploy-approval.sh`.
-  Fleet capped-agent: `CCQMGGGOAB672PT4G34WKQRXC5L7POJVRD6MKCOM2JVKMHADJXXA5QVD`
+  Fleet capped-agent: `CBOOSBX5RBWUKYJISMPIFJYJUWHB3ZECERIDTJVMKXBQF5GZUF2ONFNF`
   — per-merchant sub-budget live in the fleet (#14: merchant cap
   1.5 XLM inside a 5 XLM global window; compliant 1 XLM spend, then
   the agent's next 1 XLM to the same merchant — global window only
   2 of 5 XLM — rejected on-chain with #14, failed tx
-  `852e72448b36f78adcf1a16a76a1c8d20538c27ef7e5c93a9a28b1921e14f976`).
+  `830b5364c1b078fd501b25c15cd1af71a91a2efc0ddc3276be62d7099ed330d7`).
   Previous hardened vault: `CAAZAUZRS42KPUHXAULEIPKTSAIIGE2ISZRVKJVEKND5VWL2QQAZ6DO3`
   — per-merchant sub-budgets (#14: the owner caps what one merchant may
   take per rolling window inside the global budget; spends already made
@@ -225,16 +226,17 @@ policy vault.)
   post-revoke denials): `bash scripts/deploy-testnet.sh` (writes ids to
   `demo/vault-deployment.json`)
 - 5-agent fleet (research / shopping / api-USDC / capped /
-  approval-agent), every vault on the contract code at fleet deploy
-  time (pre-`__check_auth`; the native x402 vault below runs the
-  current wasm), indexed live by the dashboard: 9 spends landed, 7
+  approval-agent), redeployed 2026-12-18 onto the current wasm
+  including `__check_auth` (wasm hash `8b3e6aaaf6c83d23fbde71efa328b8f1f9f6479fc7bc7c16aeb1e627d5c22a91`; the standalone
+  native x402 vault below runs the same wasm), indexed live by the
+  dashboard: 9 spends landed, 7
   denials stopped on-chain as failed txs, 1 owner-approved large
   spend, 0 pending. One script redeploys the whole fleet from
   scratch (always rebuilds the wasm first, writes the complete
   registry — no vault is left behind by a redeploy). Registry
   `demo/vaults.json`, USDC evidence `demo/usdc-demo.json`, redeploy
   with `bash scripts/deploy-fleet.sh`.
-- Native x402 payer vault (current wasm, standalone):
+- Native x402 payer vault (standalone, same wasm as the fleet):
   `CBCJIWN4D5XHNVUPC6T225SS5DOF5SC2ZHVGIJYCDIWAOOOVBL7NDXEI`
   ([explorer](https://stellar.expert/explorer/testnet/contract/CBCJIWN4D5XHNVUPC6T225SS5DOF5SC2ZHVGIJYCDIWAOOOVBL7NDXEI))
   — cap 2 XLM, approval threshold 1 XLM, window 5 XLM. The vault
@@ -261,6 +263,9 @@ policy vault.)
 
 ![Tollgate fleet dashboard](docs/assets/dashboard-fleet.png)
 
+(Screenshot shows the previous fleet; retake pending after the
+2026-12-18 redeploy — the live dashboard indexes the new fleet.)
+
 ## How to run
 
 ```bash
@@ -275,7 +280,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 131 JS tests: stroops, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, MCP, native x402 auth entries
+npm test                    # 132 JS tests: stroops, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, MCP, native x402 auth entries
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
 TOLLGATE_OWNER_SECRET=$(stellar keys secret tollgate-owner) npm run ttl-keeper
                             # extend due entries (~7d left -> ~30d) and
