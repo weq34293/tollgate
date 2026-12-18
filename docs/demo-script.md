@@ -1,16 +1,28 @@
-# Demo video script (~60s)
+# Demo video script (60s, re-rendered 2026-12-19)
 
-1. **0:00 Title** — "Tollgate: policy-bound wallets for AI agents on Stellar.
-   Agents can pay now. Owners have no brakes. Tollgate is the brake."
-2. **0:08 Problem** — "A JS guard is a gentleman's agreement: the agent holds
-   the key, parallel payments race the budget, a restart zeroes counters."
-3. **0:18 Vault** — "The owner funds a Soroban policy vault. The agent can
-   only call spend: per-tx cap, window budget, allowlist, velocity, expiry,
-   one-way revoke — checked by the contract before any token moves."
-4. **0:32 Live fleet** — dashboard: "Five agents live on testnet — XLM and
-   USDC, a merchant sub-budget, a human-approval queue. Nine spends landed.
-   Seven denials stopped by the contract, each with a typed reason the
-   agent can act on."
-5. **0:48 x402 + simulator** — "Agents pay 402 APIs through the vault;
-   owners backtest policies in the simulator before funding."
-6. **0:56 Close** — "Tollgate: give your agent a budget, not your keys."
+Render: `python3 scripts/make-demo-video.py` -> docs/assets/tollgate-demo.mp4
+(1280x720, 60s). All numbers are verifiable in README.md; no users/revenue claimed.
+
+1. **0:00 Title** (5s) — "Tollgate: policy-bound wallets for AI agents on
+   Stellar. Agents can pay now. Owners have no brakes. Tollgate is the brake."
+2. **0:05 Problem** (7s) — "A JS guard is a gentleman's agreement: the agent
+   holds the key, parallel payments race the budget, a restart zeroes counters."
+3. **0:12 Vault** (8s) — "The owner funds a Soroban policy vault. The agent can
+   only call spend: per-tx cap, window budget, allowlist, merchant sub-budget,
+   human approval queue, self-dealing block, key rotation, one-way revoke —
+   checked by the contract before any token moves."
+4. **0:20 Live fleet** (10s) — real testnet txs: capped-agent #14 merchant-cap
+   denial, approval-agent #15 -> queue -> owner approve -> second request
+   owner-rejected. Typed denial codes agents can act on.
+5. **0:30 Dashboard** (8s) — 5 agents live, 9 spends, 7 denials, policy lint
+   0 errors / 0 warnings with each card's effective window ceiling.
+6. **0:38 Lint + diff + MCP** (8s) — lint catches dead guards and
+   contract-rejected configs with the exact effective ceiling; diff labels
+   every guard move weakening/tightening with the ceiling ratio; 8 MCP tools
+   (lint/diff/simulate/recommend/check/spend/request/pending).
+7. **0:46 Native x402** (9s) — payViaFacilitator: policy preflight -> /verify
+   -> policy re-check -> /settle in one call; an unknown settle outcome is
+   flagged outcomeUnknown (reconcile before retrying — no blind double-pay).
+   Coinbase and OpenZeppelin facilitators each settled 0.5 XLM through the vault.
+8. **0:55 Close** (5s) — "Give your agent a budget, not your keys.
+   200 JS tests, 67 contract tests."

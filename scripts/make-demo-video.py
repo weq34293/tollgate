@@ -7,7 +7,10 @@ asserted below), strongest frame first and a conclusion last
 (Serial Position / Peak-End), <=8 policy cards (Miller), secondary
 items deleted rather than shrunk (Occam). Numbers/txs are the live
 5-agent fleet from README.md + demo/vaults.json: 9 spends landed,
-7 denials, 1 owner-approved, 0 pending.
+7 denials, 1 owner-approved, 0 pending, policy lint 0/0. Re-rendered
+2026-12-19: 200 JS + 67 contract tests, 8 MCP tools, lint+diff,
+payViaFacilitator outcomeUnknown, Coinbase + OpenZeppelin facilitator
+settles (0.5 XLM each, README.md). No users/revenue claimed.
 """
 import subprocess, os
 from PIL import Image, ImageDraw, ImageFont
@@ -54,7 +57,7 @@ center(d, 210, "TOLLGATE", B(110))
 center(d, 345, "policy-bound wallets for AI agents on Stellar", R(38), MUT)
 center(d, 420, "Agents can pay now. Owners have no brakes.", B(40), ACC)
 caption(d, "Tollgate is the brake.")
-scenes.append((im, 6))
+scenes.append((im, 5))
 
 # 2 problem
 im, d = canvas()
@@ -68,7 +71,7 @@ for a, b in rows:
     d.text((180, y + 14), a, font=B(36), fill=RED)
     d.text((180, y + 56), b, font=R(30), fill=MUT); y += 122
 caption(d, "Enforcement must live where the money lives.")
-scenes.append((im, 8))
+scenes.append((im, 7))
 
 # 3 vault: 8 policy cards; velocity/expiry dropped (Occam) for the
 # approval queue, merchant sub-budget, self-dealing block, key rotation
@@ -86,7 +89,7 @@ for i, t in enumerate(items):
     check(d, t, B(28), 530 - 48)
     d.text((x + 24, yy + 25), t, font=B(28), fill=FG)
 caption(d, "Checked by the contract before any token moves.")
-scenes.append((im, 9))
+scenes.append((im, 8))
 
 # 4 live fleet transcript (real txs, README.md + demo/vaults.json):
 # capped-agent #14 sub-budget denial, approval-agent #15 -> queue ->
@@ -112,39 +115,58 @@ for t, c in lines:
     check(d, t, f, W - 210)
     d.text((105, y), t, font=f, fill=c); y += 46
 caption(d, "Real testnet txs. Denials are typed codes agents can act on.")
-scenes.append((im, 12))
+scenes.append((im, 10))
 
-# 5 dashboard: crop ends between rows (no half-cut line), scaled
-# proportionally and centred above the caption
+# 5 dashboard: crop ends between rows (no half-cut line), header +
+# research-agent card incl. policy lint clean + effective ceiling
 dash = Image.open("docs/assets/dashboard-fleet.png").convert("RGB")
-dash = dash.crop((0, 0, dash.width, 490))
+dash = dash.crop((0, 0, dash.width, 525))
 dash = dash.resize((W, round(dash.height * W / dash.width)))
 im, d = canvas()
 im.paste(dash, (0, (H - 92 - dash.height) // 2))
-caption(d, "5 agents live: 9 spends, 7 denials, 1 owner-approved.")
+caption(d, "5 agents live: 9 spends, 7 denials, lint 0/0.")
+scenes.append((im, 8))
+
+# 6 lint + diff + MCP (README.md src/lint.js, src/diff.js, src/mcp.js)
+im, d = canvas()
+center(d, 70, "Catch a bad policy before it costs a tx", B(50))
+rows = [("lint", "dead guards + contract-rejected configs,"),
+        ("", "with the exact effective window ceiling"),
+        ("diff", "every guard move labelled weakening /"),
+        ("", "tightening — ceiling ratio quantified"),
+        ("MCP", "8 tools: lint diff simulate recommend"),
+        ("", "check spend request pending")]
+y = 168
+for a, b in rows:
+    if a: d.text((150, y), a, font=MB(34), fill=ACC)
+    check(d, b, R(33), W - 420)
+    d.text((330, y), b, font=R(33), fill=FG); y += 62
+caption(d, "Owners preview. Agents self-correct on typed denials.")
+scenes.append((im, 8))
+
+# 7 native x402 facilitator path (README.md payViaFacilitator)
+im, d = canvas()
+center(d, 70, "Native x402, policy-bound end to end", B(52))
+y = 180
+for t, c in [("payViaFacilitator: preflight -> /verify ->", FG),
+             ("policy re-check -> /settle, one call", FG),
+             ("unknown settle? outcomeUnknown —", ACC),
+             ("reconcile first, never blind-retry (double-pay)", ACC),
+             ("Coinbase + OpenZeppelin facilitators", GRN),
+             ("each settled 0.5 XLM through the vault", GRN)]:
+    check(d, t, R(35), W - 240)
+    d.text((150, y), t, font=R(35), fill=c); y += 62
+caption(d, "Real facilitators. Real settles. Policy still binds.")
 scenes.append((im, 9))
 
-# 6 x402 + notifier + verify
+# 8 close + verification numbers
 im, d = canvas()
-center(d, 84, "Agents pay APIs. Owners get paged.", B(52))
-y = 204
-for t in ["x402 quote -> policy-checked spend -> resource",
-          "USDC vault via SEP-41, same policy engine",
-          "approval notifier: Slack / Discord push to owner",
-          "policy simulator: backtest limits before funding",
-          "verify-live + 46 contract / 61 JS tests, no keys"]:
-    check(d, "•  " + t, R(35), W - 240)
-    d.text((150, y), "•  " + t, font=R(35), fill=FG); y += 68
-caption(d, "Working product, verifiable by anyone.")
-scenes.append((im, 9))
-
-# 7 close
-im, d = canvas()
-center(d, 230, "Give your agent a budget,", B(64))
-center(d, 315, "not your keys.", B(64), ACC)
-center(d, 440, "github.com/weq34293/tollgate", M(36), MUT)
+center(d, 180, "Give your agent a budget,", B(64))
+center(d, 265, "not your keys.", B(64), ACC)
+center(d, 385, "200 JS tests  ·  67 contract tests", B(38), GRN)
+center(d, 445, "github.com/weq34293/tollgate", M(36), MUT)
 caption(d, "Tollgate — policy-bound wallets for AI agents.")
-scenes.append((im, 6))
+scenes.append((im, 5))
 
 os.makedirs("/tmp/tg-video", exist_ok=True)
 concat = []
@@ -154,7 +176,7 @@ for i, (im, secs) in enumerate(scenes):
 concat.append(f"file '/tmp/tg-video/s{len(scenes)-1}.png'")
 open("/tmp/tg-video/list.txt", "w").write("\n".join(concat))
 # -t caps the total: the concat demuxer otherwise repeats the final
-# still for its full duration again (59s of scenes -> 65s file)
+# still for its full duration again (60s of scenes -> 65s file)
 subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0",
                 "-i", "/tmp/tg-video/list.txt", "-vf", "fps=30,format=yuv420p",
                 "-c:v", "libx264", "-r", "30",

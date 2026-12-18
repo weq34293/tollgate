@@ -255,7 +255,8 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
   indexed 2026-12-18T19:56:18Z: 5 agents, 9 spends, 7 denials,
   policy lint 0/0 with per-card effective ceilings, capped-agent
   merchant sub-budgets editor expanded)
-- Demo video: docs/assets/tollgate-demo.mp4
+- Demo video: docs/assets/tollgate-demo.mp4 (60s, 1280x720,
+  re-rendered 2026-12-19; script docs/demo-script.md)
 
 ## Submission checklist (submitted 2026-12-16, BUIDL https://dorahacks.io/build/54881, under review; deadline 2026-12-30 04:00 CST)
 - [x] DoraHacks account: Jamie registered on 2026-12-13 with his GitHub
@@ -270,5 +271,7 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
       editable until the deadline).
 - [x] Fresh deploy rehearsal inside the window approach: deploy-testnet.sh
       from zero in 59s, all denials correct (2026-12-13)
-- [x] Demo video re-rendered 2026-12-14 against the live 5-agent fleet
-      (9 spends, 7 denials, 1 owner-approved, 0 pending).
+- [x] Demo video re-rendered 2026-12-19 (60s): live 5-agent fleet
+      (9 spends, 7 denials, lint 0/0), lint+diff, 8 MCP tools,
+      payViaFacilitator outcomeUnknown, Coinbase + OpenZeppelin
+      facilitator settles, 200 JS / 67 contract tests.
