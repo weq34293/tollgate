@@ -307,7 +307,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 175 JS tests: stroops, policy linter, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report
+npm test                    # 188 JS tests: stroops, policy linter, policy diff, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
 TOLLGATE_OWNER_SECRET=$(stellar keys secret tollgate-owner) npm run ttl-keeper
                             # extend due entries (~7d left -> ~30d) and
@@ -461,6 +461,16 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   per field (vault/token must be contracts; a secret seed or a typo'd
   merchant is an error, a muxed M... merchant warns) — implemented in
   pure JS with no dependency, differentially checked against the SDK.
+- `src/diff.js` — policy diff (`npm run diff -- old.json new.json`,
+  `--strict` exits 1 on any weakening, MCP `tollgate_diff`): before
+  applying a policy change, every guard move is labelled weakening /
+  tightening / neutral — limits or sub-budgets raised, allowlist
+  additions, approval tier raised, removed, or made dead (including
+  as a side effect of lowering the per-tx cap across an unchanged
+  threshold), expiry extended or removed, owner/agent identity
+  change — with the velocity-aware effective window ceiling
+  quantified old -> new (ratio + per-ledger rate) and the worst
+  weakening named in the verdict. Malformed input fails closed.
 - `src/report.js` — owner audit export (`npm run report`): one
   ledger-ordered row per spend (direct vs native x402 labelled),
   denial (typed code; replay-recovered codes stay labelled

@@ -36,7 +36,7 @@ const I128_MAX = 2n ** 127n - 1n;
 // Signed XLM decimal -> stroops, exact. Same acceptance as
 // simulate.js (exponent form, ".5", trailing zeros) so a policy that
 // simulates also lints; sub-stroop precision throws.
-function parseStroops(value) {
+export function parseStroops(value) {
   let s;
   if (typeof value === "number") {
     if (!Number.isFinite(value)) throw new Error("not a finite amount");
@@ -128,7 +128,7 @@ export function checkStrKey(value) {
   return { kind: type.kind };
 }
 
-const fmt = (stroops) => {
+export const fmtStroops = (stroops) => {
   const v = BigInt(stroops);
   const sign = v < 0n ? "-" : "";
   const a = v < 0n ? -v : v;
@@ -219,15 +219,15 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
   // Constructor / update_limits rules (#10), verbatim.
   if (cap != null && cap <= 0n)
     add("error", "PER_TX_CAP_NOT_POSITIVE", "perTxCap",
-      `perTxCap is ${fmt(cap)} XLM; the constructor rejects per_tx_cap <= 0`,
+      `perTxCap is ${fmtStroops(cap)} XLM; the constructor rejects per_tx_cap <= 0`,
       "set a positive per-tx cap", 10);
   if (cap != null && limit != null && limit < cap)
     add("error", "WINDOW_LIMIT_BELOW_PER_TX_CAP", "windowLimit",
-      `windowLimit ${fmt(limit)} < perTxCap ${fmt(cap)} XLM; the constructor rejects window_limit < per_tx_cap`,
+      `windowLimit ${fmtStroops(limit)} < perTxCap ${fmtStroops(cap)} XLM; the constructor rejects window_limit < per_tx_cap`,
       "raise windowLimit to at least perTxCap", 10);
   if (threshold != null && threshold < 0n)
     add("error", "APPROVAL_THRESHOLD_NEGATIVE", "approvalThreshold",
-      `approvalThreshold is ${fmt(threshold)} XLM; negative thresholds are rejected (0 disables the tier)`,
+      `approvalThreshold is ${fmtStroops(threshold)} XLM; negative thresholds are rejected (0 disables the tier)`,
       "set approvalThreshold >= 0 (0 = no approval tier)", 10);
   const windowLedgers = policy.windowLedgers;
   if (!Number.isInteger(windowLedgers) || windowLedgers < 1 || windowLedgers > U32_MAX)
@@ -329,11 +329,11 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
           "only cap independent merchants", 13);
       else if (v < 0n)
         add("error", "MERCHANT_CAP_NEGATIVE", `merchantCaps.${merchant}`,
-          `merchant cap is ${fmt(v)} XLM; negative caps are rejected (0 clears the cap)`,
+          `merchant cap is ${fmtStroops(v)} XLM; negative caps are rejected (0 clears the cap)`,
           "set the merchant cap >= 0 (0 = no sub-budget)", 10);
       else if (v > 0n && limit != null && v >= limit)
         add("warning", "MERCHANT_CAP_DEAD", `merchantCaps.${merchant}`,
-          `merchant cap ${fmt(v)} >= windowLimit ${fmt(limit)} XLM: the global window check (#7) always fires before the sub-budget (#14), so this cap never binds`,
+          `merchant cap ${fmtStroops(v)} >= windowLimit ${fmtStroops(limit)} XLM: the global window check (#7) always fires before the sub-budget (#14), so this cap never binds`,
           "lower the merchant cap below windowLimit for it to bind");
       else if (v > 0n && !allowlist.includes(merchant))
         add("warning", "MERCHANT_CAP_NOT_ALLOWLISTED", `merchantCaps.${merchant}`,
@@ -346,7 +346,7 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
   // above the per-tx cap can never be reached by an allowed amount.
   if (threshold != null && threshold > 0n && cap != null && threshold >= cap)
     add("warning", "APPROVAL_TIER_DEAD", "approvalThreshold",
-      `approvalThreshold ${fmt(threshold)} >= perTxCap ${fmt(cap)} XLM: amounts above the threshold already deny #5 PER_TX_CAP_EXCEEDED, so #15 APPROVAL_REQUIRED can never fire and no spend will ever queue for approval`,
+      `approvalThreshold ${fmtStroops(threshold)} >= perTxCap ${fmtStroops(cap)} XLM: amounts above the threshold already deny #5 PER_TX_CAP_EXCEEDED, so #15 APPROVAL_REQUIRED can never fire and no spend will ever queue for approval`,
       "lower approvalThreshold below perTxCap for a live approval tier");
 
   // Velocity vs budget: maxTxs x perTxCap is the real per-window
@@ -357,7 +357,7 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
     if (velocityCeiling < limit) {
       ceiling = velocityCeiling;
       add("warning", "WINDOW_BUDGET_UNREACHABLE", "maxTxsPerWindow",
-        `velocity caps the window at ${maxTxs} txs x ${fmt(cap)} = ${fmt(velocityCeiling)} XLM, below windowLimit ${fmt(limit)}: the effective per-window ceiling is ${fmt(velocityCeiling)} XLM, not ${fmt(limit)}`,
+        `velocity caps the window at ${maxTxs} txs x ${fmtStroops(cap)} = ${fmtStroops(velocityCeiling)} XLM, below windowLimit ${fmtStroops(limit)}: the effective per-window ceiling is ${fmtStroops(velocityCeiling)} XLM, not ${fmtStroops(limit)}`,
         "raise maxTxsPerWindow or perTxCap, or lower windowLimit to the ceiling you mean");
     }
   }
@@ -368,7 +368,7 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
       "fund the vault before expecting spends to land", 9);
   else if (balance != null && cap != null && balance < cap)
     add("warning", "BALANCE_BELOW_PER_TX_CAP", "balance",
-      `balance ${fmt(balance)} < perTxCap ${fmt(cap)} XLM: no cap-sized spend can land (#9); the effective per-tx ceiling is the balance`,
+      `balance ${fmtStroops(balance)} < perTxCap ${fmtStroops(cap)} XLM: no cap-sized spend can land (#9); the effective per-tx ceiling is the balance`,
       "top up the vault or lower perTxCap", 9);
 
   const errors = findings.filter((f) => f.severity === "error").length;
@@ -415,8 +415,8 @@ export async function main(argv = process.argv.slice(2)) {
   if (args.json) {
     console.log(JSON.stringify(r, null, 2));
   } else if (!r.findings.length) {
-    console.log(`policy OK: per-tx cap ${fmt(r.summary.perTxCapStroops)} XLM, ` +
-      `effective window ceiling ${fmt(r.summary.effectiveWindowCeilingStroops)} XLM, ` +
+    console.log(`policy OK: per-tx cap ${fmtStroops(r.summary.perTxCapStroops)} XLM, ` +
+      `effective window ceiling ${fmtStroops(r.summary.effectiveWindowCeilingStroops)} XLM, ` +
       `${r.summary.allowlistSize} merchant(s) allowlisted`);
   } else {
     for (const f of r.findings)

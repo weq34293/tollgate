@@ -1,6 +1,7 @@
 // Tollgate as an MCP server: the agent-native surface for the policy
 // vault. An MCP client (Claude Code, Cursor, any agent runtime) gets
-// seven tools — lint a policy offline, simulate it offline,
+// eight tools — lint a policy offline, diff a policy change
+// offline (how much each guard loosened), simulate it offline,
 // recommend a policy from
 // labelled traffic offline, dry-run a spend against the live
 // contract, spend, queue a large spend for owner approval, and read
@@ -17,7 +18,8 @@
 //   TOLLGATE_AGENT_PUBLIC   agent public key (G…) instead of the
 //                           secret: read-only check/pending against
 //                           the live vault, no secret anywhere
-// tollgate_lint, tollgate_simulate and tollgate_recommend need
+// tollgate_lint, tollgate_diff, tollgate_simulate and
+// tollgate_recommend need
 // neither and work
 // fully offline.
 import { createInterface } from "node:readline";
@@ -27,6 +29,7 @@ import { VaultClient } from "./vault.js";
 import { simulate } from "./simulate.js";
 import { recommendPolicy } from "./recommend.js";
 import { lintPolicy } from "./lint.js";
+import { diffPolicies } from "./diff.js";
 
 // outputSchema + structuredContent (MCP spec): structured clients get
 // machine-readable answers; the text block carries the same JSON for
@@ -387,6 +390,39 @@ export const TOOLS = [
       },
     },
   },
+  {
+    name: "tollgate_diff",
+    description:
+      "Offline policy diff: compare the current vault policy with a " +
+      "proposed one before applying it. Every change is labelled " +
+      "weakening / tightening / neutral (limits raised, allowlist " +
+      "additions, approval tier raised, removed or made dead, expiry " +
+      "extended or removed, owner/agent identity change), the " +
+      "effective window ceiling change is quantified old -> new with " +
+      "its ratio, and the verdict names the worst weakening. " +
+      "Malformed input fails closed (ok:false), never a clean diff. " +
+      "No keys, no network. Run before applying any policy change.",
+    annotations: readOnly,
+    outputSchema: {
+      type: "object",
+      required: ["ok", "errors", "changes", "verdict"],
+      properties: {
+        ok: { type: "boolean", description: "both policies valid and diff trustworthy" },
+        errors: { type: "array", items: { type: "string" } },
+        changes: { type: "array", items: { type: "object" } },
+        ceiling: { type: ["object", "null"] },
+        verdict: { type: "object" },
+      },
+    },
+    inputSchema: {
+      type: "object",
+      required: ["oldPolicy", "newPolicy"],
+      properties: {
+        oldPolicy: { type: "object", description: "current policy, same shape as tollgate_lint policy" },
+        newPolicy: { type: "object", description: "proposed policy, same shape as tollgate_lint policy" },
+      },
+    },
+  },
 ];
 
 const text = (obj, isError = false) => ({
@@ -411,7 +447,7 @@ export function vaultFromEnv(env = process.env) {
       "set TOLLGATE_VAULT (policy-vault contract id) and " +
       "TOLLGATE_AGENT_SECRET (agent secret key), or " +
       "TOLLGATE_AGENT_PUBLIC for read-only check/pending — " +
-      "tollgate_lint, tollgate_simulate and tollgate_recommend work without them");
+      "tollgate_lint, tollgate_diff, tollgate_simulate and tollgate_recommend work without them");
   }
   const vault = new VaultClient({
     contractId,
@@ -429,6 +465,8 @@ export async function callTool(name, args = {}, deps = {}) {
   const getVault = deps.getVault ?? (() => vaultFromEnv(deps.env));
   try {
     switch (name) {
+      case "tollgate_diff":
+        return text(jsonSafe(diffPolicies(args.oldPolicy, args.newPolicy)));
       case "tollgate_lint":
         return text(jsonSafe(lintPolicy(args.policy,
           { currentLedger: args.currentLedger ?? null })));

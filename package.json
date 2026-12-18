@@ -16,7 +16,8 @@
     "quickstart": "node examples/buyer-quickstart.js",
     "mcp": "node src/mcp.js",
     "report": "node src/report.js",
-    "lint": "node src/lint.js"
+    "lint": "node src/lint.js",
+    "diff": "node src/diff.js"
   },
   "keywords": [],
   "author": "",

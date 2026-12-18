@@ -1,0 +1,343 @@
+// Policy diff: before the owner applies a policy change, show how
+// much each guard loosened or tightened — the question lint.js
+// (is this policy sound?) and simulate.js (what would spends do?)
+// do not answer. A change can pass lint cleanly and still quietly
+// remove the approval tier or double the window budget; this names
+// every such move with a direction:
+//
+//   weakening   the agent can spend more, faster, longer, to more
+//               merchants, with less owner oversight — or the
+//               trust boundary itself (owner/agent) changed.
+//   tightening  the opposite.
+//   neutral     recorded so nothing changes silently (balance,
+//               vault/token identity, unknown fields), never
+//               counted as safe-by-itself if it needs review.
+//
+// Sentinel semantics mirror the contract (via lint.js): 0 means
+// "no guard" for maxTxsPerWindow, approvalThreshold, merchantCaps
+// and expiresLedger, so finite -> 0 is a removal (weakening), not a
+// decrease. Derived guard death is reported too: lowering perTxCap
+// to/below an unchanged approvalThreshold kills the approval tier
+// (#5 PER_TX_CAP_EXCEEDED always beats #15) even though the cap
+// change itself tightens.
+//
+// Effective ceiling reuses lintPolicy's summary — min(windowLimit,
+// maxTxsPerWindow x perTxCap) — so raising windowLimit past the
+// velocity ceiling correctly shows ratio 1, not a phantom loosening.
+//
+// Fail-closed: malformed input (non-object, unparseable amount, bad
+// types, or either side failing lint with errors) returns
+// { ok:false, verdict.level:"invalid", safeWithoutReview:false }
+// instead of throwing or, worse, reporting a clean diff.
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { lintPolicy, parseStroops, fmtStroops } from "./lint.js";
+
+const KNOWN = new Set(["perTxCap", "windowLimit", "windowLedgers",
+  "maxTxsPerWindow", "approvalThreshold", "allowlist", "merchantCaps",
+  "expiresLedger", "balance", "owner", "agent", "vault", "token",
+  "startLedger"]);
+
+// Severity score only ranks weakening changes against each other so
+// the verdict can name the worst; ratios scale logarithmically so a
+// 10x cap raise outranks a 1.1x one but not an owner transfer.
+const ratioScore = (base, ratio) =>
+  base + (ratio > 1 ? Math.min(40, 20 * Math.log10(ratio)) : 0);
+
+function normalize(policy, side, errors) {
+  if (!policy || typeof policy !== "object" || Array.isArray(policy)) {
+    errors.push(`${side} policy must be an object`);
+    return null;
+  }
+  const amount = (field, required) => {
+    if (policy[field] == null) {
+      if (required) errors.push(`${side}.${field} is missing`);
+      return required ? null : 0n;
+    }
+    try { return parseStroops(policy[field]); }
+    catch (e) { errors.push(`${side}.${field}: ${e.message}`); return null; }
+  };
+  const u32 = (field, required) => {
+    const v = policy[field];
+    if (v == null) {
+      if (required) errors.push(`${side}.${field} is missing`);
+      return required ? null : 0;
+    }
+    if (!Number.isInteger(v) || v < 0 || v > 4294967295) {
+      errors.push(`${side}.${field} must be a u32 integer`);
+      return null;
+    }
+    return v;
+  };
+  const allowlist = policy.allowlist ?? [];
+  if (!Array.isArray(allowlist)
+      || allowlist.some((a) => typeof a !== "string" || !a))
+    errors.push(`${side}.allowlist must be an array of address strings`);
+  const caps = policy.merchantCaps ?? {};
+  if (typeof caps !== "object" || Array.isArray(caps))
+    errors.push(`${side}.merchantCaps must map address to cap XLM`);
+  const merchantCaps = new Map();
+  if (typeof caps === "object" && !Array.isArray(caps))
+    for (const [addr, v] of Object.entries(caps)) {
+      try { merchantCaps.set(addr, parseStroops(v)); }
+      catch (e) { errors.push(`${side}.merchantCaps.${addr}: ${e.message}`); }
+    }
+  const n = {
+    perTxCap: amount("perTxCap", true),
+    windowLimit: amount("windowLimit", true),
+    approvalThreshold: amount("approvalThreshold", false),
+    balance: policy.balance == null ? null : amount("balance", false),
+    windowLedgers: u32("windowLedgers", true),
+    maxTxsPerWindow: u32("maxTxsPerWindow", false),
+    expiresLedger: u32("expiresLedger", false),
+    allowlist: new Set(Array.isArray(allowlist) ? allowlist : []),
+    merchantCaps,
+    owner: policy.owner ?? null, agent: policy.agent ?? null,
+    vault: policy.vault ?? null, token: policy.token ?? null,
+  };
+  if ([n.perTxCap, n.windowLimit, n.approvalThreshold, n.windowLedgers,
+       n.maxTxsPerWindow, n.expiresLedger].some((v) => v === null))
+    return null;
+  return n;
+}
+
+const ratio = (oldV, newV) =>
+  oldV === 0n ? (newV === 0n ? 1 : null)
+    : Math.round(Number(newV * 10000n / oldV)) / 10000;
+
+export function diffPolicies(oldPolicy, newPolicy) {
+  const errors = [];
+  const o = normalize(oldPolicy, "old", errors);
+  const n = normalize(newPolicy, "new", errors);
+  // Either side contract-rejected (lint errors) => the diff cannot
+  // be trusted as "safe": fail closed, but still list the errors.
+  for (const [side, p] of [["old", oldPolicy], ["new", newPolicy]])
+    if (p && typeof p === "object" && !Array.isArray(p))
+      for (const f of lintPolicy(p).findings)
+        if (f.severity === "error")
+          errors.push(`${side} policy lint ${f.code} (${f.field}): ${f.message}`);
+  if (!o || !n || errors.length)
+    return { ok: false, errors: [...new Set(errors)], changes: [],
+      ceiling: null,
+      verdict: { level: "invalid", safeWithoutReview: false,
+        weakening: 0, tightening: 0, neutral: 0, worst: null,
+        summary: "invalid policy input — diff not trustworthy, do not apply" } };
+
+  const changes = [];
+  const add = (field, direction, detail, score = 0, extra = {}) =>
+    changes.push({ field, direction, detail,
+      ...(direction === "weakening" ? { score: Math.round(score) } : {}),
+      ...extra });
+
+  // Amount guards where more = weaker.
+  for (const [field, base] of [["perTxCap", 50], ["windowLimit", 50]]) {
+    if (o[field] === n[field]) continue;
+    const up = n[field] > o[field];
+    add(field, up ? "weakening" : "tightening",
+      `${field} ${fmtStroops(o[field])} -> ${fmtStroops(n[field])} XLM`,
+      ratioScore(base, ratio(o[field], n[field]) ?? 10),
+      { oldXlm: fmtStroops(o[field]), newXlm: fmtStroops(n[field]),
+        ratio: ratio(o[field], n[field]) });
+  }
+
+  // Window length: same budget resetting sooner = faster spend rate.
+  if (o.windowLedgers !== n.windowLedgers) {
+    const faster = n.windowLedgers < o.windowLedgers;
+    add("windowLedgers", faster ? "weakening" : "tightening",
+      `windowLedgers ${o.windowLedgers} -> ${n.windowLedgers} ` +
+      `(budget resets ${faster ? "sooner" : "later"})`,
+      ratioScore(40, o.windowLedgers / n.windowLedgers),
+      { old: o.windowLedgers, new: n.windowLedgers });
+  }
+
+  // Velocity: 0 = unlimited.
+  if (o.maxTxsPerWindow !== n.maxTxsPerWindow) {
+    const weaker = n.maxTxsPerWindow === 0
+      || (o.maxTxsPerWindow !== 0 && n.maxTxsPerWindow > o.maxTxsPerWindow);
+    add("maxTxsPerWindow", weaker ? "weakening" : "tightening",
+      `maxTxsPerWindow ${o.maxTxsPerWindow || "unlimited"} -> ` +
+      `${n.maxTxsPerWindow || "unlimited"}` +
+      (n.maxTxsPerWindow === 0 ? " (velocity guard removed)" : ""),
+      n.maxTxsPerWindow === 0 ? 70
+        : ratioScore(40, n.maxTxsPerWindow / Math.max(1, o.maxTxsPerWindow)),
+      { old: o.maxTxsPerWindow, new: n.maxTxsPerWindow });
+  }
+
+  // Approval tier: live iff 0 < threshold < perTxCap.
+  const live = (p) => p.approvalThreshold > 0n && p.approvalThreshold < p.perTxCap;
+  if (o.approvalThreshold !== n.approvalThreshold) {
+    if (n.approvalThreshold === 0n)
+      add("approvalThreshold", "weakening",
+        `approvalThreshold ${fmtStroops(o.approvalThreshold)} -> 0 XLM: ` +
+        `approval tier removed, no spend will ever queue for owner approval`, 90,
+        { oldXlm: fmtStroops(o.approvalThreshold), newXlm: "0" });
+    else if (o.approvalThreshold === 0n)
+      add("approvalThreshold", live(n) ? "tightening" : "neutral",
+        `approvalThreshold 0 -> ${fmtStroops(n.approvalThreshold)} XLM` +
+        (live(n) ? " (live approval tier added)"
+          : " (at/above perTxCap: tier can never fire, no protection added)"),
+        0, { oldXlm: "0", newXlm: fmtStroops(n.approvalThreshold) });
+    else {
+      const up = n.approvalThreshold > o.approvalThreshold;
+      const dies = live(o) && !live(n);
+      add("approvalThreshold", up ? "weakening" : "tightening",
+        `approvalThreshold ${fmtStroops(o.approvalThreshold)} -> ` +
+        `${fmtStroops(n.approvalThreshold)} XLM` +
+        (dies ? ": at/above perTxCap the tier is dead — #5 PER_TX_CAP_EXCEEDED " +
+          "always beats #15, so approval can never fire" : ""),
+        dies ? 90 : ratioScore(45, ratio(o.approvalThreshold, n.approvalThreshold) ?? 10),
+        { oldXlm: fmtStroops(o.approvalThreshold),
+          newXlm: fmtStroops(n.approvalThreshold) });
+    }
+  } else if (live(o) && !live(n)) {
+    // Threshold untouched but perTxCap moved across it.
+    add("approvalThreshold", "weakening",
+      `approvalThreshold unchanged at ${fmtStroops(n.approvalThreshold)} XLM ` +
+      `but perTxCap is now ${fmtStroops(n.perTxCap)}: the approval tier ` +
+      `can never fire (#5 beats #15) — guard lost as a side effect`, 90,
+      { oldXlm: fmtStroops(o.approvalThreshold),
+        newXlm: fmtStroops(n.approvalThreshold) });
+  }
+
+  for (const a of n.allowlist) if (!o.allowlist.has(a))
+    add("allowlist", "weakening", `allowlist + ${a} (new merchant can be paid)`,
+      55, { address: a });
+  for (const a of o.allowlist) if (!n.allowlist.has(a))
+    add("allowlist", "tightening", `allowlist - ${a}`, 0, { address: a });
+
+  const merchants = new Set([...o.merchantCaps.keys(), ...n.merchantCaps.keys()]);
+  for (const m of merchants) {
+    const ov = o.merchantCaps.get(m) ?? 0n;
+    const nv = n.merchantCaps.get(m) ?? 0n;
+    if (ov === nv) continue;
+    const dormant = !o.allowlist.has(m) && !n.allowlist.has(m);
+    const weaker = nv === 0n || (ov !== 0n && nv > ov);
+    add(`merchantCaps.${m}`, dormant ? "neutral"
+        : weaker ? "weakening" : "tightening",
+      `merchant cap for ${m}: ${ov === 0n ? "none" : fmtStroops(ov)} -> ` +
+      `${nv === 0n ? "none (sub-budget removed)" : fmtStroops(nv)} XLM` +
+      (dormant ? " (merchant not allowlisted on either side: dormant)" : ""),
+      nv === 0n ? 60 : ratioScore(40, ratio(ov, nv) ?? 10),
+      { address: m, oldXlm: fmtStroops(ov), newXlm: fmtStroops(nv) });
+  }
+
+  // Expiry: 0 = never expires.
+  if (o.expiresLedger !== n.expiresLedger) {
+    const weaker = n.expiresLedger === 0
+      || (o.expiresLedger !== 0 && n.expiresLedger > o.expiresLedger);
+    add("expiresLedger", weaker ? "weakening" : "tightening",
+      `expiresLedger ${o.expiresLedger || "never"} -> ${n.expiresLedger || "never"}` +
+      (n.expiresLedger === 0 ? " (expiry removed: vault never expires)" : ""),
+      n.expiresLedger === 0 ? 65 : 35,
+      { old: o.expiresLedger, new: n.expiresLedger });
+  }
+
+  // Trust boundary: a new owner/agent is a new principal, not a tweak.
+  for (const [field, score, what] of [
+    ["owner", 100, "vault control transfers to a new owner"],
+    ["agent", 80, "a new agent identity gains spend rights"]])
+    if (o[field] !== n[field])
+      add(field, "weakening",
+        `${field} ${o[field] ?? "(unset)"} -> ${n[field] ?? "(unset)"}: ${what}`,
+        score, { old: o[field], new: n[field] });
+  for (const field of ["vault", "token"])
+    if (o[field] !== n[field])
+      add(field, "neutral",
+        `${field} ${o[field] ?? "(unset)"} -> ${n[field] ?? "(unset)"}: ` +
+        `different ${field === "token" ? "asset" : "vault"} — ceilings are not ` +
+        `comparable across this change, review manually`, 0,
+        { old: o[field], new: n[field], needsReview: true });
+  if (o.balance !== n.balance)
+    add("balance", "neutral",
+      `balance ${o.balance == null ? "(unset)" : fmtStroops(o.balance)} -> ` +
+      `${n.balance == null ? "(unset)" : fmtStroops(n.balance)} XLM (funding, not a guard)`);
+  for (const k of new Set([...Object.keys(oldPolicy), ...Object.keys(newPolicy)]))
+    if (!KNOWN.has(k)
+        && JSON.stringify(oldPolicy[k]) !== JSON.stringify(newPolicy[k]))
+      add(k, "neutral", `${k} changed (unknown field, not assessed)`, 0,
+        { needsReview: true });
+
+  // Effective ceiling via lint (velocity-aware), plus per-ledger rate.
+  const ceil = (p) => BigInt(lintPolicy(p).summary.effectiveWindowCeilingStroops);
+  const oldCeil = ceil(oldPolicy), newCeil = ceil(newPolicy);
+  const ceiling = {
+    oldStroops: oldCeil.toString(), newStroops: newCeil.toString(),
+    oldXlm: fmtStroops(oldCeil), newXlm: fmtStroops(newCeil),
+    ratio: ratio(oldCeil, newCeil),
+    perLedgerRatio: Math.round(
+      (Number(newCeil) / n.windowLedgers)
+      / (Number(oldCeil) / o.windowLedgers) * 10000) / 10000,
+  };
+
+  const weakening = changes.filter((c) => c.direction === "weakening");
+  const tightening = changes.filter((c) => c.direction === "tightening");
+  const neutral = changes.filter((c) => c.direction === "neutral");
+  const worst = weakening.length
+    ? weakening.reduce((a, b) => (b.score > a.score ? b : a)) : null;
+  const needsReview = neutral.some((c) => c.needsReview);
+  const level = !changes.length ? "unchanged"
+    : weakening.length && tightening.length ? "mixed"
+    : weakening.length ? "weakening"
+    : tightening.length ? "tightening" : "neutral";
+  return {
+    ok: true, errors: [], changes, ceiling,
+    verdict: {
+      level,
+      safeWithoutReview: weakening.length === 0 && !needsReview,
+      weakening: weakening.length, tightening: tightening.length,
+      neutral: neutral.length, worst,
+      summary: level === "unchanged" ? "no policy change"
+        : weakening.length
+          ? `${weakening.length} weakening change(s)` +
+            (tightening.length ? `, ${tightening.length} tightening` : "") +
+            `; worst: ${worst.detail}; effective window ceiling ` +
+            `${ceiling.oldXlm} -> ${ceiling.newXlm} XLM` +
+            (ceiling.ratio != null ? ` (${ceiling.ratio}x)` : "")
+          : `${tightening.length} tightening change(s), no weakening; ` +
+            `effective window ceiling ${ceiling.oldXlm} -> ${ceiling.newXlm} XLM`,
+    },
+  };
+}
+
+export function parseDiffArgs(argv) {
+  const out = { oldFile: null, newFile: null, json: false, strict: false };
+  for (const a of argv) {
+    if (a === "--json") out.json = true;
+    else if (a === "--strict") out.strict = true;
+    else if (a.startsWith("--")) throw new Error(`unknown argument ${a}`);
+    else if (out.oldFile == null) out.oldFile = a;
+    else if (out.newFile == null) out.newFile = a;
+    else throw new Error(`unexpected argument ${a}`);
+  }
+  if (!out.oldFile || !out.newFile)
+    throw new Error("usage: diff [--json] [--strict] old.json new.json");
+  return out;
+}
+
+export async function main(argv = process.argv.slice(2)) {
+  const args = parseDiffArgs(argv);
+  const read = (f) => {
+    try { return JSON.parse(readFileSync(f, "utf8")); }
+    catch (e) { throw new Error(`${f}: ${e.message}`); }
+  };
+  const r = diffPolicies(read(args.oldFile), read(args.newFile));
+  if (args.json) {
+    console.log(JSON.stringify(r, null, 2));
+  } else if (!r.ok) {
+    for (const e of r.errors) console.log(`ERROR ${e}`);
+    console.log(r.verdict.summary);
+  } else {
+    for (const c of r.changes)
+      console.log(`${c.direction.toUpperCase()} ${c.field}: ${c.detail}`);
+    console.log(`effective window ceiling ${r.ceiling.oldXlm} -> ` +
+      `${r.ceiling.newXlm} XLM (${r.ceiling.ratio}x, ` +
+      `per-ledger rate ${r.ceiling.perLedgerRatio}x)`);
+    console.log(`verdict: ${r.verdict.summary}`);
+  }
+  if (!r.ok) process.exitCode = 2;
+  else if (args.strict && !r.verdict.safeWithoutReview) process.exitCode = 1;
+  return r;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href)
+  main().catch((e) => { console.error(e.message); process.exit(2); });

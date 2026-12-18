@@ -1,0 +1,176 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { diffPolicies, parseDiffArgs } from "../src/diff.js";
+import { callTool, TOOLS } from "../src/mcp.js";
+
+const M = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
+const M2 = "GA34XXDFDSHABHFHHLQJPZM5MG23YKKRII27SOQDAGN3G7FXQUJ6EX6S";
+const OWNER = "GDXGSGD7I4OGKKDHO4JVKEFXEHDA2UVDOVBBXDUBBIZSZGTNDOP3L62Q";
+const AGENT = "GB5U5BMVE5XHB4MNKROKRQ2Q3L7IMRABEGRMSHHFAYEWMOQKDQGCMEFK";
+const base = {
+  perTxCap: "2", windowLimit: "5", windowLedgers: 17280,
+  maxTxsPerWindow: 20, approvalThreshold: "1",
+  allowlist: [M], merchantCaps: { [M]: "1.5" },
+  expiresLedger: 100000, owner: OWNER, agent: AGENT,
+};
+const dirs = (r) => r.changes.map((c) => `${c.field}:${c.direction}`);
+
+test("diff: identical policies produce an empty, safe diff", () => {
+  const r = diffPolicies(base, structuredClone(base));
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.changes, []);
+  assert.equal(r.verdict.level, "unchanged");
+  assert.equal(r.verdict.safeWithoutReview, true);
+  assert.equal(r.ceiling.ratio, 1);
+});
+
+test("diff: pure tightening is safe without review", () => {
+  const r = diffPolicies(base, { ...base, perTxCap: "1", windowLimit: "3",
+    approvalThreshold: "0.5", allowlist: [], merchantCaps: { [M]: "1" } });
+  assert.ok(r.changes.length >= 4);
+  assert.ok(r.changes.every((c) => c.direction === "tightening"), dirs(r).join());
+  assert.equal(r.verdict.level, "tightening");
+  assert.equal(r.verdict.safeWithoutReview, true);
+  assert.equal(r.ceiling.oldStroops, "50000000");
+  assert.equal(r.ceiling.newStroops, "30000000");
+  assert.ok(r.ceiling.ratio < 1);
+});
+
+test("diff: pure weakening flags the worst change and quantifies ceiling", () => {
+  const r = diffPolicies(base, { ...base, perTxCap: "4", windowLimit: "20" });
+  assert.equal(r.verdict.level, "weakening");
+  assert.equal(r.verdict.safeWithoutReview, false);
+  assert.equal(r.ceiling.oldXlm, "5");
+  assert.equal(r.ceiling.newXlm, "20");
+  assert.equal(r.ceiling.ratio, 4);
+  assert.equal(r.verdict.worst.field, "windowLimit"); // 4x beats 2x cap
+  assert.match(r.verdict.summary, /weakening/i);
+});
+
+test("diff: velocity ceiling, not windowLimit, is the effective ceiling", () => {
+  // 2 txs x 2 XLM = 4 < windowLimit 5; raising windowLimit alone
+  // does not move the real ceiling.
+  const oldP = { ...base, maxTxsPerWindow: 2 };
+  const r = diffPolicies(oldP, { ...oldP, windowLimit: "50" });
+  assert.equal(r.ceiling.oldXlm, "4");
+  assert.equal(r.ceiling.newXlm, "4");
+  assert.equal(r.ceiling.ratio, 1);
+  const r2 = diffPolicies(oldP, { ...oldP, maxTxsPerWindow: 0 });
+  assert.ok(dirs(r2).includes("maxTxsPerWindow:weakening")); // 0 = unlimited
+  assert.equal(r2.ceiling.newXlm, "5");
+});
+
+test("diff: mixed changes report both directions, worst weakening named", () => {
+  const r = diffPolicies(base, { ...base, perTxCap: "1.5", windowLimit: "10" });
+  assert.equal(r.verdict.level, "mixed");
+  assert.equal(r.verdict.weakening, 1);
+  assert.equal(r.verdict.tightening, 1);
+  assert.equal(r.verdict.worst.field, "windowLimit");
+  assert.equal(r.verdict.safeWithoutReview, false);
+});
+
+test("diff: allowlist add weakens, remove tightens, per address", () => {
+  const added = diffPolicies(base, { ...base, allowlist: [M, M2] });
+  assert.deepEqual(dirs(added), ["allowlist:weakening"]);
+  assert.match(added.changes[0].detail, new RegExp(M2));
+  const removed = diffPolicies({ ...base, allowlist: [M, M2] }, base);
+  assert.deepEqual(dirs(removed), ["allowlist:tightening"]);
+});
+
+test("diff: approval tier removal and threshold crossing into dead tier", () => {
+  const removed = diffPolicies(base, { ...base, approvalThreshold: "0" });
+  assert.deepEqual(dirs(removed), ["approvalThreshold:weakening"]);
+  assert.match(removed.changes[0].detail, /removed|never/i);
+  // Threshold raised to >= perTxCap: tier can never fire (#5 beats #15).
+  const dead = diffPolicies(base, { ...base, approvalThreshold: "2" });
+  assert.equal(dead.changes[0].direction, "weakening");
+  assert.match(dead.changes[0].detail, /never fire|dead/i);
+  // Cap lowered below an unchanged threshold also kills the tier:
+  // tightening cap, but the approval guard dies as a side effect.
+  const side = diffPolicies(base, { ...base, perTxCap: "0.5" });
+  assert.ok(dirs(side).includes("perTxCap:tightening"));
+  assert.ok(dirs(side).includes("approvalThreshold:weakening"), dirs(side).join());
+  // Adding a live tier tightens.
+  const added = diffPolicies({ ...base, approvalThreshold: "0" }, base);
+  assert.deepEqual(dirs(added), ["approvalThreshold:tightening"]);
+});
+
+test("diff: merchant sub-budget add/remove/raise directions", () => {
+  const removed = diffPolicies(base, { ...base, merchantCaps: {} });
+  assert.deepEqual(dirs(removed), [`merchantCaps.${M}:weakening`]);
+  const added = diffPolicies({ ...base, merchantCaps: {} }, base);
+  assert.deepEqual(dirs(added), [`merchantCaps.${M}:tightening`]);
+  const raised = diffPolicies(base, { ...base, merchantCaps: { [M]: "3" } });
+  assert.deepEqual(dirs(raised), [`merchantCaps.${M}:weakening`]);
+});
+
+test("diff: expiry extension/removal weakens; window shortening weakens", () => {
+  assert.deepEqual(dirs(diffPolicies(base, { ...base, expiresLedger: 200000 })),
+    ["expiresLedger:weakening"]);
+  assert.deepEqual(dirs(diffPolicies(base, { ...base, expiresLedger: 0 })),
+    ["expiresLedger:weakening"]); // 0 = never expires
+  assert.deepEqual(dirs(diffPolicies({ ...base, expiresLedger: 0 }, base)),
+    ["expiresLedger:tightening"]);
+  // Same budget resetting twice as often doubles the spend rate.
+  const faster = diffPolicies(base, { ...base, windowLedgers: 8640 });
+  assert.deepEqual(dirs(faster), ["windowLedgers:weakening"]);
+  assert.equal(faster.ceiling.perLedgerRatio, 2);
+});
+
+test("diff: owner/agent identity change is weakening, never silent", () => {
+  const r = diffPolicies(base, { ...base, agent: M2 });
+  assert.deepEqual(dirs(r), ["agent:weakening"]);
+  assert.equal(r.verdict.safeWithoutReview, false);
+  const r2 = diffPolicies(base, { ...base, owner: M2 });
+  assert.equal(r2.verdict.worst.field, "owner");
+});
+
+test("diff: malformed input fails closed without throwing", () => {
+  for (const [a, b] of [
+    [null, base], [base, "nope"], [[], base],
+    [base, { ...base, perTxCap: "abc" }],
+    [base, { ...base, allowlist: "x" }],
+    [base, { ...base, windowLedgers: 1.5 }],
+    [{}, {}],
+  ]) {
+    const r = diffPolicies(a, b);
+    assert.equal(r.ok, false, JSON.stringify([a, b]));
+    assert.equal(r.verdict.level, "invalid");
+    assert.equal(r.verdict.safeWithoutReview, false);
+    assert.ok(r.errors.length > 0);
+  }
+});
+
+test("diff: CLI reads two files, --json, --strict exits 1 on weakening", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tollgate-diff-"));
+  const oldF = join(dir, "old.json"), newF = join(dir, "new.json");
+  writeFileSync(oldF, JSON.stringify(base));
+  writeFileSync(newF, JSON.stringify({ ...base, windowLimit: "50" }));
+  const run = (...a) => spawnSync(process.execPath,
+    ["src/diff.js", ...a], { encoding: "utf8" });
+  const human = run(oldF, newF);
+  assert.equal(human.status, 0, human.stderr);
+  assert.match(human.stdout, /WEAKENING/);
+  assert.match(human.stdout, /ceiling/i);
+  assert.equal(run("--strict", oldF, newF).status, 1);
+  const json = run("--json", oldF, newF);
+  assert.equal(JSON.parse(json.stdout).verdict.level, "weakening");
+  assert.equal(run(oldF).status, 2); // usage error, not a crash trace
+  assert.deepEqual(parseDiffArgs(["--json", "a", "b"]),
+    { oldFile: "a", newFile: "b", json: true, strict: false });
+});
+
+test("diff: MCP tollgate_diff is the eighth, offline tool", async () => {
+  assert.equal(TOOLS.length, 8);
+  assert.ok(TOOLS.some((t) => t.name === "tollgate_diff"));
+  const r = await callTool("tollgate_diff",
+    { oldPolicy: base, newPolicy: { ...base, perTxCap: "10", windowLimit: "50" } });
+  assert.equal(r.isError, undefined);
+  assert.equal(r.structuredContent.verdict.level, "weakening");
+  const bad = await callTool("tollgate_diff", { oldPolicy: null, newPolicy: base });
+  assert.equal(bad.structuredContent.ok, false); // fail-closed, not a crash
+});
