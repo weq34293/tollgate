@@ -168,3 +168,96 @@ export async function facilitatorPost({
   }
   return { status: res.status, body };
 }
+
+/**
+ * One-call buyer path: pay a merchant through a facilitator with the
+ * vault's policy checked on both sides of the facilitator round-trip.
+ *
+ * Order: preflight policy check -> sign/build -> /verify -> policy
+ * re-check -> /settle. The re-check is the verify/settle race
+ * mitigation (docs/NATIVE-X402.md gap 4): policy or budget can change
+ * between the facilitator's /verify simulation and settlement, and
+ * without a re-check that surfaces as a failed on-chain transaction or
+ * an opaque facilitator error. Re-checking immediately before /settle
+ * shrinks the window to the settle call itself and turns a caught
+ * change into the same typed denial VaultClient.spend returns, so the
+ * agent self-corrects instead of retrying blind. It does not eliminate
+ * the race — a change landing during /settle still fails cleanly
+ * on-chain, never as an over-limit payment.
+ *
+ * @param {object} opts
+ * @param {object} opts.payment  buildFacilitatorPayment arguments
+ * @param {() => Promise<{ok:boolean, denied?:object}>} [opts.check]
+ *        policy dry-run, normally `() => vault.checkSpend({to, amountXlm})`.
+ *        Omit only if the caller checks policy itself; both gates are
+ *        then skipped.
+ * @param {string} opts.facilitatorUrl
+ * @param {string} [opts.apiKey]  sent as Bearer, never returned/logged
+ * @param {number} [opts.timeoutMs]  per facilitator call
+ * @param {Function} [opts.fetchImpl]  injectable for tests
+ * @returns {Promise<object>} { ok:true, stage:"settled", transaction,
+ *   signatureExpirationLedger, verify, settle } or { ok:false, stage:
+ *   "preflight"|"verify"|"pre-settle"|"settle", denied?, reason?,
+ *   verify?, settle? }. Policy denials never throw; transport errors do.
+ */
+export async function payViaFacilitator({
+  payment,
+  check,
+  facilitatorUrl,
+  apiKey,
+  timeoutMs,
+  fetchImpl,
+}) {
+  if (check) {
+    const pre = await check();
+    if (!pre.ok) return { ok: false, stage: "preflight", denied: pre.denied };
+  }
+  const { paymentPayload, paymentRequirements, signatureExpirationLedger } =
+    buildFacilitatorPayment(payment);
+  const post = (route) =>
+    facilitatorPost({
+      facilitatorUrl,
+      route,
+      paymentPayload,
+      paymentRequirements,
+      apiKey,
+      timeoutMs,
+      fetchImpl,
+    });
+
+  const verify = await post("/verify");
+  if (verify.body?.isValid !== true) {
+    return {
+      ok: false,
+      stage: "verify",
+      reason:
+        verify.body?.invalidReason ?? verify.body?.error ?? `HTTP ${verify.status}`,
+      verify,
+    };
+  }
+  if (check) {
+    const recheck = await check();
+    if (!recheck.ok) {
+      return { ok: false, stage: "pre-settle", denied: recheck.denied, verify };
+    }
+  }
+  const settle = await post("/settle");
+  if (settle.body?.success === true || settle.body?.transaction) {
+    return {
+      ok: true,
+      stage: "settled",
+      transaction: settle.body.transaction,
+      signatureExpirationLedger,
+      verify,
+      settle,
+    };
+  }
+  return {
+    ok: false,
+    stage: "settle",
+    reason:
+      settle.body?.errorReason ?? settle.body?.error ?? `HTTP ${settle.status}`,
+    verify,
+    settle,
+  };
+}

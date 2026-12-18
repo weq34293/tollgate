@@ -171,7 +171,8 @@ below went through the facilitators' own endpoints.
   (legacy + V2 credentials settle and record exactly once; over-cap
   transfer denied by host auth; `spend`/`withdraw` do not
   double-count).
-- `npm test`: 135 JS tests, including 5 for the entry builder
+- `npm test`: 141 JS tests, including 5 for the entry builder and 6 for the
+  `payViaFacilitator` buyer path (gap 4)
   (exact-transfer shape, vault-as-payer credentials, signature
   verifies against an independently recomputed payload hash for both
   credential versions, payee/amount tampering invalidates it).
@@ -198,12 +199,19 @@ below went through the facilitators' own endpoints.
    signature (vs. assuming a G payer) is unverified; today the agent
    builds the entry with `src/x402-auth.js` and hands it to the
    merchant/facilitator.
-4. **Verify/settle race.** Between facilitator `/verify` simulation
-   and settlement, policy or budget can change; settlement then
-   fails on-chain. Merchants should use the upfront payment flow (or
-   accept that risk) — this is inherent to authorization-entry
-   payments, and the failure is a clean denial, never an over-limit
-   payment.
+4. **Verify/settle race — mitigated, not eliminated.**
+   Between facilitator `/verify` simulation and settlement, policy
+   or budget can change. `payViaFacilitator` (`src/facilitator.js`)
+   is the one-call buyer path that checks policy before signing and
+   re-checks it immediately before `/settle`, so a change caught in
+   that window returns the same typed `{code,message,fix}` denial as
+   `spend` instead of a failed on-chain transaction or an opaque
+   facilitator error (asserted offline in
+   `test/facilitator-pay.test.js`: preflight denial contacts the
+   facilitator zero times, a policy change between verify and settle
+   sends no `/settle`). A change landing during `/settle` itself
+   still fails cleanly on-chain — inherent to authorization-entry
+   payments, and never an over-limit payment.
 5. **Master-key assumption.** If the agent account's master key is
    ever rotated away from being its signer (multisig reconfiguration),
    native payments deny at signature verification while `spend()`
