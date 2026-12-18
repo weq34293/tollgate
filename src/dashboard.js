@@ -1,10 +1,22 @@
 // Tollgate fleet dashboard: every agent, one screen, real testnet data.
 // Data comes from src/indexer.js (Soroban events + Horizon failed txs +
 // live contract reads). Zero dependencies; JSON at /api/fleet.
+//
+// Each vault card also carries its live policy lint (src/lint.js:
+// contract-rejected configs as errors, dead guards as warnings, the
+// exact effective window ceiling) and a diff-preview form: the owner
+// edits the guard fields, submits, and src/diff.js labels every move
+// weakening / tightening / neutral with weakening highlighted —
+// before anything is applied on-chain. Preview is read-only: this
+// server holds no keys and signs nothing. /api/preview returns the
+// same preview as JSON for agents/scripts.
 import { createServer } from "node:http";
 import { readFileSync, existsSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { indexFleet } from "./indexer.js";
 import { fromStroops, explorerTx, explorerContract } from "./vault.js";
+import { lintPolicy, fmtStroops } from "./lint.js";
+import { diffPolicies } from "./diff.js";
 
 const registryPath = new URL("../demo/vaults.json", import.meta.url);
 const registry = existsSync(registryPath)
@@ -18,15 +30,131 @@ let cache = null, cacheAt = 0, inflight = null;
 async function fleet() {
   if (cache && Date.now() - cacheAt < 300_000) return cache;
   inflight ??= indexFleet(registry)
-    .then((data) => { cache = data; cacheAt = Date.now(); return data; })
+    .then((data) => { cache = annotateFleet(data); cacheAt = Date.now(); return cache; })
     .finally(() => { inflight = null; });
   return inflight;
+}
+
+/**
+ * Live on-chain state (indexer shape: snake_case policy, stroop
+ * BigInts) -> the camelCase decimal policy lint.js/diff.js speak.
+ * Amounts are exact decimal strings in the vault asset's units
+ * (XLM and the testnet USDC here are both 7-decimal). Identity
+ * fields are included so self-dealing/identity checks run for real.
+ * Null when the vault state could not be read.
+ */
+export function policyFromState(v) {
+  const p = v?.state?.policy;
+  if (!p) return null;
+  return {
+    perTxCap: fmtStroops(p.per_tx_cap),
+    windowLimit: fmtStroops(p.window_limit),
+    windowLedgers: Number(p.window_ledgers),
+    maxTxsPerWindow: Number(p.max_txs_per_window ?? 0),
+    approvalThreshold: fmtStroops(p.approval_threshold ?? 0n),
+    expiresLedger: Number(p.expires_ledger ?? 0),
+    allowlist: [...(v.state.allowlist ?? [])],
+    merchantCaps: Object.fromEntries(
+      Object.entries(v.state.merchantCaps ?? {})
+        .map(([merchant, cap]) => [merchant, fmtStroops(cap)])),
+    balance: fmtStroops(v.state.balance ?? 0n),
+    owner: p.owner, agent: p.agent, vault: v.contractId, token: p.token,
+  };
+}
+
+/** Attach currentPolicy + lint to every vault; total the findings. */
+export function annotateFleet(data) {
+  let lintErrors = 0, lintWarnings = 0;
+  for (const v of data.vaults) {
+    v.currentPolicy = policyFromState(v);
+    v.lint = v.currentPolicy ? lintPolicy(v.currentPolicy) : null;
+    lintErrors += v.lint?.errors ?? 0;
+    lintWarnings += v.lint?.warnings ?? 0;
+  }
+  data.totals.lintErrors = lintErrors;
+  data.totals.lintWarnings = lintWarnings;
+  return data;
+}
+
+/**
+ * Preview a proposed policy change against the vault's live policy.
+ * `params` is URLSearchParams (or a plain object) with any of
+ * perTxCap/windowLimit/approvalThreshold/windowLedgers/
+ * maxTxsPerWindow/expiresLedger/allowlist; absent fields carry over
+ * unchanged, as do merchant sub-budgets and identity (not editable
+ * here — previewing those stays with `npm run diff`). Clearing a
+ * guard field means removing the guard (0), so the diff labels it
+ * weakening instead of hiding it behind a parse error; clearing a
+ * required amount fails closed via lint/diff. Returns null when
+ * the vault state is unavailable.
+ */
+export function buildPreview(v, params) {
+  const current = policyFromState(v);
+  if (!current) return null;
+  const get = (k) => params instanceof URLSearchParams
+    ? params.get(k) : (params?.[k] ?? null);
+  const proposed = { ...current, allowlist: [...current.allowlist],
+    merchantCaps: { ...current.merchantCaps } };
+  for (const f of ["perTxCap", "windowLimit", "approvalThreshold"])
+    if (get(f) != null)
+      proposed[f] = String(get(f)).trim()
+        || (f === "approvalThreshold" ? "0" : "");
+  for (const f of ["windowLedgers", "maxTxsPerWindow", "expiresLedger"])
+    if (get(f) != null)
+      proposed[f] = String(get(f)).trim() === "" ? 0 : Number(get(f));
+  if (get("allowlist") != null)
+    proposed.allowlist = String(get("allowlist"))
+      .split(/[\n,]+/).map((a) => a.trim()).filter(Boolean);
+  return {
+    vault: { name: v.name, contractId: v.contractId, asset: v.asset },
+    current, proposed,
+    lint: lintPolicy(proposed),
+    diff: diffPolicies(current, proposed),
+  };
 }
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const short = (a) => a ? `${a.slice(0, 6)}…${a.slice(-4)}` : "—";
 const amt = (v, asset) => `${fromStroops(v)} ${asset}`;
+
+function lintSection(v) {
+  const current = v.currentPolicy ?? policyFromState(v);
+  if (!current) return "";
+  const lint = v.lint ?? lintPolicy(current);
+  const ceiling = lint.summary.effectiveWindowCeilingStroops;
+  const head = lint.findings.length
+    ? `🧹 policy lint: <b>${lint.errors} error(s), ${lint.warnings} warning(s)</b>`
+    : `🧹 policy lint clean ✅`;
+  const findings = lint.findings.map((f) =>
+    `<p class="row finding ${f.severity}">${f.severity === "error" ? "⛔" : "⚠️"} ` +
+    `<b>${esc(f.code)}</b> (${esc(f.field)}): ${esc(f.message)}<br>fix: ${esc(f.fix)}</p>`)
+    .join("");
+  const field = (name, label, value, hint) =>
+    `<label>${label} <input name="${name}" value="${esc(value)}" size="10"></label>` +
+    (hint ? ` <span class=hint>${hint}</span>` : "");
+  return `<div class=lint>
+  <p>${head} · effective window ceiling <b>${ceiling == null ? "—" : `${fmtStroops(ceiling)} ${esc(v.asset)}`}</b>` +
+    (v.asset !== "XLM" ? ` <span class=hint>(lint amounts are in ${esc(v.asset)} units)</span>` : "") +
+    `</p>
+  ${findings}
+  <details><summary>preview a policy change (diff, read-only — nothing is applied)</summary>
+  <form method="get" action="/preview">
+  <input type="hidden" name="vault" value="${esc(v.contractId)}">
+  <p>${field("perTxCap", "per-tx cap", current.perTxCap)}
+     ${field("windowLimit", "window limit", current.windowLimit)}
+     ${field("approvalThreshold", "approval above", current.approvalThreshold, "0 = no approval tier")}</p>
+  <p>${field("windowLedgers", "window ledgers", current.windowLedgers)}
+     ${field("maxTxsPerWindow", "max txs/window", current.maxTxsPerWindow, "0 = unlimited")}
+     ${field("expiresLedger", "expires ledger", current.expiresLedger, "0 = never")}</p>
+  <p><label>allowlist (one merchant per line)<br>
+  <textarea name="allowlist" rows="3" cols="60">${esc(current.allowlist.join("\n"))}</textarea></label></p>
+  <p class=hint>Merchant sub-budgets and owner/agent identity carry over unchanged;
+  preview those with <code>npm run diff</code>. Clearing a guard field previews removing it.</p>
+  <p><button type="submit">Preview diff</button></p>
+  </form></details>
+  </div>`;
+}
 
 function vaultCard(v) {
   const p = v.state?.policy, w = v.state?.window;
@@ -61,39 +189,118 @@ function vaultCard(v) {
   ${p.approval_threshold > 0n ? `<p>human approval above <b>${amt(p.approval_threshold, v.asset)}</b> — small spends automatic, large spends queue for the owner</p>` : ""}
   ${pending.length ? `<p>${pending.join("<br>")}</p>` : ""}
   ${subBudgets.length ? `<p>${subBudgets.join(" · ")}</p>` : ""}` : "<p>state unavailable</p>"}
+  ${lintSection(v)}
   <p>${v.spendCount} spends (${amt(v.spentTotal, v.asset)} total) · ${v.denialCount} denials indexed · ${v.ownerActionCount ?? 0} owner actions · approvals ${v.approvalCounts?.requested ?? 0} requested / ${v.approvalCounts?.approved ?? 0} approved / ${v.approvalCounts?.rejected ?? 0} rejected · ${v.pendingCount ?? 0} pending</p>
   ${rows.map((r) => `<p class=row>${r.html}</p>`).join("") || "<p class=row>no activity indexed yet</p>"}
   </div>`;
 }
 
-function page({ vaults, totals, indexedAt }) {
-  return `<!doctype html><meta charset=utf-8><title>Tollgate fleet — agent spend guard</title>
-<style>body{font-family:system-ui;background:#0b1020;color:#e8ecf8;margin:40px;max-width:980px}
+const STYLE = `<style>body{font-family:system-ui;background:#0b1020;color:#e8ecf8;margin:40px;max-width:980px}
 h1{font-size:28px}.card{background:#151c33;border-radius:12px;padding:20px;margin:16px 0}
 a{color:#7dd3fc}.mono{font-family:monospace;color:#94a3b8}.asset{background:#1e3a5f;border-radius:6px;padding:2px 8px;font-size:13px}
 .status{font-size:14px}.bar{background:#1e293b;border-radius:6px;height:10px;overflow:hidden}
-.bar div{background:#f59e0b;height:100%}.row{margin:4px 0;color:#cbd5e1}</style>
+.bar div{background:#f59e0b;height:100%}.row{margin:4px 0;color:#cbd5e1}
+.lint{border-top:1px solid #1e293b;margin-top:12px;padding-top:4px}
+.finding.error{color:#fca5a5}.finding.warning{color:#fcd34d}
+.hint{color:#94a3b8;font-size:13px}input,textarea{background:#0b1020;color:#e8ecf8;
+border:1px solid #334155;border-radius:6px;padding:4px 6px}
+button{background:#1e3a5f;color:#e8ecf8;border:1px solid #334155;border-radius:6px;padding:6px 14px}
+.change{border-radius:8px;padding:8px 12px;margin:6px 0}
+.change.weakening{background:#450a0a;color:#fecaca}
+.change.tightening{background:#052e16;color:#bbf7d0}
+.change.neutral{background:#422006;color:#fde68a}
+.verdict{border-radius:8px;padding:12px 16px;margin:16px 0}
+.verdict.weakening,.verdict.mixed,.verdict.invalid{background:#450a0a;color:#fecaca}
+.verdict.tightening,.verdict.unchanged{background:#052e16;color:#bbf7d0}
+.verdict.neutral{background:#422006;color:#fde68a}</style>`;
+
+export function renderFleetPage({ vaults, totals, indexedAt }) {
+  return `<!doctype html><meta charset=utf-8><title>Tollgate fleet — agent spend guard</title>
+${STYLE}
 <h1>🛂 Tollgate fleet — policy-bound wallets for AI agents</h1>
 <p>Owners fund on-chain policy vaults; agents can only spend inside the policy.
 Every spend and denial below is indexed live from Stellar testnet
-(Soroban events + failed transactions), indexed at ${esc(indexedAt)}.</p>
-<p><b>${totals.agents} agents</b> · ${totals.spends} spends · ${totals.denials} denials stopped by contract · ${totals.revoked} revoked · ${totals.approvalsApproved ?? 0} owner-approved large spends · ${totals.pending ?? 0} pending approval</p>
+(Soroban events + failed transactions), indexed at ${esc(indexedAt)}.
+Each card lints the vault's live policy and previews policy changes
+as a weakening/tightening diff before the owner applies anything.</p>
+<p><b>${totals.agents} agents</b> · ${totals.spends} spends · ${totals.denials} denials stopped by contract · ${totals.revoked} revoked · ${totals.approvalsApproved ?? 0} owner-approved large spends · ${totals.pending ?? 0} pending approval · policy lint: ${totals.lintErrors ?? 0} error(s) / ${totals.lintWarnings ?? 0} warning(s) across the fleet</p>
 ${vaults.map(vaultCard).join("")}`;
 }
 
-createServer(async (req, res) => {
-  try {
-    const data = await fleet();
-    if (req.url === "/api/fleet") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(data, (k, v) => typeof v === "bigint" ? v.toString() : v, 2));
-    } else {
-      res.writeHead(200, { "content-type": "text/html" });
-      res.end(page(data));
-    }
-  } catch (e) {
-    res.writeHead(500, { "content-type": "text/plain" });
-    res.end("indexer error: " + e.message);
+export function renderPreviewPage(preview) {
+  const { vault: v, lint, diff } = preview;
+  const icon = { weakening: "🔴", tightening: "🟢", neutral: "🟡" };
+  const changes = diff.changes.map((c) =>
+    `<p class="change ${c.direction}">${icon[c.direction]} ` +
+    `<b>${c.direction.toUpperCase()}</b> ${esc(c.field)}: ${esc(c.detail)}</p>`)
+    .join("");
+  const errors = (diff.errors ?? []).map((e) =>
+    `<p class="change weakening">⛔ ${esc(e)}</p>`).join("");
+  const findings = lint.findings.map((f) =>
+    `<p class="row finding ${f.severity}">${f.severity === "error" ? "⛔" : "⚠️"} ` +
+    `<b>${esc(f.code)}</b> (${esc(f.field)}): ${esc(f.message)}<br>fix: ${esc(f.fix)}</p>`)
+    .join("");
+  return `<!doctype html><meta charset=utf-8><title>Tollgate policy preview — ${esc(v.name)}</title>
+${STYLE}
+<h1>🛂 Policy change preview — ${esc(v.name)} <span class=asset>${esc(v.asset)}</span></h1>
+<p class=mono>vault ${esc(v.contractId)}</p>
+<p>Read-only preview against the live policy: nothing has been applied on-chain.
+Weakening moves are highlighted; apply the change with the owner client only
+after reviewing them.</p>
+<div class="verdict ${esc(diff.verdict.level)}">
+<p><b>verdict: ${esc(diff.verdict.level)}</b> — ${esc(diff.verdict.summary)}</p>
+<p>${diff.verdict.safeWithoutReview
+    ? "✅ safe without review (no weakening, nothing flagged for manual review)"
+    : "⚠️ not safe without review — weakening or unassessed changes present"}</p>
+${diff.ceiling ? `<p>effective window ceiling ${esc(diff.ceiling.oldXlm)} -&gt; ${esc(diff.ceiling.newXlm)} ${esc(v.asset)}` +
+    ` (${diff.ceiling.ratio}x, per-ledger rate ${diff.ceiling.perLedgerRatio}x)</p>` : ""}
+</div>
+${errors}${changes || (diff.ok ? "<p>no policy change</p>" : "")}
+<h2>Proposed policy lint</h2>
+<p>${lint.findings.length
+    ? `<b>${lint.errors} error(s), ${lint.warnings} warning(s)</b>`
+    : "policy lint clean ✅"} · effective window ceiling <b>${
+      lint.summary.effectiveWindowCeilingStroops == null ? "—"
+        : `${fmtStroops(lint.summary.effectiveWindowCeilingStroops)} ${esc(v.asset)}`}</b></p>
+${findings}
+<p><a href="/">← back to fleet</a></p>`;
+}
+
+const json = (status, value) => ({ status,
+  contentType: "application/json",
+  body: JSON.stringify(value, (k, x) => typeof x === "bigint" ? x.toString() : x, 2) });
+
+/** Pure routing over already-indexed fleet data (server wraps this). */
+export function routeRequest(urlString, data) {
+  const url = new URL(urlString, "http://localhost");
+  if (url.pathname === "/")
+    return { status: 200, contentType: "text/html", body: renderFleetPage(data) };
+  if (url.pathname === "/api/fleet") return json(200, data);
+  if (url.pathname === "/preview" || url.pathname === "/api/preview") {
+    const id = url.searchParams.get("vault");
+    const v = data.vaults.find((x) => x.contractId === id || x.name === id);
+    const preview = v ? buildPreview(v, url.searchParams) : null;
+    if (!preview)
+      return url.pathname.startsWith("/api/")
+        ? json(404, { error: `unknown or unavailable vault: ${id}` })
+        : { status: 404, contentType: "text/plain",
+            body: `unknown or unavailable vault: ${id}` };
+    return url.pathname.startsWith("/api/")
+      ? json(200, preview)
+      : { status: 200, contentType: "text/html", body: renderPreviewPage(preview) };
   }
-}).listen(process.env.PORT || 4020,
-  () => console.log("dashboard on http://localhost:" + (process.env.PORT || 4020)));
+  return { status: 404, contentType: "text/plain", body: "not found" };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href)
+  createServer(async (req, res) => {
+    try {
+      const { status, contentType, body } = routeRequest(req.url, await fleet());
+      res.writeHead(status, { "content-type": contentType });
+      res.end(body);
+    } catch (e) {
+      res.writeHead(500, { "content-type": "text/plain" });
+      res.end("indexer error: " + e.message);
+    }
+  }).listen(process.env.PORT || 4020,
+    () => console.log("dashboard on http://localhost:" + (process.env.PORT || 4020)));

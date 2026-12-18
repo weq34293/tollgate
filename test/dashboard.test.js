@@ -1,0 +1,199 @@
+// Dashboard lint + diff preview: the owner sees each live vault's
+// policy lint (errors/warnings/effective ceiling) on the fleet card
+// and previews a proposed policy change with weakening highlighted,
+// reusing src/lint.js and src/diff.js — no second implementation.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  policyFromState, annotateFleet, buildPreview,
+  renderFleetPage, renderPreviewPage, routeRequest,
+} from "../src/dashboard.js";
+
+const M = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
+const M2 = "GA34XXDFDSHABHFHHLQJPZM5MG23YKKRII27SOQDAGN3G7FXQUJ6EX6S";
+const OWNER = "GDXGSGD7I4OGKKDHO4JVKEFXEHDA2UVDOVBBXDUBBIZSZGTNDOP3L62Q";
+const AGENT = "GB5U5BMVE5XHB4MNKROKRQ2Q3L7IMRABEGRMSHHFAYEWMOQKDQGCMEFK";
+const VAULT = "CDVZTKDCKIKENFWW22J5R5XQVCE4QSMZDY6AGCATJIRASPTFQUWUDY4X";
+const TOKEN = "CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG";
+
+// One vault exactly as src/indexer.js shapes it (snake_case policy,
+// stroop BigInts), with overrides per test.
+function vault(policyOver = {}, stateOver = {}) {
+  return {
+    name: "approval-agent", contractId: VAULT, agent: AGENT, asset: "XLM",
+    events: [], denials: [], spendCount: 0, spentTotal: 0n,
+    denialCount: 0, ownerActionCount: 0, pendingCount: 0,
+    approvalCounts: { requested: 0, approved: 0, rejected: 0 },
+    budgetRemaining: 50_000_000n,
+    state: {
+      policy: {
+        owner: OWNER, agent: AGENT, token: TOKEN,
+        per_tx_cap: 20_000_000n, approval_threshold: 10_000_000n,
+        window_limit: 50_000_000n, window_ledgers: 17280,
+        max_txs_per_window: 20, expires_ledger: 0,
+        revoked: false, paused: false, ...policyOver,
+      },
+      window: { spent: 0n, effective_spent: 0n, tx_count: 0 },
+      balance: 200_000_000n, allowlist: [M],
+      merchantCaps: { [M]: 15_000_000n }, merchantWindows: {},
+      pending: [], ...stateOver,
+    },
+  };
+}
+const fleetOf = (...vaults) => annotateFleet({
+  vaults,
+  totals: { agents: vaults.length, spends: 0, denials: 0, revoked: 0,
+    approvalsApproved: 0, pending: 0 },
+  indexedAt: "2026-12-19T00:50:00.000Z",
+});
+
+test("dashboard: on-chain state maps to the lint/diff policy shape exactly", () => {
+  const p = policyFromState(vault());
+  assert.deepEqual(p, {
+    perTxCap: "2", windowLimit: "5", windowLedgers: 17280,
+    maxTxsPerWindow: 20, approvalThreshold: "1", expiresLedger: 0,
+    allowlist: [M], merchantCaps: { [M]: "1.5" }, balance: "20",
+    owner: OWNER, agent: AGENT, vault: VAULT, token: TOKEN,
+  });
+  assert.equal(policyFromState({ ...vault(), state: null }), null);
+});
+
+test("dashboard: annotateFleet lints every vault and totals the findings", () => {
+  const clean = vault();
+  const deadTier = vault({ approval_threshold: 20_000_000n }); // == cap
+  const velocity = vault({ max_txs_per_window: 2 }); // 2x2=4 < window 5
+  const gone = { ...vault(), name: "gone", state: null };
+  const data = fleetOf(clean, deadTier, velocity, gone);
+  assert.equal(clean.lint.ok, true);
+  assert.equal(clean.lint.warnings, 0);
+  assert.equal(clean.lint.summary.effectiveWindowCeilingStroops, "50000000");
+  assert.deepEqual(deadTier.lint.findings.map((f) => f.code),
+    ["APPROVAL_TIER_DEAD"]);
+  assert.deepEqual(velocity.lint.findings.map((f) => f.code),
+    ["WINDOW_BUDGET_UNREACHABLE"]);
+  assert.equal(velocity.lint.summary.effectiveWindowCeilingStroops, "40000000");
+  assert.equal(gone.lint, null);
+  assert.equal(gone.currentPolicy, null);
+  assert.equal(data.totals.lintErrors, 0);
+  assert.equal(data.totals.lintWarnings, 2);
+  // /api/fleet must stay JSON-serializable (no BigInt leaks via lint).
+  assert.doesNotThrow(() => JSON.stringify(
+    { lint: velocity.lint, currentPolicy: velocity.currentPolicy }));
+});
+
+test("dashboard: fleet card shows lint result, ceiling and a prefilled preview form", () => {
+  const html = renderFleetPage(fleetOf(
+    vault({ max_txs_per_window: 2, approval_threshold: 20_000_000n })));
+  assert.match(html, /policy lint/);
+  assert.match(html, /WINDOW_BUDGET_UNREACHABLE/);
+  assert.match(html, /APPROVAL_TIER_DEAD/);
+  assert.match(html, /effective window ceiling <b>4 XLM<\/b>/);
+  assert.match(html, /2 warning\(s\)/);
+  assert.match(html, /<form[^>]*action="\/preview"/);
+  assert.match(html, /name="perTxCap"[^>]*value="2"/);
+  assert.match(html, /name="windowLimit"[^>]*value="5"/);
+  assert.match(html, /name="allowlist"[^>]*>GACW4VKY/);
+  const cleanHtml = renderFleetPage(fleetOf(vault()));
+  assert.match(cleanHtml, /policy lint clean/);
+  assert.match(cleanHtml, /effective window ceiling <b>5 XLM<\/b>/);
+});
+
+test("dashboard: preview flags weakening moves and quantifies the ceiling", () => {
+  const v = vault();
+  const r = buildPreview(v, new URLSearchParams({
+    perTxCap: "4", windowLimit: "20", approvalThreshold: "0",
+    allowlist: `${M}\n${M2}`,
+  }));
+  assert.equal(r.diff.ok, true);
+  assert.equal(r.diff.verdict.safeWithoutReview, false);
+  const weak = r.diff.changes.filter((c) => c.direction === "weakening")
+    .map((c) => c.field);
+  assert.ok(weak.includes("perTxCap") && weak.includes("windowLimit")
+    && weak.includes("approvalThreshold") && weak.includes("allowlist"),
+    weak.join());
+  assert.equal(r.diff.ceiling.oldXlm, "5");
+  assert.equal(r.diff.ceiling.newXlm, "20");
+  assert.equal(r.diff.ceiling.ratio, 4);
+  // Untouched fields carry over from the live policy, incl. sub-budgets.
+  assert.equal(r.proposed.windowLedgers, 17280);
+  assert.deepEqual(r.proposed.merchantCaps, { [M]: "1.5" });
+  assert.equal(r.proposed.owner, OWNER);
+});
+
+test("dashboard: preview of pure tightening is safe without review", () => {
+  const r = buildPreview(vault(), new URLSearchParams({
+    perTxCap: "1", windowLimit: "3", approvalThreshold: "0.5",
+  }));
+  assert.equal(r.diff.ok, true);
+  assert.ok(r.diff.changes.length >= 3);
+  assert.ok(r.diff.changes.every((c) => c.direction === "tightening"));
+  assert.equal(r.diff.verdict.safeWithoutReview, true);
+  assert.equal(r.lint.warnings, 0);
+});
+
+test("dashboard: invalid proposal fails closed and shows proposed lint errors", () => {
+  const r = buildPreview(vault(), new URLSearchParams({
+    perTxCap: "9", windowLimit: "5", // window below cap: contract #10
+  }));
+  assert.equal(r.diff.ok, false);
+  assert.equal(r.diff.verdict.level, "invalid");
+  assert.equal(r.diff.verdict.safeWithoutReview, false);
+  assert.ok(r.lint.errors >= 1);
+  assert.ok(r.lint.findings.some(
+    (f) => f.code === "WINDOW_LIMIT_BELOW_PER_TX_CAP"));
+  const html = renderPreviewPage(r);
+  assert.match(html, /invalid/i);
+  assert.match(html, /WINDOW_LIMIT_BELOW_PER_TX_CAP/);
+});
+
+test("dashboard: preview page highlights weakening, escapes owner input", () => {
+  const r = buildPreview(vault(), new URLSearchParams({
+    perTxCap: "4", allowlist: `${M}\n${M2}`,
+  }));
+  const html = renderPreviewPage(r);
+  assert.match(html, /class="change weakening"/);
+  assert.match(html, /WEAKENING/);
+  assert.match(html, /effective window ceiling 5 -&gt; 5 XLM|ceiling/);
+  assert.match(html, /not safe without review|safeWithoutReview|review/i);
+  const xss = buildPreview(vault(), new URLSearchParams({
+    allowlist: `${M}\n<script>alert(1)</script>`,
+  }));
+  const xssHtml = renderPreviewPage(xss);
+  assert.ok(!xssHtml.includes("<script>alert(1)</script>"), "raw script leaked");
+  assert.match(xssHtml, /&lt;script&gt;/);
+});
+
+test("dashboard: clearing a guard in the form previews as guard removal", () => {
+  const r = buildPreview(vault(), new URLSearchParams({
+    maxTxsPerWindow: "", expiresLedger: "",
+  }));
+  const weak = r.diff.changes.filter((c) => c.direction === "weakening");
+  assert.ok(weak.some((c) => c.field === "maxTxsPerWindow"),
+    JSON.stringify(r.diff.changes));
+});
+
+test("dashboard: routes serve fleet JSON with lint, preview JSON, and 404s", () => {
+  const data = fleetOf(vault());
+  const fleet = routeRequest("/api/fleet", data);
+  assert.equal(fleet.status, 200);
+  const parsed = JSON.parse(fleet.body);
+  assert.equal(parsed.vaults[0].lint.ok, true);
+  assert.equal(parsed.vaults[0].currentPolicy.perTxCap, "2");
+
+  const prev = routeRequest(
+    `/api/preview?vault=${VAULT}&perTxCap=4&windowLimit=20`, data);
+  assert.equal(prev.status, 200);
+  const pj = JSON.parse(prev.body);
+  assert.equal(pj.diff.verdict.safeWithoutReview, false);
+  assert.equal(pj.diff.ceiling.ratio, 4);
+  assert.equal(pj.lint.ok, true);
+
+  const page = routeRequest(`/preview?vault=${VAULT}&perTxCap=4`, data);
+  assert.equal(page.status, 200);
+  assert.match(page.body, /class="change weakening"/);
+
+  assert.equal(routeRequest("/api/preview?vault=nope", data).status, 404);
+  assert.equal(routeRequest("/preview?vault=nope", data).status, 404);
+  assert.equal(routeRequest("/nope", data).status, 404);
+  assert.equal(routeRequest("/", data).status, 200);
+});
