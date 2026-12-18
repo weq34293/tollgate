@@ -39,12 +39,17 @@ function build(overrides = {}) {
 
 /**
  * Start a mock facilitator on 127.0.0.1 (ephemeral port).
- * `routes` maps path -> { status, body } | { status, raw } |
- * { delayMs, ... } ; every request is recorded in `seen` as
- * { method, url, headers, body } with body the raw request text.
+ * `routes` maps path -> { status, body } | { status, raw }, plus
+ * optional { hold, onRespond }: `hold` is a promise the response
+ * waits for, `onRespond` fires when the response is attempted.
+ * Every request is recorded in `seen` as { method, url, headers,
+ * body } with body the raw request text; `waitSeen(path)` resolves
+ * once a request to `path` has been recorded (event-based, so
+ * tests never guess with fixed sleeps).
  */
 async function mockFacilitator(t, routes) {
   const seen = [];
+  const waiters = new Map(); // path -> [resolve]
   const server = http.createServer((req, res) => {
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
@@ -55,8 +60,11 @@ async function mockFacilitator(t, routes) {
         headers: req.headers,
         body: Buffer.concat(chunks).toString("utf8"),
       });
+      for (const resolve of waiters.get(req.url) ?? []) resolve();
+      waiters.delete(req.url);
       const route = routes[req.url] ?? { status: 404, body: { error: "no route" } };
       const respond = () => {
+        route.onRespond?.();
         if (res.destroyed || res.writableEnded) return;
         const text = route.raw ?? JSON.stringify(route.body ?? {});
         res.writeHead(route.status ?? 200, {
@@ -65,7 +73,7 @@ async function mockFacilitator(t, routes) {
         });
         res.end(text);
       };
-      if (route.delayMs) setTimeout(respond, route.delayMs);
+      if (route.hold) route.hold.then(respond);
       else respond();
     });
   });
@@ -74,7 +82,13 @@ async function mockFacilitator(t, routes) {
     server.closeAllConnections();
     server.close();
   });
-  return { url: `http://127.0.0.1:${server.address().port}`, seen };
+  const waitSeen = (path) =>
+    seen.some((r) => r.url === path)
+      ? Promise.resolve()
+      : new Promise((resolve) =>
+          waiters.set(path, [...(waiters.get(path) ?? []), resolve]),
+        );
+  return { url: `http://127.0.0.1:${server.address().port}`, seen, waitSeen };
 }
 
 // Caller gate: settle only on an HTTP-200 verify whose body says
@@ -188,21 +202,47 @@ test("mock: non-JSON verify response becomes { raw } (truncated) and never settl
 });
 
 test("mock: verify timeout throws a recognizable abort error and never settles", async (t) => {
-  const { url, seen } = await mockFacilitator(t, {
-    "/verify": { status: 200, body: { isValid: true }, delayMs: 400 },
+  // Deterministic synchronization, no fixed sleeps. The previous
+  // version raced a 50ms client timeout against connection setup:
+  // under parallel load the abort tore the connection down before
+  // the server recorded /verify, so `seen` stayed [] no matter how
+  // long the test slept afterwards (28/48 failures at 16-way
+  // parallelism, always actual []). Here the server holds its
+  // /verify response on a gate, and the fetch wrapper propagates
+  // facilitatorPost's timeout abort to the real fetch only after
+  // the server has recorded /verify — whichever happens first,
+  // timeout or request arrival, the outcome is the same.
+  let releaseVerify;
+  const hold = new Promise((r) => (releaseVerify = r));
+  let markResponded;
+  const responded = new Promise((r) => (markResponded = r));
+  const { url, seen, waitSeen } = await mockFacilitator(t, {
+    "/verify": { status: 200, body: { isValid: true }, hold, onRespond: markResponded },
     "/settle": { status: 200, body: { success: true } },
   });
+  const seenVerify = waitSeen("/verify");
+  const fetchImpl = (u, opts) => {
+    const ctl = new AbortController();
+    const propagate = () =>
+      seenVerify.then(() => ctl.abort(opts.signal.reason));
+    if (opts.signal.aborted) propagate();
+    else opts.signal.addEventListener("abort", propagate, { once: true });
+    return fetch(u, { ...opts, signal: ctl.signal });
+  };
   const { paymentPayload, paymentRequirements } = build();
   await assert.rejects(
     verifyThenSettle({
       facilitatorUrl: url,
       payment: { paymentPayload, paymentRequirements },
       timeoutMs: 50,
+      fetchImpl,
     }),
     (e) => e.name === "TimeoutError" || e.name === "AbortError",
   );
-  // Give a (buggy) late settle a chance to appear, then check none did.
-  await new Promise((r) => setTimeout(r, 500));
+  // Release the held (now late) verify response and wait until the
+  // server actually attempts it; even then no /settle may appear.
+  releaseVerify();
+  await responded;
   assert.deepEqual(seen.map((r) => r.url), ["/verify"]);
 });
 
