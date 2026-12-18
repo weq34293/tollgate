@@ -243,8 +243,10 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
   to spare — txs in README)
 - First vault: CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL
 - Fleet registry: demo/vaults.json · USDC evidence: demo/usdc-demo.json
-- Dashboard screenshot: docs/assets/dashboard-fleet.png (live fleet
-  after the 2026-12-18 redeploy, indexed 2026-12-18T03:58:30Z)
+- Dashboard screenshot: docs/assets/dashboard-fleet.png (live fleet,
+  indexed 2026-12-18T19:56:18Z: 5 agents, 9 spends, 7 denials,
+  policy lint 0/0 with per-card effective ceilings, capped-agent
+  merchant sub-budgets editor expanded)
 - Demo video: docs/assets/tollgate-demo.mp4
 
 ## Submission checklist (submitted 2026-12-16, BUIDL https://dorahacks.io/build/54881, under review; deadline 2026-12-30 04:00 CST)

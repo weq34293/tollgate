@@ -293,8 +293,11 @@ policy vault.)
 
 ![Tollgate fleet dashboard](docs/assets/dashboard-fleet.png)
 
-(Live fleet dashboard after the 2026-12-18 redeploy, indexed
-2026-12-18T03:58:30Z: 5 agents, 9 spends, 7 denials stopped.)
+(Live fleet dashboard, indexed 2026-12-18T19:56:18Z: 5 agents,
+9 spends, 7 denials stopped, policy lint 0 errors / 0 warnings
+across the fleet with each card's effective window ceiling; the
+capped-agent card's read-only policy-change preview is expanded,
+showing the editable merchant sub-budgets field.)
 
 ## How to run
 
