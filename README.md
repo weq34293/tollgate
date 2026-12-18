@@ -310,7 +310,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 197 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report
+npm test                    # 200 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
 TOLLGATE_OWNER_SECRET=$(stellar keys secret tollgate-owner) npm run ttl-keeper
                             # extend due entries (~7d left -> ~30d) and
@@ -454,8 +454,10 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   threshold, the live pending queue, and approval outcomes. Each card
   also lints the vault's live policy (errors/warnings + exact effective
   window ceiling, reusing `src/lint.js`) and carries a read-only
-  diff-preview form: edit the guard fields or allowlist, submit, and
-  `src/diff.js` labels every move weakening/tightening/neutral with
+  diff-preview form: edit the guard fields, allowlist or merchant
+  sub-budgets (`address cap` per line; removing a line previews
+  removing that sub-budget), submit, and `src/diff.js` labels every
+  move weakening/tightening/neutral with
   weakening highlighted and the ceiling ratio quantified — before the
   owner applies anything on-chain (the dashboard holds no keys;
   `/api/preview` returns the same preview as JSON).

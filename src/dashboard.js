@@ -80,13 +80,18 @@ export function annotateFleet(data) {
  * Preview a proposed policy change against the vault's live policy.
  * `params` is URLSearchParams (or a plain object) with any of
  * perTxCap/windowLimit/approvalThreshold/windowLedgers/
- * maxTxsPerWindow/expiresLedger/allowlist; absent fields carry over
- * unchanged, as do merchant sub-budgets and identity (not editable
- * here — previewing those stays with `npm run diff`). Clearing a
- * guard field means removing the guard (0), so the diff labels it
- * weakening instead of hiding it behind a parse error; clearing a
- * required amount fails closed via lint/diff. Returns null when
- * the vault state is unavailable.
+ * maxTxsPerWindow/expiresLedger/allowlist/merchantCaps; absent
+ * fields carry over unchanged, as does identity (owner/agent/token
+ * rotation is not a spend-guard edit — preview it with
+ * `npm run diff`). merchantCaps is one `address cap` per line
+ * (`=`, `,` or whitespace between); an empty value removes every
+ * sub-budget. Clearing a guard field means removing the guard (0),
+ * so the diff labels it weakening instead of hiding it behind a
+ * parse error; clearing a required amount, a malformed merchantCaps
+ * line, or a duplicated merchant fails closed via lint/diff (the
+ * offending line is kept as an unparseable cap, never dropped —
+ * dropping it would silently preview a sub-budget removal as
+ * "no change"). Returns null when the vault state is unavailable.
  */
 export function buildPreview(v, params) {
   const current = policyFromState(v);
@@ -105,6 +110,21 @@ export function buildPreview(v, params) {
   if (get("allowlist") != null)
     proposed.allowlist = String(get("allowlist"))
       .split(/[\n,]+/).map((a) => a.trim()).filter(Boolean);
+  if (get("merchantCaps") != null) {
+    proposed.merchantCaps = {};
+    for (const line of String(get("merchantCaps")).split(/\n+/)) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const parts = trimmed.split(/[\s=,]+/).filter(Boolean);
+      // Well-formed, first occurrence: address -> cap string (lint/diff
+      // validate both). Anything else is kept verbatim with an empty
+      // cap so lint/diff reject it instead of it vanishing.
+      if (parts.length === 2 && !(parts[0] in proposed.merchantCaps))
+        proposed.merchantCaps[parts[0]] = parts[1];
+      else
+        proposed.merchantCaps[trimmed] = "";
+    }
+  }
   return {
     vault: { name: v.name, contractId: v.contractId, asset: v.asset },
     current, proposed,
@@ -149,8 +169,12 @@ function lintSection(v) {
      ${field("expiresLedger", "expires ledger", current.expiresLedger, "0 = never")}</p>
   <p><label>allowlist (one merchant per line)<br>
   <textarea name="allowlist" rows="3" cols="60">${esc(current.allowlist.join("\n"))}</textarea></label></p>
-  <p class=hint>Merchant sub-budgets and owner/agent identity carry over unchanged;
-  preview those with <code>npm run diff</code>. Clearing a guard field previews removing it.</p>
+  <p><label>merchant sub-budgets (one <code>address cap</code> per line, cap in ${esc(v.asset)})<br>
+  <textarea name="merchantCaps" rows="3" cols="60">${esc(Object.entries(current.merchantCaps)
+    .map(([merchant, cap]) => `${merchant} ${cap}`).join("\n"))}</textarea></label></p>
+  <p class=hint>Owner/agent identity carries over unchanged (preview rotation with
+  <code>npm run diff</code>). Clearing a guard field — or a sub-budget line — previews
+  removing it, and the diff labels that weakening.</p>
   <p><button type="submit">Preview diff</button></p>
   </form></details>
   </div>`;

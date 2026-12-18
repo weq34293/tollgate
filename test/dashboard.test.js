@@ -197,3 +197,52 @@ test("dashboard: routes serve fleet JSON with lint, preview JSON, and 404s", () 
   assert.equal(routeRequest("/nope", data).status, 404);
   assert.equal(routeRequest("/", data).status, 200);
 });
+
+test("dashboard: merchant sub-budgets editable in preview form, diff labels moves", () => {
+  const html = renderFleetPage(fleetOf(vault()));
+  assert.match(html, /name="merchantCaps"[^>]*>GACW4VKY[^<]* 1\.5</);
+  assert.doesNotMatch(html, /Merchant sub-budgets and owner\/agent identity carry over/);
+  const dir = (r) => r.diff.changes
+    .filter((c) => c.field.startsWith("merchantCaps"))
+    .map((c) => c.direction);
+  const raised = buildPreview(vault(), new URLSearchParams({
+    merchantCaps: `${M} 3` }));
+  assert.deepEqual(raised.proposed.merchantCaps, { [M]: "3" });
+  assert.deepEqual(dir(raised), ["weakening"]);
+  assert.equal(raised.diff.verdict.safeWithoutReview, false);
+  const lowered = buildPreview(vault(), new URLSearchParams({
+    merchantCaps: `${M}=1` }));
+  assert.deepEqual(dir(lowered), ["tightening"]);
+  const removed = buildPreview(vault(), new URLSearchParams({
+    merchantCaps: "" }));
+  assert.deepEqual(removed.proposed.merchantCaps, {});
+  assert.deepEqual(dir(removed), ["weakening"]); // sub-budget removal is weakening
+  const added = buildPreview(vault(), new URLSearchParams({
+    allowlist: `${M}\n${M2}`, merchantCaps: `${M} 1.5\n${M2},0.5` }));
+  assert.deepEqual(added.proposed.merchantCaps, { [M]: "1.5", [M2]: "0.5" });
+  assert.deepEqual(dir(added), ["tightening"]);
+});
+
+test("dashboard: malformed or duplicate merchantCaps lines fail closed", () => {
+  for (const bad of [`${M}`, `${M} 1 extra`, `${M} 1\n${M} 2`, `not-an-address 1`]) {
+    const r = buildPreview(vault(), new URLSearchParams({ merchantCaps: bad }));
+    assert.equal(r.diff.ok, false, bad);
+    assert.equal(r.diff.verdict.safeWithoutReview, false, bad);
+    assert.ok(r.lint.errors >= 1, bad);
+  }
+  const selfDeal = buildPreview(vault(), new URLSearchParams({
+    merchantCaps: `${AGENT} 1` }));
+  assert.ok(selfDeal.lint.findings.some(
+    (f) => f.code === "MERCHANT_CAP_SELF_DEALING"));
+});
+
+test("dashboard: /api/preview accepts merchantCaps and reports weakening", () => {
+  const data = fleetOf(vault());
+  const prev = routeRequest(
+    `/api/preview?vault=${VAULT}&merchantCaps=${encodeURIComponent(`${M} 3`)}`, data);
+  assert.equal(prev.status, 200);
+  const pj = JSON.parse(prev.body);
+  assert.deepEqual(pj.proposed.merchantCaps, { [M]: "3" });
+  assert.ok(pj.diff.changes.some((c) => c.field === `merchantCaps.${M}`
+    && c.direction === "weakening"));
+});
