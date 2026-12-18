@@ -108,13 +108,15 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   at any time) and #15 over-threshold (approval-agent) denials, plus
   the native x402 evidence txs and bogus-signer `__check_auth` probe.
   Vaults without a guard SKIP, never fake-PASS),
-  `npm test` (154 JS tests), `cd contracts/policy-vault && cargo test`
+  `npm test` (160 JS tests), `cd contracts/policy-vault && cargo test`
   (67 contract tests),
   `bash scripts/deploy-native-x402.sh` (fresh native x402 vault:
   settle + #5/#15 auth-layer denials),
   `bash scripts/deploy-approval.sh` (fresh approval vault + full
   request/approve/reject run), `bash scripts/deploy-testnet.sh` (fresh
   vault + full enforcement run), `npm run dashboard`,
+  `npm run report -- --format csv` (owner audit export: spends/
+  denials/approvals/owner actions, exact stroops, per-asset totals),
   `npm run notify -- --once` (approval notifier poll).
 
 ### Innovation (25)
@@ -159,7 +161,10 @@ x402 on Stellar today"; Tollgate is that buyer-side layer as a
 finished combination the stock pieces do not ship together: merchant
 allowlist + per-merchant sub-budgets, tx-count velocity, a human
 approval queue above a threshold, typed agent-facing denials, and a
-fleet dashboard/notifier — decided by the contract on-chain, with no
+fleet dashboard/notifier and an accounting-ready audit export
+(`npm run report`: every spend, typed denial, approval and owner
+action as CSV/JSON with exact stroops and per-asset totals) —
+decided by the contract on-chain, with no
 backend executor or off-chain verdict in the payment path. A buyer
 can feel the integration before funding anything: `npm run
 quickstart` runs the full 402 -> policy gate -> typed-denial
@@ -187,7 +192,7 @@ parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
 key rotation, native x402 `__check_auth` payer), 67 contract
-tests + 154 JS tests (incl. MCP server, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder + facilitator buyer path), exact stroops
+tests + 160 JS tests (incl. MCP server, owner audit report export, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder + facilitator buyer path), exact stroops
 conversion, zero-dependency dashboard/MCP server, reproducible
 toolchain script, SECURITY.md trust model, honest comparison table
 (docs/COMPARISON.md) incl. where Tollgate is behind, honest notes on

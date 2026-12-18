@@ -116,7 +116,12 @@ else if (!r.ok) console.log(r.denied); // {errorCode, code, message, fix} — se
 Denials never throw: every refusal is a typed `{code, message, fix}`
 the agent can act on (split the payment, pick another merchant, queue
 for approval, stop). Owners watch the fleet in the dashboard and get
-approval requests pushed to Slack/Discord (`npm run notify`).
+approval requests pushed to Slack/Discord (`npm run notify`), and
+`npm run report -- --format csv` exports the whole trail — spends
+(direct and native x402 labelled), denials with their typed codes,
+approvals, owner actions — as an accounting-ready CSV/JSON audit
+report (exact stroops, totals split by asset, never summed across
+XLM/USDC).
 
 ### Or as MCP tools (agent-native)
 
@@ -302,7 +307,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 154 JS tests: stroops, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path
+npm test                    # 160 JS tests: stroops, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
 TOLLGATE_OWNER_SECRET=$(stellar keys secret tollgate-owner) npm run ttl-keeper
                             # extend due entries (~7d left -> ~30d) and
@@ -320,6 +325,7 @@ TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run vault-demo
 TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run x402-demo
 bash scripts/deploy-fleet.sh  # 5-agent fleet: XLM + USDC + sub-budget + approval, denials on-chain
 npm run dashboard           # http://localhost:4020 (fleet, live-indexed)
+npm run report -- --format csv --out audit.csv  # owner audit export: spends/denials/approvals/owner actions, exact stroops, per-asset totals
 npm run mcp                 # MCP stdio server (simulate/recommend/check/spend/request/pending)
 npm run notify -- --once    # approval notifier: one poll of the live vault
 npm run notify -- --once --vault C… --vault C…
@@ -435,6 +441,14 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
 - `src/dashboard.js` — zero-dependency fleet dashboard (HTML + /api/fleet),
   showing each capped merchant's sub-budget used / cap, the approval
   threshold, the live pending queue, and approval outcomes.
+- `src/report.js` — owner audit export (`npm run report`): one
+  ledger-ordered row per spend (direct vs native x402 labelled),
+  denial (typed code; replay-recovered codes stay labelled
+  `reasonSource:"replay"`, never presented as on-chain fact),
+  approval and owner action, plus per-vault spent-by-merchant /
+  denials-by-code summaries and per-asset totals (XLM and USDC are
+  never summed). JSON or RFC 4180 CSV, exact stroops strings — the
+  file an owner hands to accounting.
 - `src/notify.js` — approval notifier, the push half of human-in-the-loop:
   an approval queue only helps if the owner learns a large spend is
   waiting, so this watcher polls the vaults' requested/approved/rejected
