@@ -64,6 +64,16 @@ export function buildFacilitatorPayment({
   if (!Number.isInteger(maxTimeoutSeconds) || maxTimeoutSeconds <= 0) {
     throw new Error("maxTimeoutSeconds must be a positive integer");
   }
+  // The auth entry and envelope are signed for testnet (vault
+  // checkSpend is testnet-only too). Accepting another network here
+  // would silently produce testnet-signed bytes labelled as that
+  // network in the requirements — reject instead of mislabelling.
+  if (network !== "stellar:testnet") {
+    throw new Error(`network ${network} not supported: testnet only (stellar:testnet)`);
+  }
+  if (typeof amountStroops === "bigint" && amountStroops > (1n << 127n) - 1n) {
+    throw new Error("amountStroops exceeds i128 range");
+  }
   const ledgerWindow = Math.ceil(maxTimeoutSeconds / ESTIMATED_LEDGER_SECONDS);
   // Stay a few ledgers inside the window: the facilitator computes
   // its bound from its own later ledger read, and an expiration equal
@@ -166,6 +176,12 @@ export async function facilitatorPost({
   } catch {
     body = { raw: text.slice(0, 500) };
   }
+  // A facilitator (or proxy) that echoes the Authorization header in
+  // an error body must not turn "apiKey never returned" into a lie:
+  // scrub the key out of whatever we hand back.
+  if (apiKey && body && typeof body === "object") {
+    body = JSON.parse(JSON.stringify(body).split(apiKey).join("[redacted]"));
+  }
   return { status: res.status, body };
 }
 
@@ -185,12 +201,34 @@ export async function facilitatorPost({
  * the race — a change landing during /settle still fails cleanly
  * on-chain, never as an over-limit payment.
  *
+ * Result discipline (adversarially tested in
+ * test/facilitator-pay-adversarial.test.js):
+ * - ok:true only on a 2xx /settle with success===true AND a non-empty
+ *   transaction hash. success:false is a definitive refusal even if a
+ *   transaction field rides along.
+ * - Any other settle outcome — transport error, non-2xx, non-JSON,
+ *   missing success flag, success without a hash — returns
+ *   outcomeUnknown:true instead of throwing or reading as a clean
+ *   failure: the payment may have landed, and every call signs a
+ *   fresh auth nonce, so a blind retry can double-pay. Reconcile
+ *   (check the vault/merchant balance or recent transfers) first.
+ * - Policy refusals always carry a typed {code,message,fix} denial;
+ *   a malformed check() result fails closed with a synthesized one.
+ * - Facilitator refusals carry a non-empty string reason.
+ * - /verify transport errors still throw: nothing has settled and
+ *   retrying is safe. A check() that throws (e.g. RPC down inside
+ *   checkSpend) also propagates — that is infrastructure, not denial.
+ *
  * @param {object} opts
  * @param {object} opts.payment  buildFacilitatorPayment arguments
- * @param {() => Promise<{ok:boolean, denied?:object}>} [opts.check]
- *        policy dry-run, normally `() => vault.checkSpend({to, amountXlm})`.
- *        Omit only if the caller checks policy itself; both gates are
- *        then skipped.
+ * @param {(arg:{to:string, amountStroops:bigint}) =>
+ *        Promise<{ok:boolean, denied?:object}>} [opts.check]
+ *        policy dry-run, normally
+ *        `({to, amountStroops}) => vault.checkSpend({to, amountXlm})`.
+ *        It is handed the exact payee/amount being paid and MUST gate
+ *        those — checking some other amount gates nothing. Omit only
+ *        if the caller checks policy itself; both gates are then
+ *        skipped.
  * @param {string} opts.facilitatorUrl
  * @param {string} [opts.apiKey]  sent as Bearer, never returned/logged
  * @param {number} [opts.timeoutMs]  per facilitator call
@@ -198,7 +236,7 @@ export async function facilitatorPost({
  * @returns {Promise<object>} { ok:true, stage:"settled", transaction,
  *   signatureExpirationLedger, verify, settle } or { ok:false, stage:
  *   "preflight"|"verify"|"pre-settle"|"settle", denied?, reason?,
- *   verify?, settle? }. Policy denials never throw; transport errors do.
+ *   outcomeUnknown?, verify?, settle? }
  */
 export async function payViaFacilitator({
   payment,
@@ -208,9 +246,59 @@ export async function payViaFacilitator({
   timeoutMs,
   fetchImpl,
 }) {
+  // Validate before the policy check runs: a check has side effects
+  // (RPC simulation, budget reads) and must not fire for a payment
+  // that cannot even be built or sent.
+  if (typeof facilitatorUrl !== "string" || !facilitatorUrl) {
+    throw new Error("facilitatorUrl must be a non-empty string");
+  }
+  if (check !== undefined && typeof check !== "function") {
+    throw new Error("check must be a function");
+  }
+  if (
+    !payment ||
+    typeof payment.amountStroops !== "bigint" ||
+    payment.amountStroops <= 0n ||
+    payment.amountStroops > (1n << 127n) - 1n
+  ) {
+    throw new Error("payment.amountStroops must be a positive BigInt within i128 range");
+  }
+  if (payment.network !== undefined && payment.network !== "stellar:testnet") {
+    throw new Error(`network ${payment.network} not supported: testnet only (stellar:testnet)`);
+  }
+
+  const gate = async () => {
+    const r = await check({ to: payment.payTo, amountStroops: payment.amountStroops });
+    if (r?.ok === true) return null;
+    const d = r?.denied;
+    if (
+      r?.ok === false &&
+      d && typeof d === "object" &&
+      typeof d.code === "string" && typeof d.message === "string" &&
+      typeof d.fix === "string"
+    ) {
+      return d;
+    }
+    // Malformed check result: fail closed with a typed denial rather
+    // than crashing on r.ok or returning denied:undefined.
+    return {
+      code: "POLICY_CHECK_MALFORMED",
+      message: "policy check returned a malformed result; refusing to pay",
+      fix: "make check() return {ok:true} or {ok:false, denied:{code,message,fix}} (VaultClient.checkSpend does)",
+    };
+  };
+  const reasonOf = (...candidates) => {
+    for (const c of candidates) {
+      if (typeof c === "string" && c.length > 0) {
+        return apiKey ? c.split(apiKey).join("[redacted]") : c;
+      }
+    }
+    return null;
+  };
+
   if (check) {
-    const pre = await check();
-    if (!pre.ok) return { ok: false, stage: "preflight", denied: pre.denied };
+    const denied = await gate();
+    if (denied) return { ok: false, stage: "preflight", denied };
   }
   const { paymentPayload, paymentRequirements, signatureExpirationLedger } =
     buildFacilitatorPayment(payment);
@@ -226,28 +314,56 @@ export async function payViaFacilitator({
     });
 
   const verify = await post("/verify");
-  if (verify.body?.isValid !== true) {
+  if (!(verify.status >= 200 && verify.status < 300) || verify.body?.isValid !== true) {
     return {
       ok: false,
       stage: "verify",
       reason:
-        verify.body?.invalidReason ?? verify.body?.error ?? `HTTP ${verify.status}`,
+        reasonOf(verify.body?.invalidReason, verify.body?.error) ??
+        `HTTP ${verify.status}`,
       verify,
     };
   }
   if (check) {
-    const recheck = await check();
-    if (!recheck.ok) {
-      return { ok: false, stage: "pre-settle", denied: recheck.denied, verify };
-    }
+    const denied = await gate();
+    if (denied) return { ok: false, stage: "pre-settle", denied, verify };
   }
-  const settle = await post("/settle");
-  if (settle.body?.success === true || settle.body?.transaction) {
+  let settle;
+  try {
+    settle = await post("/settle");
+  } catch (err) {
+    return {
+      ok: false,
+      stage: "settle",
+      outcomeUnknown: true,
+      reason:
+        `settle outcome unknown (${reasonOf(err?.message) ?? "transport error"}): ` +
+        "the payment may have landed — reconcile before retrying, a blind retry can double-pay",
+      verify,
+    };
+  }
+  const body = settle.body;
+  const httpOk = settle.status >= 200 && settle.status < 300;
+  if (
+    httpOk &&
+    body?.success === true &&
+    typeof body.transaction === "string" &&
+    body.transaction.length > 0
+  ) {
     return {
       ok: true,
       stage: "settled",
-      transaction: settle.body.transaction,
+      transaction: body.transaction,
       signatureExpirationLedger,
+      verify,
+      settle,
+    };
+  }
+  if (httpOk && body?.success === false) {
+    return {
+      ok: false,
+      stage: "settle",
+      reason: reasonOf(body.errorReason, body.error) ?? `HTTP ${settle.status}`,
       verify,
       settle,
     };
@@ -255,8 +371,11 @@ export async function payViaFacilitator({
   return {
     ok: false,
     stage: "settle",
+    outcomeUnknown: true,
     reason:
-      settle.body?.errorReason ?? settle.body?.error ?? `HTTP ${settle.status}`,
+      `settle outcome unknown (HTTP ${settle.status}, ` +
+      `${reasonOf(body?.errorReason, body?.error) ?? "no definitive success/failure in response"}): ` +
+      "the payment may have landed — reconcile before retrying, a blind retry can double-pay",
     verify,
     settle,
   };

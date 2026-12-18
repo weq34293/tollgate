@@ -171,8 +171,9 @@ below went through the facilitators' own endpoints.
   (legacy + V2 credentials settle and record exactly once; over-cap
   transfer denied by host auth; `spend`/`withdraw` do not
   double-count).
-- `npm test`: 141 JS tests, including 5 for the entry builder and 6 for the
-  `payViaFacilitator` buyer path (gap 4)
+- `npm test`: 154 JS tests, including 5 for the entry builder, 6 for the
+  `payViaFacilitator` buyer path and 13 adversarial tests against it
+  (malformed inputs, hostile facilitator bodies, seeded fuzz; gap 4)
   (exact-transfer shape, vault-as-payer credentials, signature
   verifies against an independently recomputed payload hash for both
   credential versions, payee/amount tampering invalidates it).
@@ -209,7 +210,11 @@ below went through the facilitators' own endpoints.
    facilitator error (asserted offline in
    `test/facilitator-pay.test.js`: preflight denial contacts the
    facilitator zero times, a policy change between verify and settle
-   sends no `/settle`). A change landing during `/settle` itself
+   sends no `/settle`). A settle whose outcome cannot be known
+   (transport error, non-JSON, success without a tx hash) returns
+   `outcomeUnknown:true` rather than throwing or reading as a clean
+   failure, because each call signs a fresh auth nonce and a blind
+   retry can double-pay (`test/facilitator-pay-adversarial.test.js`). A change landing during `/settle` itself
    still fails cleanly on-chain — inherent to authorization-entry
    payments, and never an over-limit payment.
 5. **Master-key assumption.** If the agent account's master key is

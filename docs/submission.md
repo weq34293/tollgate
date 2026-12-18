@@ -108,7 +108,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   at any time) and #15 over-threshold (approval-agent) denials, plus
   the native x402 evidence txs and bogus-signer `__check_auth` probe.
   Vaults without a guard SKIP, never fake-PASS),
-  `npm test` (141 JS tests), `cd contracts/policy-vault && cargo test`
+  `npm test` (154 JS tests), `cd contracts/policy-vault && cargo test`
   (67 contract tests),
   `bash scripts/deploy-native-x402.sh` (fresh native x402 vault:
   settle + #5/#15 auth-layer denials),
@@ -169,8 +169,12 @@ asserted in tests), and going live swaps the offline gate for
 `VaultClient.spend` with identical denial handling. For native x402
 through a facilitator, `payViaFacilitator` is the one-call buyer
 path: policy preflight -> facilitator `/verify` -> policy re-check
-immediately before `/settle`, every refusal returned as the same
-typed denial — this mitigates, not eliminates, the verify/settle
+immediately before `/settle` — policy refusals return the same
+typed denial as `spend`, facilitator refusals a stage + reason, and
+an unknowable settle outcome is flagged `outcomeUnknown` instead of
+reading as a clean failure (blind retry could double-pay; the path
+is adversarially fuzzed against malformed facilitator responses).
+This mitigates, not eliminates, the verify/settle
 race (a change during `/settle` itself still fails cleanly on-chain,
 never as an over-limit payment; docs/NATIVE-X402.md gap 4). Honest
 limit: testnet only today, unaudited, no external users yet — the
@@ -183,7 +187,7 @@ parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
 key rotation, native x402 `__check_auth` payer), 67 contract
-tests + 141 JS tests (incl. MCP server, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder + facilitator buyer path), exact stroops
+tests + 154 JS tests (incl. MCP server, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder + facilitator buyer path), exact stroops
 conversion, zero-dependency dashboard/MCP server, reproducible
 toolchain script, SECURITY.md trust model, honest comparison table
 (docs/COMPARISON.md) incl. where Tollgate is behind, honest notes on

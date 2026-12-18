@@ -90,9 +90,14 @@ refused outright. Going live swaps the offline gate for
 `VaultClient.spend` below; the denial handling is identical.
 For native x402 through a facilitator, `payViaFacilitator`
 (`src/facilitator.js`) is the one-call buyer path: policy preflight →
-`/verify` → policy re-check → `/settle`, with every refusal returned
-as the same typed denial (the re-check closes most of the
-verify/settle race — docs/NATIVE-X402.md gap 4).
+`/verify` → policy re-check → `/settle`: policy refusals return the
+same typed denial as `spend`, facilitator refusals a stage + reason,
+and a settle whose outcome cannot be known is flagged
+`outcomeUnknown` (reconcile before retrying — a blind retry can
+double-pay). The re-check closes most of the verify/settle race
+(docs/NATIVE-X402.md gap 4); the path is adversarially tested
+against malformed/hostile facilitator responses
+(`test/facilitator-pay-adversarial.test.js`).
 
 ```js
 import { VaultClient } from "./src/vault.js";
@@ -297,7 +302,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 141 JS tests: stroops, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path
+npm test                    # 154 JS tests: stroops, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
 TOLLGATE_OWNER_SECRET=$(stellar keys secret tollgate-owner) npm run ttl-keeper
                             # extend due entries (~7d left -> ~30d) and
