@@ -15,6 +15,16 @@
 //  - native x402 spends (recovered from the SEP-41 transfer event,
 //    via:"transfer" in the indexer) are labelled via:"native-x402"
 //    so the owner can tell which rail a payment took;
+//  - owner money/policy events keep their values: deposit/withdraw
+//    amounts, the full limits tuple, allowlist counts, agent
+//    rotation old -> new, a cleared merchant cap, and an approval
+//    request's expiry ledger — an audit row that only names the
+//    action cannot answer accounting's questions. Per-vault and
+//    per-asset deposited/withdrawn totals ride along (not a net
+//    balance claim: direct token transfers in are not indexed);
+//  - CSV text cells are spreadsheet-formula-neutralized (a vault
+//    named "=2+5..." must not execute in Excel/Sheets), while
+//    genuinely signed numeric amounts stay numbers;
 //  - a denial whose code was recovered by replaying check_spend
 //    keeps reasonSource:"replay" — state may have moved since the
 //    denial, and the export must not present it as on-chain fact.
@@ -44,6 +54,7 @@ export function buildAuditReport({ vaults = [], indexedAt = null } = {}) {
     const denialsByCode = {};
     const approvals = { requested: 0, approved: 0, rejected: 0 };
     let spent = 0n, spends = 0, nativeX402Spends = 0, ownerActions = 0;
+    let deposited = 0n, withdrawn = 0n;
 
     for (const e of v.events ?? []) {
       if (e.kind === "spend") {
@@ -62,15 +73,45 @@ export function buildAuditReport({ vaults = [], indexedAt = null } = {}) {
         rows.push({ ...base, ledger: e.ledger, at: e.at ?? null, kind: "approval",
           via: null, to: e.to ?? null, ...amountFields(e.amount),
           errorCode: null, reasonCode: null, reasonSource: null,
-          detail: `approval ${e.action} #${e.id}`,
+          detail: `approval ${e.action} #${e.id}`
+            + (e.expiresLedger != null ? ` expiresLedger=${e.expiresLedger}` : ""),
           txHash: e.txHash, explorer: explorerTx(e.txHash) });
       } else if (e.kind === "owner") {
         ownerActions += 1;
+        // Structured fields from decodeEvent; fall back to the raw
+        // data tuple so records indexed before they existed (or
+        // built by hand) still export their values.
+        const data = Array.isArray(e.data) ? e.data : null;
+        const money = e.amount ?? e.cap
+          ?? ((e.action === "deposit" || e.action === "withdraw"
+            || e.action === "m_cap") && data ? data[0] : null);
+        if (e.action === "deposit" && money != null) deposited += BigInt(money);
+        if (e.action === "withdraw" && money != null) withdrawn += BigInt(money);
+        const limits = e.limits ?? (e.action === "limits" && data?.length >= 6 ? {
+          perTxCap: data[0], windowLimit: data[1], maxTxsPerWindow: data[2],
+          expiresLedger: data[3], approvalThreshold: data[4] } : null);
+        const count = e.count
+          ?? (["allowlist", "m_added", "m_removed"].includes(e.action) && data
+            ? data[0] : null);
+        let detail = `owner ${e.action}`;
+        if (limits) detail += ` perTxCapStroops=${BigInt(limits.perTxCap)}`
+          + ` windowLimitStroops=${BigInt(limits.windowLimit)}`
+          + ` maxTxsPerWindow=${limits.maxTxsPerWindow}`
+          + ` expiresLedger=${limits.expiresLedger}`
+          + ` approvalThresholdStroops=${BigInt(limits.approvalThreshold)}`;
+        if (count != null) detail += ` count=${count}`;
+        if (e.action === "agent_rot") {
+          const oldAgent = e.oldAgent ?? (data ? data[0] : null);
+          if (oldAgent) detail += ` ${oldAgent} -> ${e.newAgent ?? ""}`.trimEnd();
+        }
+        if (e.action === "m_cap" && money != null && BigInt(money) === 0n) {
+          detail += " (sub-budget cleared)";
+        }
         rows.push({ ...base, ledger: e.ledger, at: e.at ?? null, kind: "owner",
           via: null, to: e.merchant ?? e.newAgent ?? null,
-          ...amountFields(e.cap ?? null),
+          ...amountFields(money ?? null),
           errorCode: null, reasonCode: null, reasonSource: null,
-          detail: `owner ${e.action}`,
+          detail,
           txHash: e.txHash, explorer: explorerTx(e.txHash) });
       } else if (e.kind === "revoked") {
         rows.push({ ...base, ledger: e.ledger, at: e.at ?? null, kind: "revoked",
@@ -97,6 +138,8 @@ export function buildAuditReport({ vaults = [], indexedAt = null } = {}) {
     vaultSummaries.push({
       ...base, agent: v.agent,
       spentStroops: spent.toString(), spent: fromStroops(spent),
+      depositedStroops: deposited.toString(), deposited: fromStroops(deposited),
+      withdrawnStroops: withdrawn.toString(), withdrawn: fromStroops(withdrawn),
       spends, nativeX402Spends,
       denials: (v.denials ?? []).length,
       spentByMerchant: Object.fromEntries(Object.entries(spentByMerchant)
@@ -106,8 +149,10 @@ export function buildAuditReport({ vaults = [], indexedAt = null } = {}) {
     });
 
     const t = totalsByAsset[v.asset] ??= {
-      spent: 0n, spends: 0, nativeX402Spends: 0, denials: 0, vaults: 0 };
-    t.spent += spent; t.spends += spends;
+      spent: 0n, deposited: 0n, withdrawn: 0n,
+      spends: 0, nativeX402Spends: 0, denials: 0, vaults: 0 };
+    t.spent += spent; t.deposited += deposited; t.withdrawn += withdrawn;
+    t.spends += spends;
     t.nativeX402Spends += nativeX402Spends;
     t.denials += (v.denials ?? []).length; t.vaults += 1;
   }
@@ -119,6 +164,8 @@ export function buildAuditReport({ vaults = [], indexedAt = null } = {}) {
     totalsByAsset: Object.fromEntries(Object.entries(totalsByAsset)
       .map(([asset, t]) => [asset, {
         spentStroops: t.spent.toString(), spent: fromStroops(t.spent),
+        depositedStroops: t.deposited.toString(), deposited: fromStroops(t.deposited),
+        withdrawnStroops: t.withdrawn.toString(), withdrawn: fromStroops(t.withdrawn),
         spends: t.spends, nativeX402Spends: t.nativeX402Spends,
         denials: t.denials, vaults: t.vaults }])),
   };
@@ -131,7 +178,13 @@ const CSV_COLUMNS = ["ledger", "at", "vault", "contractId", "asset", "kind",
 /** RFC 4180 CSV: CRLF rows, fields quoted when they need it. */
 export function reportToCsv(report) {
   const esc = (x) => {
-    const s = x == null ? "" : String(x);
+    let s = x == null ? "" : String(x);
+    // Spreadsheet formula injection: a text cell starting (after
+    // blanks some sheets trim) with = + - @ | % would execute on
+    // open. Prefix a quote to force text — but a plain signed
+    // number (a negative amount) must stay numeric.
+    if (typeof x === "string" && !/^-?\d+(\.\d+)?$/.test(s)
+        && /^[ \t]*[=+\-@|%]/.test(s)) s = `'${s}`;
     return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
   };
   return [CSV_COLUMNS.join(","),
@@ -143,14 +196,23 @@ export function parseReportArgs(argv) {
   const out = { format: "json", out: null, registry: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (!["--format", "--out", "--registry"].includes(a)) {
+      throw new Error(`unknown argument ${a} (expected --format/--out/--registry)`);
+    }
+    // A missing value must fail loudly: silently treating --out
+    // with no value as stdout, or eating the next flag as a
+    // filename, writes the audit export somewhere unexpected.
+    const value = argv[++i];
+    if (value == null || value.startsWith("--")) {
+      throw new Error(`${a} requires a value`);
+    }
     if (a === "--format") {
-      out.format = argv[++i];
-      if (!["json", "csv"].includes(out.format)) {
-        throw new Error(`--format must be json or csv, got ${out.format}`);
+      if (!["json", "csv"].includes(value)) {
+        throw new Error(`--format must be json or csv, got ${value}`);
       }
-    } else if (a === "--out") out.out = argv[++i] ?? null;
-    else if (a === "--registry") out.registry = argv[++i] ?? null;
-    else throw new Error(`unknown argument ${a} (expected --format/--out/--registry)`);
+      out.format = value;
+    } else if (a === "--out") out.out = value;
+    else out.registry = value;
   }
   return out;
 }

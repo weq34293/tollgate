@@ -110,3 +110,59 @@ test("CLI args: format validated loudly, defaults sane", () => {
   assert.throws(() => parseReportArgs(["--format", "xml"]), /--format/);
   assert.throws(() => parseReportArgs(["--bogus"]), /unknown/);
 });
+
+test("owner money/policy events keep their values, not just their names", () => {
+  const OLD = "GAAGIY7J4VZM2LG63TJ43OGR2ZNNGKFFSEXLQW7HW2VILUXMXWHZXHKW";
+  const r = buildAuditReport({ vaults: [{
+    name: "v", contractId: "CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG",
+    agent: M1, asset: "XLM", denials: [],
+    events: [
+      // Shape decodeEvent emits today: values only inside raw data.
+      { kind: "owner", action: "deposit", data: [200000000n, 10], ledger: 10, txHash: "d1" },
+      { kind: "owner", action: "withdraw", data: [50000000n, 11], ledger: 11, txHash: "d2" },
+      { kind: "owner", action: "limits", data: [20000000n, 100000000n, 5, 9999, 10000000n, 12], ledger: 12, txHash: "d3" },
+      { kind: "owner", action: "allowlist", data: [3, 13], ledger: 13, txHash: "d4" },
+      { kind: "owner", action: "agent_rot", newAgent: M2, oldAgent: OLD, data: [OLD, 14], ledger: 14, txHash: "d5" },
+      { kind: "owner", action: "m_cap", merchant: M1, cap: 0n, data: [0n, 15], ledger: 15, txHash: "d6" },
+      { kind: "approval", action: "requested", id: 7, to: M1, amount: 30000000n, expiresLedger: 4242, ledger: 16, txHash: "d7" },
+    ],
+  }] });
+  const by = Object.fromEntries(r.rows.map((x) => [x.txHash, x]));
+  assert.equal(by.d1.amountStroops, "200000000");
+  assert.equal(by.d1.amount, "20");
+  assert.equal(by.d2.amountStroops, "50000000");
+  assert.match(by.d3.detail, /perTxCapStroops=20000000/);
+  assert.match(by.d3.detail, /windowLimitStroops=100000000/);
+  assert.match(by.d3.detail, /maxTxsPerWindow=5/);
+  assert.match(by.d3.detail, /expiresLedger=9999/);
+  assert.match(by.d3.detail, /approvalThresholdStroops=10000000/);
+  assert.match(by.d4.detail, /count=3/);
+  assert.ok(by.d5.detail.includes(OLD) && by.d5.detail.includes(M2));
+  assert.match(by.d6.detail, /cleared/);
+  assert.match(by.d7.detail, /expiresLedger=4242/);
+  assert.equal(r.vaults[0].depositedStroops, "200000000");
+  assert.equal(r.vaults[0].withdrawnStroops, "50000000");
+  assert.equal(r.totalsByAsset.XLM.depositedStroops, "200000000");
+  assert.equal(r.totalsByAsset.XLM.withdrawnStroops, "50000000");
+  assert.doesNotThrow(() => JSON.stringify(r));
+});
+
+test("CSV neutralizes spreadsheet formula injection, keeps signed numbers", () => {
+  const r = buildAuditReport({ vaults: [{
+    name: "=2+5+cmd|' /C calc'!A0", contractId: "CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG",
+    agent: M1, asset: "XLM", denials: [],
+    events: [{ kind: "owner", action: "m_cap", merchant: M1, cap: -15000000n, ledger: 1, txHash: "f1" }],
+  }] });
+  const csv = reportToCsv(r);
+  assert.ok(csv.includes("'=2+5"), csv);
+  assert.ok(!/(^|,)=2\+5/m.test(csv), csv);
+  // A genuinely negative amount stays a number, not text.
+  assert.ok(csv.includes(",-1.5,-15000000,"), csv);
+});
+
+test("CLI args: a flag missing its value fails loudly, never eats the next flag", () => {
+  assert.throws(() => parseReportArgs(["--out"]), /--out/);
+  assert.throws(() => parseReportArgs(["--registry"]), /--registry/);
+  assert.throws(() => parseReportArgs(["--out", "--format", "csv"]), /--out/);
+  assert.throws(() => parseReportArgs(["--format"]), /--format/);
+});

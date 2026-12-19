@@ -126,7 +126,9 @@ approval requests pushed to Slack/Discord (`npm run notify`), and
 (direct and native x402 labelled), denials with their typed codes,
 approvals, owner actions — as an accounting-ready CSV/JSON audit
 report (exact stroops, totals split by asset, never summed across
-XLM/USDC).
+XLM/USDC; owner deposit/withdraw amounts, limits tuples, allowlist
+counts and agent rotations keep their values, CSV cells are
+spreadsheet-formula-neutralized).
 
 ### Or as MCP tools (agent-native)
 
@@ -320,7 +322,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 220 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report
+npm test                    # 224 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
                             # (the $(stellar keys secret ...) lines below
                             # need the tollgate-owner/-agent identities the
@@ -533,8 +535,9 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   `reasonSource:"replay"`, never presented as on-chain fact),
   approval and owner action, plus per-vault spent-by-merchant /
   denials-by-code summaries and per-asset totals (XLM and USDC are
-  never summed). JSON or RFC 4180 CSV, exact stroops strings — the
-  file an owner hands to accounting.
+  never summed), deposited/withdrawn totals included. JSON or
+  RFC 4180 CSV (formula-injection-neutralized), exact stroops
+  strings — the file an owner hands to accounting.
 - `src/notify.js` — approval notifier, the push half of human-in-the-loop:
   an approval queue only helps if the owner learns a large spend is
   waiting, so this watcher polls the vaults' requested/approved/rejected

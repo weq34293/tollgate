@@ -245,7 +245,7 @@ function vaultCard(v) {
     ...v.events.filter((e) => e.kind === "spend").map((e) => ({
       ledger: e.ledger, html: `✅ spend <b>${amt(e.amount, v.asset)}</b> → ${short(e.to)} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
     ...v.events.filter((e) => e.kind === "owner").map((e) => ({
-      ledger: e.ledger, html: `🛠 owner ${esc(e.action)}${e.merchant ? ` ${short(e.merchant)}` : ""}${e.cap != null ? ` cap ${amt(e.cap, v.asset)}` : ""}${e.newAgent ? ` → ${short(e.newAgent)}` : ""} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
+      ledger: e.ledger, html: `🛠 owner ${esc(e.action)}${e.merchant ? ` ${short(e.merchant)}` : ""}${e.cap != null ? ` cap ${amt(e.cap, v.asset)}` : ""}${e.amount != null ? ` <b>${amt(e.amount, v.asset)}</b>` : ""}${e.count != null ? ` count ${e.count}` : ""}${e.newAgent ? ` → ${short(e.newAgent)}` : ""} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
     ...v.events.filter((e) => e.kind === "approval").map((e) => ({
       ledger: e.ledger, html: `${e.action === "requested" ? "🙋" : e.action === "approved" ? "✅" : "🚫"} approval ${esc(e.action)} #${e.id} <b>${amt(e.amount, v.asset)}</b> → ${short(e.to)} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
     ...v.denials.map((d) => ({

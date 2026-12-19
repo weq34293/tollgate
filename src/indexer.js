@@ -85,6 +85,21 @@ export function decodeEvent(ev) {
       // m_cap data is [cap, ledger]; cap 0 = sub-budget cleared.
       merchant: topics[0] === "agent_rot" ? null : (topics[1] ?? null),
       cap: topics[0] === "m_cap" && Array.isArray(data) ? BigInt(data[0]) : null,
+      // Money/policy values, structured (data stays for compat):
+      // deposit/withdraw data is [amount, ledger]; allowlist and
+      // m_added/m_removed data is [count, ledger]; limits data is
+      // [per_tx_cap, window_limit, max_txs, expires, threshold, ledger].
+      // Dropping these left the audit export naming a deposit or a
+      // limits change without saying how much / to what.
+      amount: (topics[0] === "deposit" || topics[0] === "withdraw")
+        && Array.isArray(data) ? BigInt(data[0]) : null,
+      count: ["allowlist", "m_added", "m_removed"].includes(topics[0])
+        && Array.isArray(data) ? Number(data[0]) : null,
+      limits: topics[0] === "limits" && Array.isArray(data) && data.length >= 6 ? {
+        perTxCap: BigInt(data[0]), windowLimit: BigInt(data[1]),
+        maxTxsPerWindow: Number(data[2]), expiresLedger: Number(data[3]),
+        approvalThreshold: BigInt(data[4]),
+      } : null,
       newAgent: topics[0] === "agent_rot" ? (topics[1] ?? null) : null,
       oldAgent: topics[0] === "agent_rot" && Array.isArray(data) ? data[0] : null,
       data,

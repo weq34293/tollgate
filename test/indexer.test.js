@@ -273,3 +273,23 @@ test("buildEventFilters keeps filters <=5 ids and narrows token transfers", () =
   assert.equal(cursorLedger("0027092408890032127-4294967295"), 6307943);
   assert.equal(cursorLedger(null), null);
 });
+
+test("decodeEvent surfaces owner money/policy values as structured fields", () => {
+  const mk = (action, value, types) => ({
+    contractId: VAULT,
+    topic: [StellarSdk.nativeToScVal(action, { type: "symbol" })]
+      .map((v) => v.toXDR("base64")),
+    value: StellarSdk.nativeToScVal(value, { type: types }).toXDR("base64"),
+    ledger: 6224800, txHash: "56".repeat(32), ledgerClosedAt: "2026-12-19T00:00:00Z",
+  });
+  assert.equal(decodeEvent(mk("deposit", [200000000n, 6224800], ["i128", "u32"])).amount, 200000000n);
+  assert.equal(decodeEvent(mk("withdraw", [50000000n, 6224800], ["i128", "u32"])).amount, 50000000n);
+  assert.equal(decodeEvent(mk("allowlist", [3, 6224800], ["u32", "u32"])).count, 3);
+  const limits = decodeEvent(mk("limits",
+    [20000000n, 100000000n, 5, 9999, 10000000n, 6224800],
+    ["i128", "i128", "u32", "u32", "i128", "u32"]));
+  assert.deepEqual(limits.limits, {
+    perTxCap: 20000000n, windowLimit: 100000000n, maxTxsPerWindow: 5,
+    expiresLedger: 9999, approvalThreshold: 10000000n,
+  });
+});
