@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { decodeEvent, decodeFailedSpend, summarizeFleet, extractContractErrorCode, fetchDenials, buildEventFilters, segmentRanges, cursorLedger } from "../src/indexer.js";
+import { decodeEvent, decodeFailedSpend, summarizeFleet, extractContractErrorCode, fetchDenials, indexFleet, buildEventFilters, segmentRanges, cursorLedger } from "../src/indexer.js";
 
 const MERCHANT = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
 const VAULT = "CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL";
@@ -234,7 +234,7 @@ test("fetchDenials follows Horizon pagination and labels reason source", async (
     { _embedded: { records: [rec("bb", 9)] }, _links: {} },
   ];
   let i = 0;
-  const denials = await fetchDenials(
+  const { denials, coverage } = await fetchDenials(
     { agent: agent.publicKey(), contractId: CAPPED }, null, {
       fetchImpl: async () => ({ ok: true, json: async () => pages[i++] }),
       getTransaction: async () => ({ diagnosticEventsXdr: [DIAG_ERROR_14] }),
@@ -244,6 +244,8 @@ test("fetchDenials follows Horizon pagination and labels reason source", async (
   assert.ok(denials.every((d) => d.errorCode === 14
     && d.reason.code === "MERCHANT_CAP_EXCEEDED"
     && d.reasonSource === "diagnostic"));
+  assert.deepEqual(coverage,
+    { complete: true, pagesFetched: 2, truncated: false, error: null });
 });
 
 test("buildEventFilters keeps filters <=5 ids and narrows token transfers", () => {
@@ -292,4 +294,82 @@ test("decodeEvent surfaces owner money/policy values as structured fields", () =
     perTxCap: 20000000n, windowLimit: 100000000n, maxTxsPerWindow: 5,
     expiresLedger: 9999, approvalThreshold: 10000000n,
   });
+});
+
+test("fetchDenials labels Horizon failure and page-cap truncation as incomplete coverage", async () => {
+  const agent = StellarSdk.Keypair.random().publicKey();
+  // Horizon 503 on the first page: zero denials found must not read
+  // as "this agent was never denied".
+  const down = await fetchDenials({ agent, contractId: CAPPED }, null, {
+    fetchImpl: async () => ({ ok: false, status: 503 }),
+  });
+  assert.deepEqual(down.denials, []);
+  assert.equal(down.coverage.complete, false);
+  assert.match(down.coverage.error, /503/);
+  // Network throw mid-pagination keeps the pages already fetched and
+  // still labels the result incomplete.
+  let calls = 0;
+  const flaky = await fetchDenials({ agent, contractId: CAPPED }, null, {
+    fetchImpl: async () => {
+      if (++calls === 1) return { ok: true, json: async () => ({
+        _embedded: { records: [{ successful: true }] },
+        _links: { next: { href: "https://horizon.test/p2" } } }) };
+      throw new Error("socket hang up");
+    },
+  });
+  assert.equal(flaky.coverage.complete, false);
+  assert.equal(flaky.coverage.pagesFetched, 1);
+  assert.match(flaky.coverage.error, /socket hang up/);
+  // Page cap reached with a next link outstanding: older denials may
+  // exist beyond the cap — truncated, not complete.
+  const capped = await fetchDenials({ agent, contractId: CAPPED }, null, {
+    maxPages: 2,
+    fetchImpl: async () => ({ ok: true, json: async () => ({
+      _embedded: { records: [{ successful: true }] },
+      _links: { next: { href: "https://horizon.test/next" } } }) }),
+  });
+  assert.equal(capped.coverage.complete, false);
+  assert.equal(capped.coverage.truncated, true);
+  assert.equal(capped.coverage.pagesFetched, 2);
+  assert.equal(capped.coverage.error, null);
+});
+
+test("indexFleet keeps partial-failure evidence instead of silent null/empty", async () => {
+  const registry = [
+    { name: "ok", contractId: VAULT, agent: "GOK", asset: "XLM" },
+    { name: "dark", contractId: CAPPED, agent: "GDARK", asset: "XLM" },
+  ];
+  const state = {
+    policy: { window_limit: 100n, revoked: false, token: null },
+    window: { spent: 0n, effective_spent: 0n }, balance: 0n,
+    allowlist: [], merchantCaps: {}, merchantWindows: {}, pending: [],
+  };
+  const fleet = await indexFleet(registry, {
+    fetchState: async (e) => {
+      if (e.name === "dark") throw new Error("RPC timeout");
+      return state;
+    },
+    fetchEvents: async () => [],
+    fetchDenialsImpl: async (e) => e.name === "dark"
+      ? { denials: [], coverage: { complete: false, pagesFetched: 0,
+          truncated: false, error: "Horizon HTTP 503" } }
+      : { denials: [], coverage: { complete: true, pagesFetched: 1,
+          truncated: false, error: null } },
+  });
+  const dark = fleet.vaults.find((v) => v.name === "dark");
+  assert.equal(dark.state, null);
+  assert.match(dark.stateError, /RPC timeout/);
+  assert.equal(dark.denialsCoverage.complete, false);
+  assert.deepEqual(fleet.coverage,
+    { complete: false, stateUnavailable: 1, denialsIncomplete: 1 });
+  assert.equal(fleet.totals.stateUnavailable, 1);
+  assert.equal(fleet.totals.denialsIncomplete, 1);
+  const okFleet = await indexFleet([registry[0]], {
+    fetchState: async () => state,
+    fetchEvents: async () => [],
+    fetchDenialsImpl: async () => ({ denials: [], coverage: {
+      complete: true, pagesFetched: 1, truncated: false, error: null } }),
+  });
+  assert.deepEqual(okFleet.coverage,
+    { complete: true, stateUnavailable: 0, denialsIncomplete: 0 });
 });

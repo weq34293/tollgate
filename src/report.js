@@ -42,8 +42,11 @@ const amountFields = (amount) => amount == null
   ? { amountStroops: null, amount: null }
   : { amountStroops: BigInt(amount).toString(), amount: fromStroops(amount) };
 
-/** Pure: indexer fleet data -> audit report (JSON-safe, no BigInt). */
-export function buildAuditReport({ vaults = [], indexedAt = null } = {}) {
+/** Pure: indexer fleet data -> audit report (JSON-safe, no BigInt).
+ *  Index coverage rides along (top-level + per vault): a partial
+ *  index must not export as complete, and vaults indexed before
+ *  coverage existed export null (unknown), never silently complete. */
+export function buildAuditReport({ vaults = [], indexedAt = null, coverage = null } = {}) {
   const rows = [];
   const vaultSummaries = [];
   const totalsByAsset = {};
@@ -137,6 +140,8 @@ export function buildAuditReport({ vaults = [], indexedAt = null } = {}) {
 
     vaultSummaries.push({
       ...base, agent: v.agent,
+      stateError: v.stateError ?? null,
+      denialsCoverage: v.denialsCoverage ?? null,
       spentStroops: spent.toString(), spent: fromStroops(spent),
       depositedStroops: deposited.toString(), deposited: fromStroops(deposited),
       withdrawnStroops: withdrawn.toString(), withdrawn: fromStroops(withdrawn),
@@ -160,7 +165,7 @@ export function buildAuditReport({ vaults = [], indexedAt = null } = {}) {
   rows.sort((a, b) => a.ledger - b.ledger
     || String(a.txHash).localeCompare(String(b.txHash)));
   return {
-    indexedAt, rows, vaults: vaultSummaries,
+    indexedAt, coverage, rows, vaults: vaultSummaries,
     totalsByAsset: Object.fromEntries(Object.entries(totalsByAsset)
       .map(([asset, t]) => [asset, {
         spentStroops: t.spent.toString(), spent: fromStroops(t.spent),

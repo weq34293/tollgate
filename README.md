@@ -330,7 +330,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 234 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report, submission/confirmation hardening, webhook delivery semantics
+npm test                    # 238 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report, submission/confirmation hardening, webhook delivery semantics, indexer partial-failure coverage
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
                             # (the $(stellar keys secret ...) lines below
                             # need the tollgate-owner/-agent identities the
@@ -367,8 +367,11 @@ npm run dashboard           # http://localhost:4020 — keep it running (Ctrl-C
                             # serves the last index, never a blank page)
                             # (fleet, live-indexed; per-vault
                             # policy lint + read-only diff preview of a proposed
-                            # policy change, weakening highlighted; /api/preview JSON)
-npm run report -- --format csv --out audit.csv  # owner audit export (~30-60 s live indexing, no keys; use --out — bare stdout CSV gets npm's banner lines mixed in): spends/denials/approvals/owner actions, exact stroops, per-asset totals
+                            # policy change, weakening highlighted; /api/preview JSON;
+                            # a partial index — dark vault state or incomplete
+                            # denial history — is banner-labelled and fleet
+                            # totals read as lower bounds, never as complete)
+npm run report -- --format csv --out audit.csv  # owner audit export (~30-60 s live indexing, no keys; use --out — bare stdout CSV gets npm's banner lines mixed in): spends/denials/approvals/owner actions, exact stroops, per-asset totals, index coverage (partial data never exports as complete)
 npm run lint -- examples/policy.json # policy linter: contract-rejected configs (#10/#12/#13)
                             # are errors; dead guards (approval threshold >=
                             # per-tx cap, merchant cap >= window limit),

@@ -254,19 +254,39 @@ export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
  *  code is decoded exactly from the tx's diagnostic events via RPC
  *  (reasonSource "diagnostic"); only when RPC retention has dropped
  *  the tx does it fall back to replaying check_spend simulation —
- *  state may have moved since, so that code is labelled "replay". */
+ *  state may have moved since, so that code is labelled "replay".
+ *
+ *  Returns {denials, coverage}: coverage.complete is true only when
+ *  pagination ran to the end of the agent's history. A Horizon
+ *  error mid-scan or the page cap (maxPages x 200 txs) leaves
+ *  complete=false with the error / truncated flag set — "0 denials
+ *  found" during a Horizon outage must never read as "never
+ *  denied" on the dashboard or in the audit export. */
 export async function fetchDenials({ agent, contractId }, checkSpend,
     { fetchImpl = fetch, getTransaction, maxPages = 5 } = {}) {
   const records = [];
+  const coverage = { complete: false, pagesFetched: 0, truncated: false, error: null };
   let url = `${HORIZON}/accounts/${agent}/transactions?include_failed=true&order=desc&limit=200`;
   for (let page = 0; page < maxPages && url; page++) {
-    const res = await fetchImpl(url);
-    if (!res.ok) break;
+    let res;
+    try {
+      res = await fetchImpl(url);
+    } catch (e) {
+      coverage.error = `Horizon fetch failed on page ${page + 1}: ${e?.message ?? e}`;
+      break;
+    }
+    if (!res.ok) {
+      coverage.error = `Horizon HTTP ${res.status} on page ${page + 1}`;
+      break;
+    }
     const body = await res.json();
     const batch = body._embedded?.records ?? [];
     records.push(...batch);
+    coverage.pagesFetched += 1;
     url = batch.length ? (body._links?.next?.href ?? null) : null;
+    if (!url) coverage.complete = true;
   }
+  if (url && !coverage.error) coverage.truncated = true;
   const denials = [];
   for (const rec of records) {
     if (rec.successful) continue;
@@ -299,7 +319,7 @@ export async function fetchDenials({ agent, contractId }, checkSpend,
       at: rec.created_at, reason: reason ?? null, reasonSource,
     });
   }
-  return denials.sort((a, b) => a.ledger - b.ledger);
+  return { denials: denials.sort((a, b) => a.ledger - b.ledger), coverage };
 }
 
 /** check_spend simulation: the contract's own denial code, no signing. */
@@ -374,7 +394,7 @@ export async function fetchVaultState({ contractId, agent }) {
 
 /** Pure aggregation: one screen of fleet truth from indexed records. */
 export function summarizeFleet(vaults) {
-  const totals = { agents: vaults.length, spent: 0n, spends: 0, denials: 0, revoked: 0, ownerActions: 0, approvalsRequested: 0, approvalsApproved: 0, approvalsRejected: 0, pending: 0 };
+  const totals = { agents: vaults.length, spent: 0n, spends: 0, denials: 0, revoked: 0, ownerActions: 0, approvalsRequested: 0, approvalsApproved: 0, approvalsRejected: 0, pending: 0, stateUnavailable: 0, denialsIncomplete: 0 };
   for (const v of vaults) {
     v.spentTotal = v.events.filter((e) => e.kind === "spend")
       .reduce((s, e) => s + e.amount, 0n);
@@ -397,26 +417,60 @@ export function summarizeFleet(vaults) {
     totals.approvalsApproved += v.approvalCounts.approved;
     totals.approvalsRejected += v.approvalCounts.rejected;
     totals.pending += v.pendingCount;
+    // Partial-failure accounting: a vault whose state or denial
+    // history could not be fully read makes the fleet totals lower
+    // bounds, and the totals must say so (see indexFleet coverage).
+    if (!v.state) totals.stateUnavailable += 1;
+    if (v.denialsCoverage && !v.denialsCoverage.complete) totals.denialsIncomplete += 1;
     if (v.state?.policy.revoked) totals.revoked += 1;
   }
   return totals;
 }
 
-/** Index a whole fleet: registry entries {name, contractId, agent, asset}. */
-export async function indexFleet(registry, { checkSpendFor } = {}) {
-  const states = await Promise.all(
-    registry.map((entry) => fetchVaultState(entry).catch(() => null)));
+/** Index a whole fleet: registry entries {name, contractId, agent, asset}.
+ *
+ *  Partial failure is data, not silence: a vault whose state read
+ *  fails keeps state=null plus stateError, and each vault carries
+ *  its denialsCoverage; the fleet-level coverage.complete is false
+ *  if any vault is dark or its denial history is incomplete, so
+ *  dashboard totals and the audit export can label themselves
+ *  lower bounds instead of presenting partial data as complete.
+ *  fetchState/fetchEvents/fetchDenialsImpl are injectable for
+ *  offline tests. */
+export async function indexFleet(registry, {
+  checkSpendFor,
+  fetchState = fetchVaultState,
+  fetchEvents = fetchVaultEvents,
+  fetchDenialsImpl = fetchDenials,
+} = {}) {
+  const stateResults = await Promise.all(registry.map((entry) =>
+    fetchState(entry).then(
+      (state) => ({ state, stateError: null }),
+      (e) => ({ state: null, stateError: String(e?.message ?? e) }))));
   const tokenContractIds = [...new Set(
-    states.map((s) => s?.policy?.token).filter(Boolean))];
-  const events = await fetchVaultEvents(
+    stateResults.map((r) => r.state?.policy?.token).filter(Boolean))];
+  const events = await fetchEvents(
     registry.map((v) => v.contractId), { tokenContractIds });
   const vaults = [];
   for (const [i, entry] of registry.entries()) {
-    const denials = await fetchDenials(entry, checkSpendFor?.(entry)).catch(() => []);
+    const { denials, coverage: denialsCoverage } =
+      await fetchDenialsImpl(entry, checkSpendFor?.(entry)).catch((e) => ({
+        denials: [],
+        coverage: { complete: false, pagesFetched: 0, truncated: false,
+          error: String(e?.message ?? e) },
+      }));
     vaults.push({
-      ...entry, state: states[i], denials,
+      ...entry, state: stateResults[i].state,
+      stateError: stateResults[i].stateError,
+      denials, denialsCoverage,
       events: events.filter((e) => e.contractId === entry.contractId),
     });
   }
-  return { vaults, totals: summarizeFleet(vaults), indexedAt: new Date().toISOString() };
+  const totals = summarizeFleet(vaults);
+  const coverage = {
+    complete: totals.stateUnavailable === 0 && totals.denialsIncomplete === 0,
+    stateUnavailable: totals.stateUnavailable,
+    denialsIncomplete: totals.denialsIncomplete,
+  };
+  return { vaults, totals, coverage, indexedAt: new Date().toISOString() };
 }

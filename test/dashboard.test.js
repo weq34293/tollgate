@@ -402,3 +402,20 @@ test("dashboard: malformed indexer state fails closed (null), never throws; flee
   assert.equal(scans, 4);
   assert.deepEqual(await cache.fleet(), { v: "v3" });
 });
+
+test("dashboard: partial index is banner-labelled, totals read as lower bounds", () => {
+  const dark = { ...vault(), name: "dark", state: null,
+    stateError: "RPC timeout",
+    denialsCoverage: { complete: false, pagesFetched: 0,
+      truncated: false, error: "Horizon HTTP 503" } };
+  const data = fleetOf(vault(), dark);
+  data.coverage = { complete: false, stateUnavailable: 1, denialsIncomplete: 1 };
+  const html = renderFleetPage(data);
+  assert.match(html, /partial index/i);
+  assert.match(html, /lower bound/i);
+  assert.match(html, /denial history incomplete/i);
+  // A complete index carries no such warning.
+  const clean = fleetOf(vault());
+  clean.coverage = { complete: true, stateUnavailable: 0, denialsIncomplete: 0 };
+  assert.doesNotMatch(renderFleetPage(clean), /partial index/i);
+});

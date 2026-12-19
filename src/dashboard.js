@@ -268,9 +268,9 @@ function vaultCard(v) {
   <div class=bar><div style="width:${Math.min(100, pct)}%"></div></div>
   ${p.approval_threshold > 0n ? `<p>human approval above <b>${amt(p.approval_threshold, v.asset)}</b> — small spends automatic, large spends queue for the owner</p>` : ""}
   ${pending.length ? `<p>${pending.join("<br>")}</p>` : ""}
-  ${subBudgets.length ? `<p>${subBudgets.join(" · ")}</p>` : ""}` : "<p>state unavailable</p>"}
+  ${subBudgets.length ? `<p>${subBudgets.join(" · ")}</p>` : ""}` : `<p>state unavailable${v.stateError ? ` (${esc(v.stateError)})` : ""}</p>`}
   ${lintSection(v)}
-  <p>${v.spendCount} spends (${amt(v.spentTotal, v.asset)} total) · ${v.denialCount} denials indexed · ${v.ownerActionCount ?? 0} owner actions · approvals ${v.approvalCounts?.requested ?? 0} requested / ${v.approvalCounts?.approved ?? 0} approved / ${v.approvalCounts?.rejected ?? 0} rejected · ${v.pendingCount ?? 0} pending</p>
+  <p>${v.spendCount} spends (${amt(v.spentTotal, v.asset)} total) · ${v.denialCount} denials indexed${v.denialsCoverage && !v.denialsCoverage.complete ? " (denial history incomplete — lower bound)" : ""} · ${v.ownerActionCount ?? 0} owner actions · approvals ${v.approvalCounts?.requested ?? 0} requested / ${v.approvalCounts?.approved ?? 0} approved / ${v.approvalCounts?.rejected ?? 0} rejected · ${v.pendingCount ?? 0} pending</p>
   ${rows.map((r) => `<p class=row>${r.html}</p>`).join("") || "<p class=row>no activity indexed yet</p>"}
   </div>`;
 }
@@ -294,7 +294,12 @@ button{background:#1e3a5f;color:#e8ecf8;border:1px solid #334155;border-radius:6
 .verdict.tightening,.verdict.unchanged{background:#052e16;color:#bbf7d0}
 .verdict.neutral{background:#422006;color:#fde68a}</style>`;
 
-export function renderFleetPage({ vaults, totals, indexedAt }) {
+export function renderFleetPage({ vaults, totals, indexedAt, coverage }) {
+  // A partial index (dark vault state / incomplete denial history)
+  // makes every fleet total a lower bound; say so above the numbers
+  // instead of presenting them as complete.
+  const partial = coverage && !coverage.complete ? `
+<p class="verdict mixed">⚠️ partial index: ${coverage.stateUnavailable} vault state(s) unavailable, ${coverage.denialsIncomplete} vault(s) with denial history incomplete — fleet totals below are lower bounds, not complete counts.</p>` : "";
   return `<!doctype html><meta charset=utf-8><title>Tollgate fleet — agent spend guard</title>
 ${STYLE}
 <h1>🛂 Tollgate fleet — policy-bound wallets for AI agents</h1>
@@ -302,7 +307,7 @@ ${STYLE}
 Every spend and denial below is indexed live from Stellar testnet
 (Soroban events + failed transactions), indexed at ${esc(indexedAt)}.
 Each card lints the vault's live policy and previews policy changes
-as a weakening/tightening diff before the owner applies anything.</p>
+as a weakening/tightening diff before the owner applies anything.</p>${partial}
 <p><b>${totals.agents} agents</b> · ${totals.spends} spends · ${totals.denials} denials stopped by contract · ${totals.revoked} revoked · ${totals.approvalsApproved ?? 0} owner-approved large spends · ${totals.pending ?? 0} pending approval · policy lint: ${totals.lintErrors ?? 0} error(s) / ${totals.lintWarnings ?? 0} warning(s) across the fleet</p>
 ${vaults.map(vaultCard).join("")}`;
 }

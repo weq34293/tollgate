@@ -166,3 +166,19 @@ test("CLI args: a flag missing its value fails loudly, never eats the next flag"
   assert.throws(() => parseReportArgs(["--out", "--format", "csv"]), /--out/);
   assert.throws(() => parseReportArgs(["--format"]), /--format/);
 });
+
+test("report carries index coverage so partial data never exports as complete", () => {
+  const f = fleet();
+  f.coverage = { complete: false, stateUnavailable: 1, denialsIncomplete: 1 };
+  f.vaults[0].stateError = "RPC timeout";
+  f.vaults[0].denialsCoverage = { complete: false, pagesFetched: 2,
+    truncated: true, error: null };
+  const r = buildAuditReport(f);
+  assert.deepEqual(r.coverage, f.coverage);
+  assert.equal(r.vaults[0].stateError, "RPC timeout");
+  assert.deepEqual(r.vaults[0].denialsCoverage, f.vaults[0].denialsCoverage);
+  // Vaults indexed without coverage metadata export as unknown, not
+  // silently complete.
+  assert.equal(r.vaults[1].denialsCoverage, null);
+  assert.equal(buildAuditReport(fleet()).coverage, null);
+});
