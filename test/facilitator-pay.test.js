@@ -140,3 +140,18 @@ test("no check supplied: both gates skipped, payment still settles", async () =>
   assert.equal(r.ok, true);
   assert.deepEqual(calls, ["/verify", "/settle"]);
 });
+
+test("plaintext http facilitatorUrl is refused before the policy check runs", async () => {
+  let checks = 0;
+  await assert.rejects(
+    payViaFacilitator({
+      payment: payment(),
+      check: async () => { checks++; return { ok: true }; },
+      facilitatorUrl: "http://facilitator.example",
+      apiKey: "secret-key",
+      fetchImpl: async () => { throw new Error("must not be called"); },
+    }),
+    /https/,
+  );
+  assert.equal(checks, 0);
+});

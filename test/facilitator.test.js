@@ -144,3 +144,70 @@ test("facilitatorPost rejects unknown routes without calling fetch", async () =>
   );
   assert.equal(called, false);
 });
+
+test("facilitatorPost refuses plaintext http to a non-loopback host (apiKey + signed payload never in clear)", async () => {
+  let called = false;
+  await assert.rejects(
+    facilitatorPost({
+      facilitatorUrl: "http://facilitator.example",
+      route: "/settle",
+      paymentPayload: {},
+      paymentRequirements: {},
+      apiKey: "secret-key",
+      fetchImpl: async () => { called = true; },
+    }),
+    /https/,
+  );
+  assert.equal(called, false);
+});
+
+test("facilitatorPost rejects URLs that would misroute or leak credentials, without echoing the value", async () => {
+  for (const facilitatorUrl of [
+    "https://facilitator.example?tenant=1", // route would land in the query string
+    "https://facilitator.example/#frag",
+    "https://user:hunter2@facilitator.example", // userinfo credentials
+    "ftp://facilitator.example",
+    "facilitator.example", // not a URL at all
+    "",
+  ]) {
+    let called = false;
+    await assert.rejects(
+      facilitatorPost({
+        facilitatorUrl,
+        route: "/verify",
+        paymentPayload: {},
+        paymentRequirements: {},
+        fetchImpl: async () => { called = true; },
+      }),
+      (e) => /facilitatorUrl/.test(e.message) && !e.message.includes("hunter2"),
+      facilitatorUrl,
+    );
+    assert.equal(called, false, facilitatorUrl);
+  }
+});
+
+test("facilitatorPost still allows http loopback (local mock) and normalizes trailing slashes", async () => {
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    return { status: 200, text: async () => JSON.stringify({ isValid: true }) };
+  };
+  for (const facilitatorUrl of [
+    "http://127.0.0.1:9//",
+    "http://localhost:9/",
+    "http://[::1]:9",
+    "https://facilitator.example/x402/testnet//",
+  ]) {
+    const r = await facilitatorPost({
+      facilitatorUrl, route: "/verify",
+      paymentPayload: {}, paymentRequirements: {}, fetchImpl,
+    });
+    assert.equal(r.status, 200, facilitatorUrl);
+  }
+  assert.deepEqual(calls, [
+    "http://127.0.0.1:9/verify",
+    "http://localhost:9/verify",
+    "http://[::1]:9/verify",
+    "https://facilitator.example/x402/testnet/verify",
+  ]);
+});

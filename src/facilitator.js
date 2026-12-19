@@ -133,6 +133,36 @@ export function buildFacilitatorPayment({
   return { paymentPayload, paymentRequirements, signatureExpirationLedger };
 }
 
+const LOOPBACK_HOST = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
+
+/** Validate + normalize a facilitator base URL. The requests carry a
+ *  Bearer apiKey and a signed payment payload, so plaintext http to
+ *  a non-loopback host is refused outright (loopback http stays legal
+ *  for a local mock facilitator). A query/fragment would silently
+ *  swallow the appended route, and userinfo puts credentials in a
+ *  URL that gets logged — both rejected. The value is never echoed
+ *  in errors: it may carry userinfo secrets. Returns the base with
+ *  trailing slashes stripped, path prefix preserved. */
+export function validateFacilitatorUrl(facilitatorUrl) {
+  if (typeof facilitatorUrl !== "string" || !facilitatorUrl) {
+    throw new Error("facilitatorUrl must be a non-empty string");
+  }
+  let url;
+  try { url = new URL(facilitatorUrl); } catch {
+    throw new Error("facilitatorUrl must be a valid https URL (value not echoed: it may carry credentials)");
+  }
+  if (url.username || url.password || url.search || url.hash) {
+    throw new Error("facilitatorUrl must not carry userinfo, a query string, or a fragment (value not echoed)");
+  }
+  const loopback = LOOPBACK_HOST.test(url.hostname);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
+    throw new Error(
+      "facilitatorUrl must be https (http is only allowed for a loopback facilitator): "
+      + "the apiKey and signed payment payload must never travel in cleartext");
+  }
+  return url.origin + url.pathname.replace(/\/+$/, "");
+}
+
 /**
  * POST one facilitator route (/verify or /settle) with the v2 body
  * { x402Version, paymentPayload, paymentRequirements }.
@@ -158,9 +188,10 @@ export async function facilitatorPost({
   if (route !== "/verify" && route !== "/settle" && route !== "/supported") {
     throw new Error(`unknown facilitator route ${route}`);
   }
+  const base = validateFacilitatorUrl(facilitatorUrl);
   const headers = { "Content-Type": "application/json", Accept: "application/json" };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-  const res = await fetchImpl(`${facilitatorUrl.replace(/\/$/, "")}${route}`, {
+  const res = await fetchImpl(`${base}${route}`, {
     method: route === "/supported" ? "GET" : "POST",
     signal: AbortSignal.timeout(timeoutMs),
     headers,
@@ -249,9 +280,7 @@ export async function payViaFacilitator({
   // Validate before the policy check runs: a check has side effects
   // (RPC simulation, budget reads) and must not fire for a payment
   // that cannot even be built or sent.
-  if (typeof facilitatorUrl !== "string" || !facilitatorUrl) {
-    throw new Error("facilitatorUrl must be a non-empty string");
-  }
+  validateFacilitatorUrl(facilitatorUrl);
   if (check !== undefined && typeof check !== "function") {
     throw new Error("check must be a function");
   }
