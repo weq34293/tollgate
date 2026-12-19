@@ -330,7 +330,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 238 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report, submission/confirmation hardening, webhook delivery semantics, indexer partial-failure coverage
+npm test                    # 239 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report, submission/confirmation hardening, webhook delivery semantics, indexer partial-failure coverage, dashboard loopback bind
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
                             # (the $(stellar keys secret ...) lines below
                             # need the tollgate-owner/-agent identities the
@@ -359,7 +359,9 @@ bash scripts/deploy-fleet.sh  # 5-agent fleet: XLM + USDC + sub-budget + approva
                             # toolchain + testnet network/friendbot, take
                             # minutes, and rewrite demo/*.json evidence in
                             # this clone — run them in a throwaway clone)
-npm run dashboard           # http://localhost:4020 — keep it running (Ctrl-C
+npm run dashboard           # http://127.0.0.1:4020 (loopback only; HOST=0.0.0.0
+                            # exposes the unauthenticated console — keep it
+                            # running (Ctrl-C
                             # stops it); warms the fleet cache at boot
                             # (full live index ~20-60 s; opening in that
                             # window waits, then cached 5 min and served

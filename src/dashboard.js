@@ -377,7 +377,26 @@ export function routeRequest(urlString, data) {
   return { status: 404, contentType: "text/plain", body: "not found" };
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href)
+/** Bind config for the dashboard server. The console has no auth
+ *  and aggregates fleet balances/policies, so it binds loopback by
+ *  default (as the docs' localhost URL claims — Node's listen(port)
+ *  alone binds every interface); HOST is the explicit opt-in to
+ *  expose it. PORT is validated here: a non-numeric string passed
+ *  to listen() is treated as a Unix-socket path, and an out-of-range
+ *  number crashes with a raw RangeError — both must fail loud with
+ *  the variable named instead. */
+export function listenConfig(env = process.env) {
+  const host = env.HOST ?? "127.0.0.1";
+  if (typeof host !== "string" || !host.trim())
+    throw new Error("HOST must be a non-empty bind address (default 127.0.0.1)");
+  const raw = env.PORT ?? "4020";
+  if (!/^\d+$/.test(String(raw)) || Number(raw) < 1 || Number(raw) > 65535)
+    throw new Error(`PORT must be an integer in [1, 65535], got ${raw}`);
+  return { host: host.trim(), port: Number(raw) };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  const { host, port } = listenConfig();
   createServer(async (req, res) => {
     try {
       const { status, contentType, body } = routeRequest(req.url, await fleet());
@@ -387,8 +406,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href)
       res.writeHead(500, { "content-type": "text/plain" });
       res.end("indexer error: " + e.message);
     }
-  }).listen(process.env.PORT || 4020, () => {
-    console.log("dashboard on http://localhost:" + (process.env.PORT || 4020));
+  }).listen(port, host, () => {
+    console.log(`dashboard on http://${host}:${port}`);
+    if (host !== "127.0.0.1" && host !== "::1" && host !== "localhost")
+      console.log("warning: HOST exposes this unauthenticated console beyond loopback");
     // Warm the fleet cache at boot: a full index scan takes ~20-60 s
     // against the public RPC, and starting it now (instead of on the
     // first page load) means the judge's first open usually hits a
@@ -398,3 +419,4 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href)
       () => console.log("fleet index ready"),
       (e) => console.log("fleet index failed (will retry on first load): " + e.message));
   });
+}

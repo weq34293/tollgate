@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import {
   policyFromState, annotateFleet, buildPreview,
   renderFleetPage, renderPreviewPage, routeRequest, createFleetCache,
+  listenConfig,
 } from "../src/dashboard.js";
 
 const M = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
@@ -418,4 +419,22 @@ test("dashboard: partial index is banner-labelled, totals read as lower bounds",
   const clean = fleetOf(vault());
   clean.coverage = { complete: true, stateUnavailable: 0, denialsIncomplete: 0 };
   assert.doesNotMatch(renderFleetPage(clean), /partial index/i);
+});
+
+test("dashboard listen: loopback by default, HOST opts in, bad PORT is loud", () => {
+  // The console has no auth and aggregates fleet balances/policies;
+  // docs say localhost, so the bind must actually be loopback —
+  // Node's listen(port) alone binds every interface.
+  assert.deepEqual(listenConfig({}), { host: "127.0.0.1", port: 4020 });
+  assert.deepEqual(listenConfig({ PORT: "8080" }),
+    { host: "127.0.0.1", port: 8080 });
+  // Exposing it is an explicit operator choice, never the default.
+  assert.deepEqual(listenConfig({ HOST: "0.0.0.0", PORT: "4020" }),
+    { host: "0.0.0.0", port: 4020 });
+  // A non-numeric PORT must not reach listen(): Node would treat
+  // the string as a Unix-socket path while the log claims a URL,
+  // and an out-of-range port crashes with a raw RangeError.
+  for (const bad of ["abc", "99999", "-1", "40.5", " 4020x", "0"])
+    assert.throws(() => listenConfig({ PORT: bad }), /PORT/, bad);
+  assert.throws(() => listenConfig({ HOST: "  " }), /HOST/);
 });
