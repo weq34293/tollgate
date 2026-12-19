@@ -1,4 +1,5 @@
-# Honest comparison (checked 2026-12-18)
+# Honest comparison (checked 2026-12-18; dashboard row re-checked
+against official repos/docs 2026-12-19)
 
 Spending limits for agents are a crowded field, including in this
 hackathon. This table only claims what Tollgate actually ships and
@@ -16,7 +17,7 @@ Sources are the projects' public repos/docs at the date above.
 | Typed agent-facing denials `{code,message,fix}` | ✅ codes 1–20 | — | partial | attacks table | — | — |
 | Self-dealing guard (agent/owner/vault/token) | ✅ #13 | — | — | — | — | — |
 | Agent key rotation, budget inherited | ✅ | signer revoke | passkey | — | — | — |
-| Fleet dashboard + approval notifier | ✅ 5 live vaults, Slack/Discord, per-vault policy lint + weakening-highlighted diff preview | — | hosted workspace | live landing | — | — |
+| Fleet dashboard + approval notifier | ✅ 5 live vaults, Slack/Discord approval notifier, per-vault policy lint + weakening-highlighted diff preview (sub-budgets and owner/agent identity editable in preview) | — (library policy; no dashboard) | ✅ hosted workspace (vaults, limits, payment history) + Telegram pairing | live landing (not re-verified 2026-12-19) | ✅ web dashboard (allowance meter, pending human sign-off queue, attack playground) | ✅ owner dashboard (overview/transactions/policy; live demo is sample data; alerts in-page only, no email/push) |
 | Owner audit export (CSV/JSON) | ✅ spends/denials/approvals, exact stroops, per-asset totals | — | — | — | — | — |
 | Policy linter (dead-guard detection) | ✅ approval tier / sub-budget that can never fire, velocity-unreachable budget, all-capped caps-sum ceiling, exact effective ceiling | — | — | — | — | — |
 | MCP tools for agents | ✅ 8 tools: lint/diff/simulate/check/spend/request/pending/recommend | — | ✅ | — | — | — |
@@ -34,7 +35,9 @@ onto that wasm 2026-12-18); it still has no semantic intent review
 and no external users. Where the combination is
 unmatched in the field above: per-merchant sub-budgets + tx-count
 velocity + a human approval tier + typed self-correcting denials +
-a live 5-agent fleet with dashboard/notifier, all decided by the
+a live 5-agent fleet dashboard with a Slack/Discord approval
+notifier and per-vault lint/diff preview (several rivals ship a
+dashboard of their own, as the table shows), all decided by the
 contract on-chain with no backend executor in the payment path.
 Stellar's own x402 guide states the gap this fills: *"There is no
 policy layer for x402 on Stellar today."*
