@@ -28,8 +28,11 @@
 // Delivery is at-least-once: an event is marked seen in the state
 // file only after console + webhook delivery succeed, so a webhook
 // outage retries on the next poll instead of silently dropping the
-// one notification that matters. Webhook failures retry with
-// backoff and are reported on stderr as JSON, never swallowed.
+// one notification that matters. Transient webhook failures retry
+// with backoff (honoring Retry-After, capped) under a stable
+// Idempotency-Key so receivers can dedupe re-sends; permanent 4xx
+// (deleted webhook, revoked token) fails fast, labelled permanent.
+// Failures are reported on stderr as JSON, never swallowed.
 //
 // First run on a vault seeds the state from history without
 // notifying (old, already-decided requests are not news), except
@@ -469,34 +472,89 @@ export function formatWebhookPayload(notification, format = "json") {
   throw new Error(`webhook format must be one of ${WEBHOOK_FORMATS.join("|")}, got ${format}`);
 }
 
+/** Stable dedupe identity for one approval event, or null for a
+ *  notification without the identifying fields. Delivery is
+ *  at-least-once (a timeout after the receiver processed the POST
+ *  re-sends), so every attempt — and every later poll's retry —
+ *  carries the same Idempotency-Key / X-Tollgate-Event-Id and the
+ *  receiver can drop duplicates instead of re-alerting the owner. */
+export function notificationEventId(notification) {
+  const { vault, event, requestId } = notification ?? {};
+  return vault && event && requestId != null
+    ? `tollgate:${vault}:${event}:${requestId}` : null;
+}
+
+const MAX_RETRY_AFTER_MS = 60_000; // a longer stated wait defers to next poll
+
+/** Server-stated wait before retrying, in ms (capped), or null.
+ *  Honors the Retry-After header (seconds or HTTP-date; Slack) and
+ *  Discord's JSON {"retry_after": <seconds>} body. */
+function retryAfterMs(res, bodyText) {
+  const header = typeof res.headers?.get === "function"
+    ? res.headers.get("retry-after") : res.headers?.["retry-after"];
+  let ms = null;
+  if (header != null && String(header).trim() !== "") {
+    const secs = Number(header);
+    ms = Number.isFinite(secs) ? secs * 1000
+      : Date.parse(header) - Date.now(); // HTTP-date form; NaN if junk
+  }
+  if (ms == null || !(ms >= 0)) { // note: null >= 0 is true in JS
+    try {
+      const secs = Number(JSON.parse(bodyText)?.retry_after);
+      ms = Number.isFinite(secs) && secs >= 0 ? secs * 1000 : null;
+    } catch { ms = null; }
+  }
+  return ms == null || !Number.isFinite(ms) ? null
+    : Math.min(Math.max(Math.round(ms), 0), MAX_RETRY_AFTER_MS);
+}
+
 /** POST one notification to the webhook, in the payload shape the
  *  endpoint expects (detected from the URL unless webhookFormat
- *  overrides it). Retries transient failures with backoff; throws
+ *  overrides it). Transient failures (network/timeout, 408, 429,
+ *  5xx) retry with backoff, honoring a server-stated Retry-After
+ *  wait (capped) over the local backoff; permanent failures (other
+ *  4xx — deleted webhook, revoked token, rejected payload) throw
+ *  immediately, labelled permanent, instead of burning every poll's
+ *  attempts on a config error only the operator can fix. Throws
  *  after the last attempt so the caller can report it and leave the
  *  event unseen for the next poll. */
 export async function deliverWebhook(url, notification, {
   fetchFn = fetch, retries = 3, delayMs = 500, timeoutMs = 10_000,
-  webhookFormat = null,
+  webhookFormat = null, sleepFn = sleep,
 } = {}) {
   const format = detectWebhookFormat(url, webhookFormat);
   const payload = formatWebhookPayload(notification, format);
+  const eventId = notificationEventId(notification);
+  const headers = { "content-type": "application/json",
+    ...(eventId ? { "idempotency-key": eventId,
+      "x-tollgate-event-id": eventId } : {}) };
   let lastError;
   for (let attempt = 1; attempt <= retries; attempt++) {
+    let waitMs = delayMs * attempt;
     try {
       const res = await fetchFn(url, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
+        method: "POST", headers,
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(timeoutMs),
       });
-      if (res.ok) return { attempts: attempt, status: res.status, format };
+      if (res.ok) return { attempts: attempt, status: res.status, format, eventId };
+      // Drain the body so the connection can be reused/closed cleanly
+      // (and so Discord's retry_after can be read from it).
+      let bodyText = "";
+      try { bodyText = (await res.text?.()) ?? ""; } catch { /* body is not the point */ }
+      const retryable = res.status === 408 || res.status === 429 || res.status >= 500;
+      if (!retryable) {
+        throw new Error(
+          `webhook delivery failed (permanent HTTP ${res.status}, not retried — ` +
+          `fix the webhook URL, token, or payload)`);
+      }
       lastError = new Error(`webhook responded HTTP ${res.status}`);
-      // Drain the body so the connection can be reused/closed cleanly.
-      try { await res.text?.(); } catch { /* body is not the point */ }
+      waitMs = retryAfterMs(res, bodyText) ?? waitMs;
     } catch (e) {
+      if (/^webhook delivery failed \(permanent/.test(e.message)) throw e;
       lastError = e;
     }
-    if (attempt < retries) await sleep(delayMs * attempt);
+    if (attempt < retries) await sleepFn(waitMs);
   }
   throw new Error(`webhook delivery failed after ${retries} attempts: ${lastError?.message ?? lastError}`);
 }

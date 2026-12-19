@@ -678,3 +678,89 @@ test("parallel polling: slow vault + failing vault do not disturb dedupe or orde
   assert.equal(r2.lines[0].vault, VAULT_B);
   assert.equal((await runFleet(fleet, path)).notified, 0);
 });
+
+test("deliverWebhook: permanent 4xx is not retried and says so", async () => {
+  for (const status of [400, 401, 403, 404, 410]) {
+    let attempts = 0;
+    await assert.rejects(
+      deliverWebhook("https://example.test/hook", sampleNotification(), {
+        fetchFn: async () => {
+          attempts++;
+          return { ok: false, status, text: async () => "nope" };
+        },
+        retries: 3, delayMs: 1, sleepFn: async () => {},
+      }),
+      new RegExp(`permanent.*HTTP ${status}|HTTP ${status}.*permanent`),
+      `status ${status}`,
+    );
+    assert.equal(attempts, 1, `status ${status} must not be retried`);
+  }
+});
+
+test("deliverWebhook: 429 honors Retry-After (header, Discord body, capped)", async () => {
+  const n = sampleNotification();
+  // Header form (Slack): wait the server-stated 2 s, then succeed.
+  const sleeps = [];
+  let calls = 0;
+  const r = await deliverWebhook("https://hooks.slack.com/services/T/B/x", n, {
+    fetchFn: async () => (++calls === 1
+      ? { ok: false, status: 429, headers: { get: (h) => h === "retry-after" ? "2" : null },
+          text: async () => "rate_limited" }
+      : { ok: true, status: 200, text: async () => "" }),
+    retries: 3, delayMs: 1, sleepFn: async (ms) => sleeps.push(ms),
+  });
+  assert.equal(r.attempts, 2);
+  assert.deepEqual(sleeps, [2000]);
+  // Discord body form: {"retry_after": 1.5} seconds, no header.
+  const sleeps2 = [];
+  let calls2 = 0;
+  await deliverWebhook("https://discord.com/api/webhooks/1/abc", n, {
+    fetchFn: async () => (++calls2 === 1
+      ? { ok: false, status: 429, headers: { get: () => null },
+          text: async () => JSON.stringify({ retry_after: 1.5 }) }
+      : { ok: true, status: 204, text: async () => "" }),
+    retries: 3, delayMs: 1, sleepFn: async (ms) => sleeps2.push(ms),
+  });
+  assert.deepEqual(sleeps2, [1500]);
+  // A hostile/absurd Retry-After is capped, never stalls the watcher.
+  const sleeps3 = [];
+  let calls3 = 0;
+  await deliverWebhook("https://example.test/hook", n, {
+    fetchFn: async () => (++calls3 === 1
+      ? { ok: false, status: 503, headers: { get: () => "3600" },
+          text: async () => "down" }
+      : { ok: true, status: 200, text: async () => "" }),
+    retries: 3, delayMs: 1, sleepFn: async (ms) => sleeps3.push(ms),
+  });
+  assert.deepEqual(sleeps3, [60_000]);
+});
+
+test("deliverWebhook: stable idempotency/event id across retries, per event", async () => {
+  const seen = [];
+  let calls = 0;
+  const fetchFn = async (url, init) => {
+    seen.push(init.headers);
+    return ++calls === 1
+      ? { ok: false, status: 503, text: async () => "down" }
+      : { ok: true, status: 200, text: async () => "" };
+  };
+  const r = await deliverWebhook("https://example.test/hook",
+    sampleNotification(), { fetchFn, retries: 3, delayMs: 1, sleepFn: async () => {} });
+  const expected = `tollgate:${VAULT}:requested:7`;
+  assert.equal(r.eventId, expected);
+  assert.equal(seen.length, 2);
+  for (const h of seen) {
+    assert.equal(h["idempotency-key"], expected);
+    assert.equal(h["x-tollgate-event-id"], expected);
+  }
+  // A different request is a different event id (receiver dedupe key).
+  const other = buildNotification({
+    vault: VAULT, action: "requested", id: 8, to: MERCHANT,
+    amount: 20000000n, expiresLedger: 999, ledger: 100,
+    txHash: "cd".repeat(32), at: null, source: "event",
+  });
+  const r2 = await deliverWebhook("https://example.test/hook", other, {
+    fetchFn: async () => ({ ok: true, status: 200, text: async () => "" }),
+  });
+  assert.equal(r2.eventId, `tollgate:${VAULT}:requested:8`);
+});

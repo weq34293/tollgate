@@ -330,7 +330,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 231 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report, submission/confirmation hardening
+npm test                    # 234 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report, submission/confirmation hardening, webhook delivery semantics
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
                             # (the $(stellar keys secret ...) lines below
                             # need the tollgate-owner/-agent identities the
@@ -577,7 +577,13 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   file (`~/.tollgate/notify-state.json`, `--state` to move it) only after
   delivery succeeds, so a webhook outage retries next poll instead of
   dropping the one notification that matters, and restarts never
-  re-notify. First run seeds from history silently (already-decided
+  re-notify. Transient webhook failures (network, 408/429/5xx) retry
+  with backoff honoring the server's `Retry-After` (header or Discord
+  `retry_after` body, capped at 60 s) under a stable
+  `Idempotency-Key: tollgate:<vault>:<event>:<requestId>` so receivers
+  can dedupe at-least-once re-sends; permanent 4xx (deleted webhook,
+  revoked token, rejected payload) fails fast labelled permanent
+  instead of burning every poll's retries on a config error. First run seeds from history silently (already-decided
   requests are not news) except requests still pending; `--once` polls
   once for cron, `--interval <sec>` runs resident. Live
   proof on the previous approval vault
