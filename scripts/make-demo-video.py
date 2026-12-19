@@ -8,7 +8,8 @@ asserted below), strongest frame first and a conclusion last
 items deleted rather than shrunk (Occam). Numbers/txs are the live
 5-agent fleet from README.md + demo/vaults.json: 9 spends landed,
 7 denials, 1 owner-approved, 0 pending, policy lint 0/0. Re-rendered
-2026-12-19: 213 JS + 67 contract tests, 8 MCP tools, lint+diff,
+2026-12-19: 220 JS + 67 contract tests, 8 MCP tools, lint+diff,
+MCP protocol-consistency audit (notifications never execute, 3880cd8),
 policy-layer adversarial fuzz fixes (c5d3ead),
 payViaFacilitator outcomeUnknown, Coinbase + OpenZeppelin facilitator
 settles (0.5 XLM each, README.md). No users/revenue claimed.
@@ -136,7 +137,8 @@ rows = [("lint", "dead guards + contract-rejected configs,"),
         ("diff", "every guard move labelled weakening /"),
         ("", "tightening — ceiling ratio quantified"),
         ("MCP", "8 tools: lint diff simulate recommend"),
-        ("", "check spend request pending")]
+        ("", "check spend request pending"),
+        ("", "protocol audit: notifications never execute")]
 y = 168
 for a, b in rows:
     if a: d.text((150, y), a, font=MB(34), fill=ACC)
@@ -180,7 +182,7 @@ scenes.append((im, 6))
 im, d = canvas()
 center(d, 180, "Give your agent a budget,", B(64))
 center(d, 265, "not your keys.", B(64), ACC)
-center(d, 385, "213 JS tests  ·  67 contract tests  ·  8 MCP tools", B(38), GRN)
+center(d, 385, "220 JS tests  ·  67 contract tests  ·  8 MCP tools", B(38), GRN)
 center(d, 445, "github.com/weq34293/tollgate", M(36), MUT)
 caption(d, "Tollgate — policy-bound wallets for AI agents.")
 scenes.append((im, 5))

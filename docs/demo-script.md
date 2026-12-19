@@ -19,7 +19,8 @@ Render: `python3 scripts/make-demo-video.py` -> docs/assets/tollgate-demo.mp4
 6. **0:34 Lint + diff + MCP** (7s) — lint catches dead guards and
    contract-rejected configs with the exact effective ceiling; diff labels
    every guard move weakening/tightening with the ceiling ratio; 8 MCP tools
-   (lint/diff/simulate/recommend/check/spend/request/pending).
+   (lint/diff/simulate/recommend/check/spend/request/pending);
+   protocol-consistency audit: notifications never execute.
 7. **0:41 Native x402** (8s) — payViaFacilitator: policy preflight -> /verify
    -> policy re-check -> /settle in one call; an unknown settle outcome is
    flagged outcomeUnknown (reconcile before retrying — no blind double-pay).
