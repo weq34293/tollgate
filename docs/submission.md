@@ -120,8 +120,9 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   denial tx is in the README — plus
   the native x402 evidence txs and bogus-signer `__check_auth` probe.
   Vaults without a guard SKIP, never fake-PASS),
-  `npm test` (201 JS tests), `cd contracts/policy-vault && cargo test`
-  (67 contract tests),
+  `npm test` (201 JS tests), `bash scripts/setup-toolchain.sh` once
+  (official Rust + Stellar CLI; skip if `cargo` is already installed),
+  then `cd contracts/policy-vault && cargo test` (67 contract tests),
   `bash scripts/deploy-native-x402.sh` (fresh native x402 vault:
   settle + #5/#15 auth-layer denials),
   `bash scripts/deploy-approval.sh` (fresh approval vault + full
