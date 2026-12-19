@@ -14,8 +14,10 @@
 //              threshold >= per-tx cap means #5 always beats #15; a
 //              merchant sub-budget >= the window limit means #7
 //              always beats #14), the vault is bricked by an empty
-//              allowlist, or the window budget is unreachable under
-//              the velocity limit. Each warning names the real
+//              allowlist, the window budget is unreachable under
+//              the velocity limit, or every merchant is sub-capped
+//              and the caps sum below the window ceiling. Each
+//              warning names the real
 //              effective ceiling so the owner funds the number they
 //              meant, not the number they typed.
 //
@@ -307,6 +309,7 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
   // Merchant sub-budgets: set_merchant_cap rules (#10 negative,
   // #13 self-dealing) + dead/dormant caps.
   const caps = policy.merchantCaps ?? {};
+  const parsedCaps = new Map(); // merchant -> stroops (valid, > 0)
   if (typeof caps !== "object" || Array.isArray(caps)) {
     add("error", "MERCHANT_CAPS_INVALID", "merchantCaps",
       "merchantCaps must map merchant address to cap XLM",
@@ -323,6 +326,7 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
           "set the merchant cap to an XLM decimal (max 7 decimals)", 10);
         continue;
       }
+      if (v > 0n) parsedCaps.set(merchant, v);
       if (selfDealing.has(merchant))
         add("error", "MERCHANT_CAP_SELF_DEALING", `merchantCaps.${merchant}`,
           `cap set on ${merchant}, which is the owner/agent/vault/token; set_merchant_cap rejects it`,
@@ -359,6 +363,24 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
       add("warning", "WINDOW_BUDGET_UNREACHABLE", "maxTxsPerWindow",
         `velocity caps the window at ${maxTxs} txs x ${fmtStroops(cap)} = ${fmtStroops(velocityCeiling)} XLM, below windowLimit ${fmtStroops(limit)}: the effective per-window ceiling is ${fmtStroops(velocityCeiling)} XLM, not ${fmtStroops(limit)}`,
         "raise maxTxsPerWindow or perTxCap, or lower windowLimit to the ceiling you mean");
+    }
+  }
+
+  // Merchant sub-budgets vs window: when EVERY allowlisted merchant
+  // carries a positive cap, the caps sum is a hard per-window bound —
+  // no merchant can release more than its cap, so the window can
+  // never release more than the sum, however large windowLimit is.
+  // The reported ceiling (the owner's "most I can lose per window"
+  // number) must not overstate it. One uncapped merchant removes
+  // the bound entirely.
+  if (ceiling != null && allowlist.length > 0
+    && allowlist.every((a) => parsedCaps.has(a))) {
+    const capsSum = allowlist.reduce((s, a) => s + parsedCaps.get(a), 0n);
+    if (capsSum < ceiling) {
+      add("warning", "MERCHANT_CAPS_CEILING", "merchantCaps",
+        `every allowlisted merchant is sub-capped and the caps sum to ${fmtStroops(capsSum)} XLM, below the ${fmtStroops(ceiling)} XLM window ceiling: the effective per-window ceiling is ${fmtStroops(capsSum)} XLM, not ${fmtStroops(limit)}`,
+        "raise the merchant caps (or lower windowLimit) if the window budget was meant to be reachable");
+      ceiling = capsSum;
     }
   }
 

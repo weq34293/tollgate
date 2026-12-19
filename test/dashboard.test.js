@@ -65,17 +65,17 @@ test("dashboard: annotateFleet lints every vault and totals the findings", () =>
   const gone = { ...vault(), name: "gone", state: null };
   const data = fleetOf(clean, deadTier, velocity, gone);
   assert.equal(clean.lint.ok, true);
-  assert.equal(clean.lint.warnings, 0);
-  assert.equal(clean.lint.summary.effectiveWindowCeilingStroops, "50000000");
+  assert.equal(clean.lint.warnings, 1); // MERCHANT_CAPS_CEILING
+  assert.equal(clean.lint.summary.effectiveWindowCeilingStroops, "15000000");
   assert.deepEqual(deadTier.lint.findings.map((f) => f.code),
-    ["APPROVAL_TIER_DEAD"]);
+    ["APPROVAL_TIER_DEAD", "MERCHANT_CAPS_CEILING"]);
   assert.deepEqual(velocity.lint.findings.map((f) => f.code),
-    ["WINDOW_BUDGET_UNREACHABLE"]);
-  assert.equal(velocity.lint.summary.effectiveWindowCeilingStroops, "40000000");
+    ["WINDOW_BUDGET_UNREACHABLE", "MERCHANT_CAPS_CEILING"]);
+  assert.equal(velocity.lint.summary.effectiveWindowCeilingStroops, "15000000"); // caps sum binds below velocity
   assert.equal(gone.lint, null);
   assert.equal(gone.currentPolicy, null);
   assert.equal(data.totals.lintErrors, 0);
-  assert.equal(data.totals.lintWarnings, 2);
+  assert.equal(data.totals.lintWarnings, 5);
   // /api/fleet must stay JSON-serializable (no BigInt leaks via lint).
   assert.doesNotThrow(() => JSON.stringify(
     { lint: velocity.lint, currentPolicy: velocity.currentPolicy }));
@@ -87,15 +87,15 @@ test("dashboard: fleet card shows lint result, ceiling and a prefilled preview f
   assert.match(html, /policy lint/);
   assert.match(html, /WINDOW_BUDGET_UNREACHABLE/);
   assert.match(html, /APPROVAL_TIER_DEAD/);
-  assert.match(html, /effective window ceiling <b>4 XLM<\/b>/);
-  assert.match(html, /2 warning\(s\)/);
+  assert.match(html, /effective window ceiling <b>1\.5 XLM<\/b>/);
+  assert.match(html, /3 warning\(s\)/);
   assert.match(html, /<form[^>]*action="\/preview"/);
   assert.match(html, /name="perTxCap"[^>]*value="2"/);
   assert.match(html, /name="windowLimit"[^>]*value="5"/);
   assert.match(html, /name="allowlist"[^>]*>GACW4VKY/);
   const cleanHtml = renderFleetPage(fleetOf(vault()));
-  assert.match(cleanHtml, /policy lint clean/);
-  assert.match(cleanHtml, /effective window ceiling <b>5 XLM<\/b>/);
+  assert.match(cleanHtml, /MERCHANT_CAPS_CEILING/);
+  assert.match(cleanHtml, /effective window ceiling <b>1\.5 XLM<\/b>/);
 });
 
 test("dashboard: preview flags weakening moves and quantifies the ceiling", () => {
@@ -111,9 +111,9 @@ test("dashboard: preview flags weakening moves and quantifies the ceiling", () =
   assert.ok(weak.includes("perTxCap") && weak.includes("windowLimit")
     && weak.includes("approvalThreshold") && weak.includes("allowlist"),
     weak.join());
-  assert.equal(r.diff.ceiling.oldXlm, "5");
+  assert.equal(r.diff.ceiling.oldXlm, "1.5"); // sole merchant capped
   assert.equal(r.diff.ceiling.newXlm, "20");
-  assert.equal(r.diff.ceiling.ratio, 4);
+  assert.ok(Math.abs(r.diff.ceiling.ratio - 20 / 1.5) < 0.01);
   // Untouched fields carry over from the live policy, incl. sub-budgets.
   assert.equal(r.proposed.windowLedgers, 17280);
   assert.deepEqual(r.proposed.merchantCaps, { [M]: "1.5" });
@@ -128,7 +128,7 @@ test("dashboard: preview of pure tightening is safe without review", () => {
   assert.ok(r.diff.changes.length >= 3);
   assert.ok(r.diff.changes.every((c) => c.direction === "tightening"));
   assert.equal(r.diff.verdict.safeWithoutReview, true);
-  assert.equal(r.lint.warnings, 0);
+  assert.equal(r.lint.warnings, 1); // caps ceiling survives tightening
 });
 
 test("dashboard: invalid proposal fails closed and shows proposed lint errors", () => {
@@ -185,7 +185,7 @@ test("dashboard: routes serve fleet JSON with lint, preview JSON, and 404s", () 
   assert.equal(prev.status, 200);
   const pj = JSON.parse(prev.body);
   assert.equal(pj.diff.verdict.safeWithoutReview, false);
-  assert.equal(pj.diff.ceiling.ratio, 4);
+  assert.equal(pj.diff.ceiling.ratio, 1); // caps sum binds: window raise alone moves nothing
   assert.equal(pj.lint.ok, true);
 
   const page = routeRequest(`/preview?vault=${VAULT}&perTxCap=4`, data);

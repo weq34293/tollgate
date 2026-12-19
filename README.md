@@ -314,7 +314,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 200 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report
+npm test                    # 201 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
 TOLLGATE_OWNER_SECRET=$(stellar keys secret tollgate-owner) npm run ttl-keeper
                             # extend due entries (~7d left -> ~30d) and
@@ -338,8 +338,9 @@ npm run report -- --format csv --out audit.csv  # owner audit export: spends/den
 npm run lint -- examples/policy.json # policy linter: contract-rejected configs (#10/#12/#13)
                             # are errors; dead guards (approval threshold >=
                             # per-tx cap, merchant cap >= window limit),
-                            # empty-allowlist brick and velocity-unreachable
-                            # budgets warn with the real effective ceiling
+                            # empty-allowlist brick, velocity-unreachable budgets
+                            # and all-merchants-sub-capped caps-sum ceilings
+                            # warn with the real effective ceiling
                             # (--strict fails on warnings, --json for CI)
 npm run mcp                 # MCP stdio server, 8 tools (lint/diff/simulate/recommend/check/spend/request/pending)
 npm run notify -- --once    # approval notifier: one poll of the live vault
@@ -474,8 +475,11 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   (#10/#12/#13) are errors before a deploy tx is spent, and guards that
   can never fire (approval threshold >= per-tx cap, so #5 always beats
   #15; merchant sub-budget >= window limit, so #7 always beats #14),
-  an empty-allowlist brick, and a window budget unreachable under the
-  velocity limit warn with the real effective ceiling in exact stroops.
+  an empty-allowlist brick, a window budget unreachable under the
+  velocity limit, and an all-merchants-sub-capped policy whose caps
+  sum below the window ceiling warn with the real effective ceiling
+  in exact stroops (the ceiling never overstates what a window can
+  release).
   Every address field (owner/agent/vault/token/allowlist/merchant-cap
   keys) gets full StrKey validation — base32 + CRC16 checksum + type
   per field (vault/token must be contracts; a secret seed or a typo'd

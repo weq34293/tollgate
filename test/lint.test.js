@@ -19,7 +19,7 @@ const MUXED = "MACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QAAAAAAAAAAAF
 const good = {
   perTxCap: "2", windowLimit: "5", windowLedgers: 17280,
   maxTxsPerWindow: 20, approvalThreshold: "1",
-  allowlist: [M], merchantCaps: { [M]: "1.5" },
+  allowlist: [M, M2], merchantCaps: { [M]: "1.5" }, // M2 uncapped: window ceiling binds
   owner: OWNER, agent: AGENT,
 };
 const codes = (r, sev) => r.findings.filter((f) => !sev || f.severity === sev).map((f) => f.code);
@@ -30,7 +30,7 @@ test("lint: a sound policy passes clean with exact stroop summary", () => {
   assert.deepEqual(r.findings, []);
   assert.equal(r.summary.perTxCapStroops, "20000000");
   assert.equal(r.summary.windowLimitStroops, "50000000");
-  assert.equal(r.summary.allowlistSize, 1);
+  assert.equal(r.summary.allowlistSize, 2);
 });
 
 test("lint: constructor-rejected policies are errors naming on-chain #10", () => {
@@ -99,7 +99,7 @@ test("lint: dead guards warn — approval tier and merchant sub-budget that can 
   assert.ok(codes(lintPolicy({ ...good, merchantCaps: { [AGENT]: "1" } }), "error")
     .includes("MERCHANT_CAP_SELF_DEALING"));
   // cap for a merchant not allowlisted: legal pre-config, but dormant.
-  assert.ok(codes(lintPolicy({ ...good, merchantCaps: { [M2]: "1" } }), "warning")
+  assert.ok(codes(lintPolicy({ ...good, merchantCaps: { [CONTRACT_MERCHANT]: "1" } }), "warning")
     .includes("MERCHANT_CAP_NOT_ALLOWLISTED"));
 });
 
@@ -112,6 +112,29 @@ test("lint: unreachable window budget under velocity warns with the real ceiling
   const ok = lintPolicy({ ...good, maxTxsPerWindow: 3 });
   assert.ok(!codes(ok).includes("WINDOW_BUDGET_UNREACHABLE"));
   assert.equal(ok.summary.effectiveWindowCeilingStroops, "50000000");
+});
+
+test("lint: merchant sub-budgets bound the effective ceiling when every merchant is capped", () => {
+  // sole merchant capped at 1.5, windowLimit 5 — the window can
+  // never release more than 1.5, so the ceiling must say 1.5, not 5.
+  const r = lintPolicy({ ...good, allowlist: [M] });
+  const f = r.findings.find((x) => x.code === "MERCHANT_CAPS_CEILING");
+  assert.ok(f && f.severity === "warning");
+  assert.match(f.message, /1\.5/);
+  assert.equal(r.summary.effectiveWindowCeilingStroops, "15000000");
+  // Two capped merchants: ceiling is the sum of the caps.
+  const two = lintPolicy({ ...good, allowlist: [M, M2],
+    merchantCaps: { [M]: "1.5", [M2]: "2" } });
+  assert.equal(two.summary.effectiveWindowCeilingStroops, "35000000");
+  // One uncapped merchant can still eat the whole window: no bound.
+  const uncapped = lintPolicy({ ...good, allowlist: [M, M2] });
+  assert.ok(!codes(uncapped).includes("MERCHANT_CAPS_CEILING"));
+  assert.equal(uncapped.summary.effectiveWindowCeilingStroops, "50000000");
+  // Caps summing past the window limit do not bind below it.
+  const roomy = lintPolicy({ ...good, allowlist: [M, M2],
+    merchantCaps: { [M]: "3", [M2]: "3" } });
+  assert.ok(!codes(roomy).includes("MERCHANT_CAPS_CEILING"));
+  assert.equal(roomy.summary.effectiveWindowCeilingStroops, "50000000");
 });
 
 test("lint: balance below per-tx cap / zero balance warns; garbage policy throws", () => {

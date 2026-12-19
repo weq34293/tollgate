@@ -10,11 +10,12 @@ import { callTool, TOOLS } from "../src/mcp.js";
 const M = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
 const M2 = "GA34XXDFDSHABHFHHLQJPZM5MG23YKKRII27SOQDAGN3G7FXQUJ6EX6S";
 const OWNER = "GDXGSGD7I4OGKKDHO4JVKEFXEHDA2UVDOVBBXDUBBIZSZGTNDOP3L62Q";
+const M3 = "GDYCF6VBK3AMVCJBFDGN2XJNHAXEJVTMPMOU5IBMRSCKZTD22EJ7ZDJF"; // capped-agent from demo/vaults.json
 const AGENT = "GB5U5BMVE5XHB4MNKROKRQ2Q3L7IMRABEGRMSHHFAYEWMOQKDQGCMEFK";
 const base = {
   perTxCap: "2", windowLimit: "5", windowLedgers: 17280,
   maxTxsPerWindow: 20, approvalThreshold: "1",
-  allowlist: [M], merchantCaps: { [M]: "1.5" },
+  allowlist: [M, M2], merchantCaps: { [M]: "1.5" }, // M2 uncapped
   expiresLedger: 100000, owner: OWNER, agent: AGENT,
 };
 const dirs = (r) => r.changes.map((c) => `${c.field}:${c.direction}`);
@@ -74,10 +75,10 @@ test("diff: mixed changes report both directions, worst weakening named", () => 
 });
 
 test("diff: allowlist add weakens, remove tightens, per address", () => {
-  const added = diffPolicies(base, { ...base, allowlist: [M, M2] });
+  const added = diffPolicies(base, { ...base, allowlist: [M, M2, M3] });
   assert.deepEqual(dirs(added), ["allowlist:weakening"]);
-  assert.match(added.changes[0].detail, new RegExp(M2));
-  const removed = diffPolicies({ ...base, allowlist: [M, M2] }, base);
+  assert.match(added.changes[0].detail, new RegExp(M3));
+  const removed = diffPolicies({ ...base, allowlist: [M, M2, M3] }, base);
   assert.deepEqual(dirs(removed), ["allowlist:tightening"]);
 });
 
@@ -122,10 +123,10 @@ test("diff: expiry extension/removal weakens; window shortening weakens", () => 
 });
 
 test("diff: owner/agent identity change is weakening, never silent", () => {
-  const r = diffPolicies(base, { ...base, agent: M2 });
+  const r = diffPolicies(base, { ...base, agent: M3 });
   assert.deepEqual(dirs(r), ["agent:weakening"]);
   assert.equal(r.verdict.safeWithoutReview, false);
-  const r2 = diffPolicies(base, { ...base, owner: M2 });
+  const r2 = diffPolicies(base, { ...base, owner: M3 });
   assert.equal(r2.verdict.worst.field, "owner");
 });
 

@@ -120,7 +120,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   denial tx is in the README — plus
   the native x402 evidence txs and bogus-signer `__check_auth` probe.
   Vaults without a guard SKIP, never fake-PASS),
-  `npm test` (200 JS tests), `cd contracts/policy-vault && cargo test`
+  `npm test` (201 JS tests), `cd contracts/policy-vault && cargo test`
   (67 contract tests),
   `bash scripts/deploy-native-x402.sh` (fresh native x402 vault:
   settle + #5/#15 auth-layer denials),
@@ -133,7 +133,8 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   `npm run lint -- examples/policy.json` (policy linter: contract-rejected
   configs are errors; dead guards — approval threshold >= per-tx cap,
   merchant sub-budget >= window limit — empty-allowlist brick and
-  velocity-unreachable budgets warn with the real effective ceiling;
+  velocity-unreachable budgets and all-merchants-sub-capped caps-sum
+  ceilings warn with the real effective ceiling (never overstated);
   every address field gets full StrKey checksum/type validation),
   `npm run diff -- examples/policy.json examples/policy-proposed.json` (policy diff: every guard move
   labelled weakening/tightening/neutral — approval-tier removal or
@@ -214,7 +215,7 @@ parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
 key rotation, native x402 `__check_auth` payer), 67 contract
-tests + 200 JS tests (incl. MCP server, policy linter + policy diff + dashboard lint/diff preview, owner audit report export, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder + facilitator buyer path), exact stroops
+tests + 201 JS tests (incl. MCP server, policy linter + policy diff + dashboard lint/diff preview, owner audit report export, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder + facilitator buyer path), exact stroops
 conversion, zero-dependency dashboard/MCP server, reproducible
 toolchain script, SECURITY.md trust model, honest comparison table
 (docs/COMPARISON.md) incl. where Tollgate is behind, honest notes on
@@ -274,4 +275,4 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
 - [x] Demo video re-rendered 2026-12-19 (60s): live 5-agent fleet
       (9 spends, 7 denials, lint 0/0), lint+diff, 8 MCP tools,
       payViaFacilitator outcomeUnknown, Coinbase + OpenZeppelin
-      facilitator settles, 200 JS / 67 contract tests.
+      facilitator settles, 201 JS / 67 contract tests.
