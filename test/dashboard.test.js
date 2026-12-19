@@ -320,3 +320,21 @@ test("dashboard: muxed identity warns; allowlist removal tightens, bad entry fai
   assert.ok(muxedList.diff.changes.some((c) => c.field === "allowlist"
     && c.direction === "weakening"));
 });
+
+test("dashboard: malformed indexer state fails closed (null), never throws", () => {
+  for (const v of [
+    { state: { policy: {} } },
+    { state: { policy: { per_tx_cap: "abc", window_limit: 1n, window_ledgers: 1 } } },
+    { name: "x", contractId: VAULT, asset: "XLM",
+      state: { policy: { per_tx_cap: 1n, window_limit: 2n, window_ledgers: 1,
+        owner: OWNER, agent: AGENT, token: TOKEN },
+        allowlist: "not-an-array", merchantCaps: {}, balance: 0n } },
+    { name: "x", contractId: VAULT, asset: "XLM",
+      state: { policy: { per_tx_cap: 1n, window_limit: 2n, window_ledgers: 1,
+        owner: OWNER, agent: AGENT, token: TOKEN },
+        allowlist: [], merchantCaps: { [M]: "zz" }, balance: 0n } },
+  ]) {
+    assert.equal(policyFromState(v), null);
+    assert.equal(buildPreview(v, {}), null);
+  }
+});

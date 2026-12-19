@@ -46,20 +46,30 @@ async function fleet() {
 export function policyFromState(v) {
   const p = v?.state?.policy;
   if (!p) return null;
-  return {
-    perTxCap: fmtStroops(p.per_tx_cap),
-    windowLimit: fmtStroops(p.window_limit),
-    windowLedgers: Number(p.window_ledgers),
-    maxTxsPerWindow: Number(p.max_txs_per_window ?? 0),
-    approvalThreshold: fmtStroops(p.approval_threshold ?? 0n),
-    expiresLedger: Number(p.expires_ledger ?? 0),
-    allowlist: [...(v.state.allowlist ?? [])],
-    merchantCaps: Object.fromEntries(
-      Object.entries(v.state.merchantCaps ?? {})
-        .map(([merchant, cap]) => [merchant, fmtStroops(cap)])),
-    balance: fmtStroops(v.state.balance ?? 0n),
-    owner: p.owner, agent: p.agent, vault: v.contractId, token: p.token,
-  };
+  // Malformed indexer state (missing/non-BigInt amounts, allowlist
+  // not an array, merchantCaps not a map) is "state unavailable",
+  // never an uncaught throw that 500s the whole fleet page.
+  try {
+    const allowlist = v.state.allowlist ?? [];
+    const merchantCaps = v.state.merchantCaps ?? {};
+    if (!Array.isArray(allowlist)
+        || typeof merchantCaps !== "object" || Array.isArray(merchantCaps))
+      return null;
+    return {
+      perTxCap: fmtStroops(p.per_tx_cap),
+      windowLimit: fmtStroops(p.window_limit),
+      windowLedgers: Number(p.window_ledgers),
+      maxTxsPerWindow: Number(p.max_txs_per_window ?? 0),
+      approvalThreshold: fmtStroops(p.approval_threshold ?? 0n),
+      expiresLedger: Number(p.expires_ledger ?? 0),
+      allowlist: [...allowlist],
+      merchantCaps: Object.fromEntries(
+        Object.entries(merchantCaps)
+          .map(([merchant, cap]) => [merchant, fmtStroops(cap)])),
+      balance: fmtStroops(v.state.balance ?? 0n),
+      owner: p.owner, agent: p.agent, vault: v.contractId, token: p.token,
+    };
+  } catch { return null; }
 }
 
 /** Attach currentPolicy + lint to every vault; total the findings. */

@@ -31,7 +31,7 @@
 // instead of throwing or, worse, reporting a clean diff.
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { lintPolicy, parseStroops, fmtStroops } from "./lint.js";
+import { lintPolicy, parseStroops, fmtStroops, showValue } from "./lint.js";
 
 const KNOWN = new Set(["perTxCap", "windowLimit", "windowLedgers",
   "maxTxsPerWindow", "approvalThreshold", "allowlist", "merchantCaps",
@@ -180,7 +180,10 @@ export function diffPolicies(oldPolicy, newPolicy) {
     else {
       const up = n.approvalThreshold > o.approvalThreshold;
       const dies = live(o) && !live(n);
-      add("approvalThreshold", up ? "weakening" : "tightening",
+      // Tier death is weakening whichever way the threshold moved:
+      // lowering it while lowering perTxCap further still kills the
+      // tier, and must not hide inside two "tightening" changes.
+      add("approvalThreshold", up || dies ? "weakening" : "tightening",
         `approvalThreshold ${fmtStroops(o.approvalThreshold)} -> ` +
         `${fmtStroops(n.approvalThreshold)} XLM` +
         (dies ? ": at/above perTxCap the tier is dead — #5 PER_TX_CAP_EXCEEDED " +
@@ -251,9 +254,24 @@ export function diffPolicies(oldPolicy, newPolicy) {
     add("balance", "neutral",
       `balance ${o.balance == null ? "(unset)" : fmtStroops(o.balance)} -> ` +
       `${n.balance == null ? "(unset)" : fmtStroops(n.balance)} XLM (funding, not a guard)`);
+  // startLedger is simulate.js's window anchor, not an on-chain
+  // guard — but a change must never diff as "unchanged": the owner
+  // may believe they moved the window. Flag for review.
+  if (oldPolicy.startLedger !== newPolicy.startLedger)
+    add("startLedger", "neutral",
+      `startLedger ${showValue(oldPolicy.startLedger ?? null)} -> ` +
+      `${showValue(newPolicy.startLedger ?? null)}: window anchor ` +
+      `(simulate-only, not an on-chain guard) — review manually`, 0,
+      { needsReview: true });
+  // Unknown fields: JSON-compare, but BigInt/circular values make
+  // JSON.stringify throw — treat uncomparable as changed (review),
+  // never as an uncaught exception or a silent pass.
+  const sameField = (a, b) => {
+    try { return JSON.stringify(a) === JSON.stringify(b); }
+    catch { return false; }
+  };
   for (const k of new Set([...Object.keys(oldPolicy), ...Object.keys(newPolicy)]))
-    if (!KNOWN.has(k)
-        && JSON.stringify(oldPolicy[k]) !== JSON.stringify(newPolicy[k]))
+    if (!KNOWN.has(k) && !sameField(oldPolicy[k], newPolicy[k]))
       add(k, "neutral", `${k} changed (unknown field, not assessed)`, 0,
         { needsReview: true });
 

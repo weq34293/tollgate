@@ -130,6 +130,15 @@ export function checkStrKey(value) {
   return { kind: type.kind };
 }
 
+// Render an untrusted field value for a finding message. Plain
+// JSON.stringify throws on BigInt / circular values, which would
+// turn a fail-closed lint error into an uncaught exception for
+// JS-API callers (JSON inputs cannot carry those, direct calls can).
+export const showValue = (v) => {
+  try { return JSON.stringify(v) ?? String(v); }
+  catch { return String(v); }
+};
+
 export const fmtStroops = (stroops) => {
   const v = BigInt(stroops);
   const sign = v < 0n ? "-" : "";
@@ -171,13 +180,13 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
       || (r.kind && r.kind !== "muxed" && !kinds.includes(r.kind));
     if (!wrongType && (r.error === "format" || r.error === "checksum")) {
       add("error", "ADDRESS_INVALID", field,
-        `${field} ${JSON.stringify(value)} is not a valid Stellar address (${r.error === "checksum" ? "StrKey checksum mismatch — likely a typo" : "not canonical base32 StrKey of the right length"})`,
+        `${field} ${showValue(value)} is not a valid Stellar address (${r.error === "checksum" ? "StrKey checksum mismatch — likely a typo" : "not canonical base32 StrKey of the right length"})`,
         `paste the exact ${expectLabel} address; a typo'd address deploys fine and then never matches a real payee`);
     } else if (wrongType) {
       add("error", "ADDRESS_WRONG_TYPE", field,
         r.kind === "secret"
           ? `${field} is a secret seed (S...), not an address — never put a secret in a policy`
-          : `${field} ${JSON.stringify(value)} is ${r.kind ? `${r.kind === "account" ? "an" : "a"} ${r.kind} StrKey` : "an unrecognised StrKey type"}, but this field needs ${expectLabel}`,
+          : `${field} ${showValue(value)} is ${r.kind ? `${r.kind === "account" ? "an" : "a"} ${r.kind} StrKey` : "an unrecognised StrKey type"}, but this field needs ${expectLabel}`,
         `use a ${expectLabel} address for ${field}`);
     } else if (r.kind === "muxed") {
       add("warning", "ADDRESS_MUXED", field,
@@ -234,17 +243,17 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
   const windowLedgers = policy.windowLedgers;
   if (!Number.isInteger(windowLedgers) || windowLedgers < 1 || windowLedgers > U32_MAX)
     add("error", "WINDOW_LEDGERS_INVALID", "windowLedgers",
-      `windowLedgers ${JSON.stringify(windowLedgers)} is not a positive u32; the constructor rejects window_ledgers == 0`,
+      `windowLedgers ${showValue(windowLedgers)} is not a positive u32; the constructor rejects window_ledgers == 0`,
       "set windowLedgers to the window length in ledgers (~17280/day)", 10);
   const maxTxs = policy.maxTxsPerWindow ?? 0;
   if (!Number.isInteger(maxTxs) || maxTxs < 0 || maxTxs > U32_MAX)
     add("error", "MAX_TXS_INVALID", "maxTxsPerWindow",
-      `maxTxsPerWindow ${JSON.stringify(policy.maxTxsPerWindow)} is not a u32 (0 = no velocity limit)`,
+      `maxTxsPerWindow ${showValue(policy.maxTxsPerWindow)} is not a u32 (0 = no velocity limit)`,
       "set maxTxsPerWindow to a non-negative integer (0 = unlimited)", 10);
   const expires = policy.expiresLedger ?? 0;
   if (!Number.isInteger(expires) || expires < 0 || expires > U32_MAX)
     add("error", "EXPIRES_LEDGER_INVALID", "expiresLedger",
-      `expiresLedger ${JSON.stringify(policy.expiresLedger)} is not a u32 (0 = never expires)`,
+      `expiresLedger ${showValue(policy.expiresLedger)} is not a u32 (0 = never expires)`,
       "set expiresLedger to a ledger sequence or 0", 10);
   else if (expires !== 0 && currentLedger != null && expires <= currentLedger)
     add("error", "ALREADY_EXPIRED", "expiresLedger",
@@ -326,6 +335,15 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
           "set the merchant cap to an XLM decimal (max 7 decimals)", 10);
         continue;
       }
+      // set_merchant_cap takes an i128, same bound amount() enforces
+      // on the scalar fields: past it the cap can never be deployed,
+      // so it is an error, not a dead-cap warning.
+      if (v > I128_MAX) {
+        add("error", "AMOUNT_NOT_IN_STROOPS", `merchantCaps.${merchant}`,
+          `merchantCaps.${merchant}: outside i128 range`,
+          "set the merchant cap to an XLM decimal (max 7 decimals)", 10);
+        continue;
+      }
       if (v > 0n) parsedCaps.set(merchant, v);
       if (selfDealing.has(merchant))
         add("error", "MERCHANT_CAP_SELF_DEALING", `merchantCaps.${merchant}`,
@@ -383,6 +401,12 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
       ceiling = capsSum;
     }
   }
+
+  // Empty allowlist is default-deny: no spend can land, so the
+  // effective ceiling is 0, not windowLimit. (Reporting windowLimit
+  // here made emptying the allowlist look like a ceiling *raise* in
+  // diff.js whenever merchant caps had bound the old ceiling.)
+  if (ceiling != null && allowlist.length === 0) ceiling = 0n;
 
   if (balance != null && cap != null && balance === 0n)
     add("warning", "BALANCE_ZERO", "balance",

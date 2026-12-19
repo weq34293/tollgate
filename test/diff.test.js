@@ -37,7 +37,9 @@ test("diff: pure tightening is safe without review", () => {
   assert.equal(r.verdict.level, "tightening");
   assert.equal(r.verdict.safeWithoutReview, true);
   assert.equal(r.ceiling.oldStroops, "50000000");
-  assert.equal(r.ceiling.newStroops, "30000000");
+  // allowlist emptied => default-deny, effective ceiling 0 (not the
+  // 3 XLM windowLimit: nothing can be released at all)
+  assert.equal(r.ceiling.newStroops, "0");
   assert.ok(r.ceiling.ratio < 1);
 });
 
@@ -174,4 +176,49 @@ test("diff: MCP tollgate_diff is the eighth, offline tool", async () => {
   assert.equal(r.structuredContent.verdict.level, "weakening");
   const bad = await callTool("tollgate_diff", { oldPolicy: null, newPolicy: base });
   assert.equal(bad.structuredContent.ok, false); // fail-closed, not a crash
+});
+
+test("diff: approval tier killed by lowering cap AND threshold is weakening", () => {
+  // threshold 8 -> 6 looks like tightening, but cap 10 -> 5 crosses
+  // under it: the tier dies (#5 beats #15). Reporting this as pure
+  // tightening / safe-without-review was a fail-open.
+  const o = { perTxCap: "10", windowLimit: "100", windowLedgers: 17280,
+    approvalThreshold: "8", allowlist: [M] };
+  const n = { ...o, perTxCap: "5", approvalThreshold: "6" };
+  const r = diffPolicies(o, n);
+  assert.equal(r.ok, true);
+  assert.ok(r.changes.some((c) => c.field === "approvalThreshold"
+    && c.direction === "weakening"), dirs(r).join());
+  assert.equal(r.verdict.safeWithoutReview, false);
+});
+
+test("diff: startLedger change is never silent (needs review)", () => {
+  const r = diffPolicies({ ...base, startLedger: 100 },
+    { ...base, startLedger: 999999 });
+  assert.equal(r.ok, true);
+  assert.ok(r.changes.some((c) => c.field === "startLedger"
+    && c.needsReview), dirs(r).join());
+  assert.equal(r.verdict.safeWithoutReview, false);
+});
+
+test("diff: BigInt / circular unknown fields fail closed, never throw", () => {
+  const circ = { ...base }; circ.self = circ;
+  for (const [o, n] of [
+    [{ ...base, x: 10n }, { ...base, x: 11n }],
+    [{ ...base, x: 10n }, { ...base, x: 10n }],
+    [circ, { ...base }],
+    [{ ...base, windowLedgers: 10n }, base],
+  ]) {
+    const r = diffPolicies(o, n);
+    assert.equal(r.verdict.safeWithoutReview, false);
+  }
+});
+
+test("diff: emptying the allowlist cannot raise the effective ceiling", () => {
+  const o = { perTxCap: "10", windowLimit: "100", windowLedgers: 17280,
+    allowlist: [M], merchantCaps: { [M]: "10" } };
+  const r = diffPolicies(o, { ...o, allowlist: [] });
+  assert.equal(r.ok, true);
+  assert.equal(r.ceiling.oldXlm, "10");
+  assert.equal(r.ceiling.newXlm, "0"); // default-deny releases nothing
 });

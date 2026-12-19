@@ -239,3 +239,29 @@ test("lint: muxed M... merchant warns (identity mismatch risk), bad-checksum mux
   assert.ok(codes(lintPolicy({ ...good, allowlist: [bad], merchantCaps: {} }), "error")
     .includes("ADDRESS_INVALID"));
 });
+
+test("lint: merchant cap beyond i128 is an error, not a dead-cap warning", () => {
+  // set_merchant_cap takes an i128; a cap past i128 max can never be
+  // deployed, so lint must not call the policy ok (amount fields
+  // already enforce this — merchantCaps was the one gap).
+  const r = lintPolicy({ ...good, merchantCaps: { [M]: "1e40" } });
+  assert.equal(r.ok, false);
+  assert.ok(r.findings.some((f) => f.severity === "error"
+    && f.field === `merchantCaps.${M}`), JSON.stringify(r.findings));
+});
+
+test("lint: empty allowlist effective ceiling is 0 (default-deny releases nothing)", () => {
+  const r = lintPolicy({ ...good, allowlist: [], merchantCaps: {} });
+  assert.equal(r.summary.effectiveWindowCeilingStroops, "0");
+  assert.ok(codes(r, "warning").includes("ALLOWLIST_EMPTY"));
+});
+
+test("lint: BigInt / circular field values fail closed, never throw", () => {
+  for (const patch of [{ windowLedgers: 10n }, { maxTxsPerWindow: 10n },
+    { expiresLedger: 10n }, { owner: 10n }, { agent: {} }]) {
+    const r = lintPolicy({ ...good, ...patch });
+    assert.equal(r.ok, false, JSON.stringify(Object.keys(patch)));
+  }
+  const circ = { ...good }; circ.self = circ;
+  assert.equal(lintPolicy({ ...circ, windowLedgers: circ }).ok, false);
+});
