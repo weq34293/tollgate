@@ -314,7 +314,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 201 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report
+npm test                    # 204 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
 TOLLGATE_OWNER_SECRET=$(stellar keys secret tollgate-owner) npm run ttl-keeper
                             # extend due entries (~7d left -> ~30d) and

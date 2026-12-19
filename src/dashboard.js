@@ -80,10 +80,15 @@ export function annotateFleet(data) {
  * Preview a proposed policy change against the vault's live policy.
  * `params` is URLSearchParams (or a plain object) with any of
  * perTxCap/windowLimit/approvalThreshold/windowLedgers/
- * maxTxsPerWindow/expiresLedger/allowlist/merchantCaps; absent
- * fields carry over unchanged, as does identity (owner/agent/token
- * rotation is not a spend-guard edit — preview it with
- * `npm run diff`). merchantCaps is one `address cap` per line
+ * maxTxsPerWindow/expiresLedger/allowlist/merchantCaps/owner/agent;
+ * absent fields carry over unchanged (vault/token identity is not
+ * editable here — a different vault/asset is a different policy, not
+ * an edit). Owner/agent rotation previews through diff.js as
+ * weakening (trust-boundary change, scores 100/80); clearing either
+ * identity field, a malformed StrKey, identity collapse, or a new
+ * identity that is allowlisted fails closed via lint/diff — the
+ * empty/garbage value is kept, never silently carried over.
+ * merchantCaps is one `address cap` per line
  * (`=`, `,` or whitespace between); an empty value removes every
  * sub-budget. Clearing a guard field means removing the guard (0),
  * so the diff labels it weakening instead of hiding it behind a
@@ -107,6 +112,8 @@ export function buildPreview(v, params) {
   for (const f of ["windowLedgers", "maxTxsPerWindow", "expiresLedger"])
     if (get(f) != null)
       proposed[f] = String(get(f)).trim() === "" ? 0 : Number(get(f));
+  for (const f of ["owner", "agent"])
+    if (get(f) != null) proposed[f] = String(get(f)).trim();
   if (get("allowlist") != null)
     proposed.allowlist = String(get("allowlist"))
       .split(/[\n,]+/).map((a) => a.trim()).filter(Boolean);
@@ -172,9 +179,11 @@ function lintSection(v) {
   <p><label>merchant sub-budgets (one <code>address cap</code> per line, cap in ${esc(v.asset)})<br>
   <textarea name="merchantCaps" rows="3" cols="60">${esc(Object.entries(current.merchantCaps)
     .map(([merchant, cap]) => `${merchant} ${cap}`).join("\n"))}</textarea></label></p>
-  <p class=hint>Owner/agent identity carries over unchanged (preview rotation with
-  <code>npm run diff</code>). Clearing a guard field — or a sub-budget line — previews
-  removing it, and the diff labels that weakening.</p>
+  <p><label>owner <input name="owner" value="${esc(current.owner ?? "")}" size="60"></label></p>
+  <p><label>agent <input name="agent" value="${esc(current.agent ?? "")}" size="60"></label></p>
+  <p class=hint>Changing owner/agent previews a trust-boundary rotation and the diff
+  labels it weakening; clearing either fails closed. Clearing a guard field — or a
+  sub-budget line — previews removing it, also weakening.</p>
   <p><button type="submit">Preview diff</button></p>
   </form></details>
   </div>`;

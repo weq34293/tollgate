@@ -25,4 +25,4 @@ Render: `python3 scripts/make-demo-video.py` -> docs/assets/tollgate-demo.mp4
    flagged outcomeUnknown (reconcile before retrying — no blind double-pay).
    Coinbase and OpenZeppelin facilitators each settled 0.5 XLM through the vault.
 8. **0:55 Close** (5s) — "Give your agent a budget, not your keys.
-   201 JS tests, 67 contract tests."
+   204 JS tests, 67 contract tests."

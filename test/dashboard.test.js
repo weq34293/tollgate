@@ -246,3 +246,77 @@ test("dashboard: /api/preview accepts merchantCaps and reports weakening", () =>
   assert.ok(pj.diff.changes.some((c) => c.field === `merchantCaps.${M}`
     && c.direction === "weakening"));
 });
+
+const NEW_AGENT = M2; // valid G... distinct from owner/agent/vault/token
+const MUXED = "MACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QAAAAAAAAAAAFLBZ2";
+
+test("dashboard: owner/agent identity editable in preview form, rotation is weakening", () => {
+  const html = renderFleetPage(fleetOf(vault()));
+  assert.match(html, new RegExp(`name="owner"[^>]*value="${OWNER}"`));
+  assert.match(html, new RegExp(`name="agent"[^>]*value="${AGENT}"`));
+  assert.doesNotMatch(html, /identity carries over unchanged/);
+  const rotated = buildPreview(vault(), new URLSearchParams({ agent: NEW_AGENT }));
+  assert.equal(rotated.proposed.agent, NEW_AGENT);
+  assert.equal(rotated.diff.ok, true);
+  assert.deepEqual(rotated.diff.changes.map((c) => [c.field, c.direction]),
+    [["agent", "weakening"]]);
+  assert.equal(rotated.diff.verdict.safeWithoutReview, false);
+  assert.equal(rotated.diff.verdict.worst.score, 80);
+  const transferred = buildPreview(vault(), new URLSearchParams({ owner: NEW_AGENT }));
+  assert.deepEqual(transferred.diff.changes.map((c) => [c.field, c.direction]),
+    [["owner", "weakening"]]);
+  assert.equal(transferred.diff.verdict.worst.score, 100);
+  // Untouched identity (absent or resubmitted verbatim) is no change.
+  assert.equal(buildPreview(vault(), new URLSearchParams({})).diff.changes.length, 0);
+  assert.equal(buildPreview(vault(), new URLSearchParams(
+    { owner: OWNER, agent: AGENT })).diff.changes.length, 0);
+  const data = fleetOf(vault());
+  const prev = routeRequest(
+    `/api/preview?vault=${VAULT}&agent=${NEW_AGENT}`, data);
+  const pj = JSON.parse(prev.body);
+  assert.equal(pj.proposed.agent, NEW_AGENT);
+  assert.ok(pj.diff.changes.some((c) => c.field === "agent"
+    && c.direction === "weakening"));
+});
+
+test("dashboard: malformed/empty/collapsed/self-dealing identity fails closed", () => {
+  for (const params of [
+    { agent: "not-an-address" }, { agent: "" }, { owner: "  " },
+    { agent: OWNER }, // identity collapse with owner
+    { agent: M }, // new agent is allowlisted: self-dealing
+    { owner: AGENT },
+  ]) {
+    const r = buildPreview(vault(), new URLSearchParams(params));
+    assert.equal(r.diff.ok, false, JSON.stringify(params));
+    assert.equal(r.diff.verdict.level, "invalid", JSON.stringify(params));
+    assert.equal(r.diff.verdict.safeWithoutReview, false, JSON.stringify(params));
+    assert.ok(r.lint.errors >= 1, JSON.stringify(params));
+  }
+  const xss = buildPreview(vault(), new URLSearchParams({
+    agent: "<script>alert(1)</script>" }));
+  const html = renderPreviewPage(xss);
+  assert.ok(!html.includes("<script>alert(1)</script>"), "raw script leaked");
+  assert.match(html, /&lt;script&gt;/);
+});
+
+test("dashboard: muxed identity warns; allowlist removal tightens, bad entry fails closed", () => {
+  const muxed = buildPreview(vault(), new URLSearchParams({ agent: MUXED }));
+  assert.ok(muxed.lint.findings.some((f) => f.code === "ADDRESS_MUXED"
+    && f.severity === "warning"));
+  assert.equal(muxed.diff.ok, true); // warning only, rotation still weakening
+  assert.deepEqual(muxed.diff.changes.map((c) => [c.field, c.direction]),
+    [["agent", "weakening"]]);
+  const removed = buildPreview(vault(), new URLSearchParams({ allowlist: "" }));
+  assert.ok(removed.diff.changes.some((c) => c.field === "allowlist"
+    && c.direction === "tightening"));
+  const badList = buildPreview(vault(), new URLSearchParams({
+    allowlist: `${M}\nnot-an-address` }));
+  assert.equal(badList.diff.ok, false);
+  assert.equal(badList.diff.verdict.safeWithoutReview, false);
+  assert.ok(badList.lint.findings.some((f) => f.code === "ADDRESS_INVALID"));
+  const muxedList = buildPreview(vault(), new URLSearchParams({
+    allowlist: `${M}\n${MUXED}` }));
+  assert.ok(muxedList.lint.findings.some((f) => f.code === "ADDRESS_MUXED"));
+  assert.ok(muxedList.diff.changes.some((c) => c.field === "allowlist"
+    && c.direction === "weakening"));
+});
