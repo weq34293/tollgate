@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { handleMessage, callTool, TOOLS } from "../src/mcp.js";
+import { handleMessage, callTool, TOOLS, serveStdio } from "../src/mcp.js";
+import { spawn } from "node:child_process";
+import { PassThrough } from "node:stream";
 
 const rpc = (method, params, id = 1) => ({ jsonrpc: "2.0", id, method, params });
 const body = (res) => JSON.parse(res.result.content[0].text);
@@ -188,11 +190,223 @@ test("tollgate_recommend malformed traffic is a typed error, not a crash", async
   ]) {
     const res = await callTool("tollgate_recommend", args, { env: {} });
     assert.equal(res.isError, true, JSON.stringify(args));
-    assert.equal(typeof res.structuredContent.error, "string");
-    assert.deepEqual(JSON.parse(res.content[0].text), res.structuredContent);
+    // no structuredContent: {error} would violate the outputSchema
+    // required fields strict clients validate against
+    assert.equal(res.structuredContent, undefined);
+    assert.equal(typeof JSON.parse(res.content[0].text).error, "string");
   }
   const bad = await callTool("tollgate_recommend",
     { traffic: [{ to: "GM", amount: "1", ledger: 1, kind: "evil" }] },
     { env: {} });
-  assert.match(bad.structuredContent.error, /kind must be "legit" or "attack"/);
+  assert.match(JSON.parse(bad.content[0].text).error,
+    /kind must be "legit" or "attack"/);
+});
+
+// --- protocol-consistency audit (2026-12-19): strict MCP clients
+// validate structuredContent against outputSchema and match responses
+// by id, so these shapes are load-bearing, not cosmetic.
+
+test("initialize negotiates protocolVersion, never echoes unsupported", async () => {
+  for (const v of ["2024-11-05", "2025-03-26", "2025-06-18"]) {
+    const res = await handleMessage(rpc("initialize", { protocolVersion: v }));
+    assert.equal(res.result.protocolVersion, v);
+  }
+  for (const bad of ["9999-99-99", "2024-10-07", 42, null, {}]) {
+    const res = await handleMessage(rpc("initialize", { protocolVersion: bad }));
+    assert.equal(res.result.protocolVersion, "2025-06-18", String(bad));
+  }
+  const noParams = await handleMessage(rpc("initialize"));
+  assert.equal(noParams.result.protocolVersion, "2025-06-18");
+  assert.equal(noParams.result.capabilities.tools !== undefined, true);
+  assert.equal(typeof noParams.result.serverInfo.version, "string");
+});
+
+test("id-less messages are notifications: no reply, no execution", async () => {
+  let spent = false;
+  const deps = { getVault: () => ({
+    spend: async () => { spent = true; return { ok: true, hash: "x" }; },
+  }) };
+  // A notification-shaped tools/call must not move money silently.
+  assert.equal(await handleMessage({ jsonrpc: "2.0", method: "tools/call",
+    params: { name: "tollgate_spend", arguments: { to: "GM", amountXlm: "1" } } },
+    deps), null);
+  assert.equal(spent, false);
+  assert.equal(await handleMessage({ jsonrpc: "2.0", method: "ping" }), null);
+  assert.equal(await handleMessage(
+    { jsonrpc: "2.0", method: "notifications/unknown" }), null);
+  // string and numeric ids round-trip; other id shapes are -32600
+  assert.equal((await handleMessage(rpc("ping", {}, "abc"))).id, "abc");
+  for (const badId of [null, {}, [], true]) {
+    const res = await handleMessage({ jsonrpc: "2.0", id: badId, method: "ping" });
+    assert.equal(res.error.code, -32600, JSON.stringify(badId));
+    assert.equal(res.id, null);
+  }
+  for (const bad of [42, "x", null, true,
+                     { jsonrpc: "1.0", id: 1, method: "ping" },
+                     { jsonrpc: "2.0", id: 1, method: 7 }]) {
+    const res = await handleMessage(bad);
+    assert.equal(res.error.code, -32600, JSON.stringify(bad));
+  }
+});
+
+test("tools/call structural errors are -32602; domain errors stay isError", async () => {
+  for (const params of [
+    { name: "tollgate_nope", arguments: {} },   // unknown tool
+    { arguments: {} },                          // missing name
+    { name: 42, arguments: {} },                // non-string name
+    { name: "tollgate_simulate", arguments: "nope" },
+    { name: "tollgate_simulate", arguments: [] },
+    undefined,
+  ]) {
+    const res = await handleMessage(rpc("tools/call", params), { env: {} });
+    assert.equal(res.error?.code, -32602, JSON.stringify(params));
+    assert.equal(res.id, 1);
+  }
+  // well-formed call, bad domain input: tool-execution error the
+  // agent can read and self-correct, not a protocol error
+  const domain = await handleMessage(rpc("tools/call", {
+    name: "tollgate_simulate", arguments: {} }), { env: {} });
+  assert.equal(domain.error, undefined);
+  assert.equal(domain.result.isError, true);
+  assert.match(domain.result.content[0].text, /policy must be an object/);
+});
+
+test("batch requests answer per-item, notifications omitted", async () => {
+  const res = await handleMessage([
+    rpc("ping", {}, 1),
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    rpc("tools/list", {}, 2),
+    rpc("nope/nope", {}, 3),
+  ]);
+  assert.equal(Array.isArray(res), true);
+  assert.deepEqual(res.map((r) => r.id), [1, 2, 3]);
+  assert.equal(res[2].error.code, -32601);
+  assert.equal(await handleMessage([
+    { jsonrpc: "2.0", method: "notifications/initialized" }]), null);
+  const empty = await handleMessage([]);
+  assert.equal(empty.error.code, -32600);
+});
+
+// Minimal outputSchema validator: required keys + declared types,
+// recursive through properties/items/additionalProperties.
+function assertConforms(schema, value, path = "$") {
+  const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+  const actual = value === null ? "null"
+    : Array.isArray(value) ? "array" : typeof value;
+  if (schema.type) assert.ok(types.includes(actual),
+    `${path}: ${actual} not in ${types}`);
+  if (actual === "object") {
+    for (const k of schema.required ?? [])
+      assert.ok(k in value, `${path}.${k} required`);
+    for (const [k, v] of Object.entries(value)) {
+      if (schema.properties?.[k]) assertConforms(schema.properties[k], v, `${path}.${k}`);
+      else if (schema.additionalProperties?.type)
+        assertConforms(schema.additionalProperties, v, `${path}.${k}`);
+    }
+  }
+  if (actual === "array" && schema.items)
+    value.forEach((v, i) => assertConforms(schema.items, v, `${path}[${i}]`));
+}
+
+test("structuredContent conforms to outputSchema on success, denial, error", async () => {
+  const policy = { perTxCap: "1", windowLimit: "5", windowLedgers: 17280,
+                   allowlist: ["GMERCHANT"] };
+  const denied = { ok: false, denied: { errorCode: 15,
+    code: "APPROVAL_REQUIRED", message: "above", fix: "queue it" } };
+  const deps = { getVault: () => ({
+    checkSpend: async () => denied,
+    spend: async () => ({ ok: true, hash: "abc", ledger: 42 }),
+    requestSpend: async () => ({ ok: true, hash: "def", requestId: 7, ledger: 43 }),
+    getPending: async () => [{ id: 7, to: "GM", amountStroops: 20_000_000n,
+      amountXlm: "2", requestedLedger: 1, expiresLedger: 2 }],
+  }) };
+  const okCalls = {
+    tollgate_simulate: { policy, traffic: [{ to: "GMERCHANT", amount: "1", ledger: 1 }] },
+    tollgate_check_spend: { to: "GM", amountXlm: "2" }, // typed denial
+    tollgate_spend: { to: "GM", amountXlm: "0.2" },
+    tollgate_request_spend: { to: "GM", amountXlm: "2" },
+    tollgate_pending: {},
+    tollgate_recommend: { traffic: labelledTraffic },
+    tollgate_lint: { policy },
+    tollgate_diff: { oldPolicy: policy, newPolicy: { ...policy, perTxCap: "2" } },
+  };
+  for (const tool of TOOLS) {
+    const res = await callTool(tool.name, okCalls[tool.name], deps);
+    assert.ok(res.structuredContent, `${tool.name} structuredContent`);
+    assertConforms(tool.outputSchema, res.structuredContent, tool.name);
+    assert.deepEqual(JSON.parse(res.content[0].text), res.structuredContent);
+    // generic failure (bad args / missing config): either no
+    // structuredContent, or one that still conforms — a strict
+    // client must never choke validating an error answer
+    const err = await callTool(tool.name, { bogus: true }, { env: {} });
+    if (err.structuredContent !== undefined)
+      assertConforms(tool.outputSchema, err.structuredContent, `${tool.name} err`);
+    // lint/diff answer ok:false as their normal result; every other
+    // tool's generic failure is an isError the agent can react to
+    if (err.structuredContent !== undefined)
+      assert.equal(err.structuredContent.ok, false, tool.name);
+    else assert.equal(err.isError, true, `${tool.name} error isError`);
+  }
+  // lint/diff fail closed with ok:false that still conforms
+  const lintBad = await callTool("tollgate_lint", { policy: {} }, { env: {} });
+  assert.equal(lintBad.structuredContent.ok, false);
+  assertConforms(TOOLS.find((t) => t.name === "tollgate_lint").outputSchema,
+    lintBad.structuredContent, "lint-bad");
+});
+
+test("stdio transport: garbage line, blank line, notification, then answers", async () => {
+  const proc = spawn(process.execPath, ["src/mcp.js"],
+    { env: { ...process.env, TOLLGATE_VAULT: "", TOLLGATE_AGENT_SECRET: "",
+             TOLLGATE_AGENT_PUBLIC: "" } });
+  let out = "";
+  proc.stdout.on("data", (d) => { out += d; });
+  const lines = [
+    "this is not json",
+    "",
+    JSON.stringify({ jsonrpc: "2.0", method: "tools/call",
+      params: { name: "tollgate_spend", arguments: { to: "GM", amountXlm: "1" } } }),
+    JSON.stringify(rpc("initialize", { protocolVersion: "9999-99-99" }, 1)),
+    JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+    JSON.stringify(rpc("tools/call", { name: "tollgate_lint", arguments: {
+      policy: { perTxCap: "1", windowLimit: "5", windowLedgers: 17280,
+                allowlist: ["GB5U5BMVE5XHB4MNKROKRQ2Q3L7IMRABEGRMSHHFAYEWMOQKDQGCMEFK"] } } }, 2)),
+    JSON.stringify(rpc("ping", {}, 3)),
+  ];
+  proc.stdin.end(lines.join("\n") + "\n");
+  await new Promise((resolve, reject) => {
+    proc.on("exit", resolve); proc.on("error", reject);
+    setTimeout(() => reject(new Error("mcp stdio probe timed out")), 10000);
+  });
+  const replies = out.trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(replies.length, 4); // parse error + init + lint + ping
+  assert.equal(replies[0].error.code, -32700);
+  assert.equal(replies[0].id, null);
+  assert.equal(replies[1].id, 1);
+  assert.equal(replies[1].result.protocolVersion, "2025-06-18");
+  assert.equal(replies[2].id, 2);
+  assert.equal(replies[2].result.structuredContent.ok, true);
+  assert.deepEqual(replies[3], { jsonrpc: "2.0", id: 3, result: {} });
+});
+
+test("stdio requests run in order: a slow spend cannot be overtaken", async () => {
+  const order = [];
+  const deps = { getVault: () => ({
+    spend: async () => { await new Promise((r) => setTimeout(r, 30));
+      order.push("spend"); return { ok: true, hash: "a" }; },
+    checkSpend: async () => { order.push("check"); return { ok: true }; },
+  }) };
+  const input = new PassThrough();
+  let out = "";
+  const output = new PassThrough();
+  output.on("data", (d) => { out += d; });
+  serveStdio(deps, input, output);
+  input.end([
+    JSON.stringify(rpc("tools/call", { name: "tollgate_spend",
+      arguments: { to: "GM", amountXlm: "1" } }, 1)),
+    JSON.stringify(rpc("tools/call", { name: "tollgate_check_spend",
+      arguments: { to: "GM", amountXlm: "1" } }, 2)),
+  ].join("\n") + "\n");
+  await new Promise((r) => setTimeout(r, 200));
+  assert.deepEqual(order, ["spend", "check"]);
+  assert.deepEqual(out.trim().split("\n").map((l) => JSON.parse(l).id), [1, 2]);
 });

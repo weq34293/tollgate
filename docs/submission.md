@@ -122,7 +122,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   denial tx is in the README — plus
   the native x402 evidence txs and bogus-signer `__check_auth` probe.
   Vaults without a guard SKIP, never fake-PASS),
-  `npm test` (213 JS tests, offline), `bash
+  `npm test` (220 JS tests, offline), `bash
   scripts/setup-toolchain.sh` once (official Rust + Stellar CLI into
   $HOME, several minutes, network, no sudo; skip if `cargo` is already
   installed), then `source "$HOME/.cargo/env"` (a fresh rustup is not
@@ -239,7 +239,7 @@ parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
 key rotation, native x402 `__check_auth` payer), 67 contract
-tests + 213 JS tests (incl. MCP server, policy linter + policy diff + dashboard lint/diff preview + seeded policy-layer adversarial fuzz, owner audit report export, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder + facilitator buyer path), exact stroops
+tests + 220 JS tests (incl. MCP server + protocol-consistency audit, policy linter + policy diff + dashboard lint/diff preview + seeded policy-layer adversarial fuzz, owner audit report export, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder + facilitator buyer path), exact stroops
 conversion, zero-dependency dashboard/MCP server, reproducible
 toolchain script, SECURITY.md trust model, honest comparison table
 (docs/COMPARISON.md) incl. where Tollgate is behind, honest notes on
@@ -282,7 +282,8 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
   merchant sub-budgets editor expanded)
 - Demo video: docs/assets/tollgate-demo.mp4 (60s, 1280x720,
   re-rendered 2026-12-19 with policy-layer fuzz scene and
-  213 JS / 67 contract tests / 8 MCP tools close; script
+  213 JS / 67 contract tests / 8 MCP tools close (suite since
+  grown to 220 JS; video re-render pending); script
   docs/demo-script.md)
 
 ## Submission checklist (submitted 2026-12-16, BUIDL https://dorahacks.io/build/54881, under review; deadline 2026-12-30 04:00 CST)
@@ -302,4 +303,5 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
       (9 spends, 7 denials, lint 0/0), lint+diff, 8 MCP tools,
       payViaFacilitator outcomeUnknown, Coinbase + OpenZeppelin
       facilitator settles, policy-layer adversarial fuzz fixes,
-      213 JS / 67 contract tests / 8 MCP tools (video frame matches suite).
+      213 JS / 67 contract tests / 8 MCP tools (video frame;
+      suite now 220 JS after the MCP protocol audit, re-render pending).

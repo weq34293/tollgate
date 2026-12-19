@@ -431,8 +431,22 @@ const text = (obj, isError = false) => ({
   ...(isError ? { isError: true } : {}),
 });
 
+// Generic failures (bad args, missing config, network) carry NO
+// structuredContent: {error} alone would violate every tool's
+// outputSchema required fields, and strict MCP clients validate
+// structuredContent against that schema and choke on the answer
+// meant to help the agent self-correct. The text block still
+// carries the same {error} JSON. Typed denials and lint/diff
+// ok:false results DO conform to their schemas, so they keep
+// structuredContent (see result() and the lint/diff branches).
+const errorText = (message) => ({
+  content: [{ type: "text",
+    text: JSON.stringify({ error: message }, null, 2) }],
+  isError: true,
+});
+
 // A typed policy denial is a business error the agent can act on.
-const result = (obj) => text(obj, obj?.ok === false && !!obj?.denied);
+const result = (obj) => text(obj, obj?.ok === false);
 
 // JSON-safe copy: BigInt stroops become strings.
 const jsonSafe = (v) =>
@@ -484,9 +498,9 @@ export async function callTool(name, args = {}, deps = {}) {
       case "tollgate_request_spend": {
         const vault = getVault();
         if (vault.readOnly) {
-          return text({ error:
+          return errorText(
             "read-only mode (TOLLGATE_AGENT_PUBLIC): set " +
-            "TOLLGATE_AGENT_SECRET to spend or queue a request" }, true);
+            "TOLLGATE_AGENT_SECRET to spend or queue a request");
         }
         return result(jsonSafe(name === "tollgate_spend"
           ? await vault.spend(args)
@@ -495,60 +509,113 @@ export async function callTool(name, args = {}, deps = {}) {
       case "tollgate_pending":
         return text({ pending: jsonSafe(await getVault().getPending()) });
       default:
-        return text({ error: `unknown tool: ${name}` }, true);
+        return errorText(`unknown tool: ${name}`);
     }
   } catch (e) {
     // Config/validation/network errors are tool errors, not crashes:
     // the calling agent gets the message and can react.
-    return text({ error: String(e?.message ?? e) }, true);
+    return errorText(String(e?.message ?? e));
   }
 }
 
-/** One JSON-RPC message -> response object, or null for notifications. */
+// Protocol versions this server actually implements, newest first.
+// initialize echoes the client's version only when supported;
+// otherwise it answers with the newest supported one and the
+// client decides whether to proceed (MCP lifecycle spec) — blindly
+// echoing an unknown version would claim support we do not have.
+export const SUPPORTED_PROTOCOL_VERSIONS =
+  ["2025-06-18", "2025-03-26", "2024-11-05"];
+
+const isPlainObject = (v) =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
+const isValidId = (id) => typeof id === "string" || typeof id === "number";
+const rpcError = (id, code, message) =>
+  ({ jsonrpc: "2.0", id, error: { code, message } });
+
+/** One JSON-RPC message -> response object, or null for notifications.
+ *  A batch array -> array of responses (notifications omitted), or
+ *  null when every item was a notification. */
 export async function handleMessage(msg, deps = {}) {
-  if (!msg || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") {
-    return { jsonrpc: "2.0", id: msg?.id ?? null,
-             error: { code: -32600, message: "invalid request" } };
+  if (Array.isArray(msg)) {
+    if (msg.length === 0) return rpcError(null, -32600, "invalid request");
+    const replies = [];
+    for (const item of msg) {
+      const res = await handleMessage(item, deps);
+      if (res) replies.push(res);
+    }
+    return replies.length ? replies : null;
   }
+  if (!isPlainObject(msg) || msg.jsonrpc !== "2.0"
+      || typeof msg.method !== "string") {
+    return rpcError(isValidId(msg?.id) ? msg.id : null,
+      -32600, "invalid request");
+  }
+  // No id = notification: never reply, and never execute — a
+  // notification-shaped tools/call must not move money silently.
+  if (msg.id === undefined) return null;
+  if (!isValidId(msg.id)) return rpcError(null, -32600, "invalid request");
   const reply = (result) => ({ jsonrpc: "2.0", id: msg.id, result });
   switch (msg.method) {
-    case "initialize":
+    case "initialize": {
+      const requested = msg.params?.protocolVersion;
       return reply({
-        protocolVersion: msg.params?.protocolVersion ?? "2024-11-05",
+        protocolVersion: SUPPORTED_PROTOCOL_VERSIONS.includes(requested)
+          ? requested : SUPPORTED_PROTOCOL_VERSIONS[0],
         capabilities: { tools: {} },
         serverInfo: { name: "tollgate", version: "1.0.0" },
       });
-    case "notifications/initialized":
-    case "notifications/cancelled":
-      return null;
+    }
     case "ping":
       return reply({});
     case "tools/list":
       return reply({ tools: TOOLS });
-    case "tools/call":
-      return reply(await callTool(msg.params?.name, msg.params?.arguments ?? {}, deps));
+    case "tools/call": {
+      // Structural problems are protocol errors (-32602); domain
+      // problems inside a well-formed call stay isError results.
+      const params = msg.params;
+      if (!isPlainObject(params) || typeof params.name !== "string"
+          || (params.arguments !== undefined
+              && !isPlainObject(params.arguments))) {
+        return rpcError(msg.id, -32602,
+          "invalid params: tools/call needs {name, arguments?}");
+      }
+      if (!TOOLS.some((t) => t.name === params.name)) {
+        return rpcError(msg.id, -32602, `unknown tool: ${params.name}`);
+      }
+      return reply(await callTool(params.name, params.arguments ?? {}, deps));
+    }
     default:
-      if (msg.id === undefined) return null;
-      return { jsonrpc: "2.0", id: msg.id,
-               error: { code: -32601, message: `method not found: ${msg.method}` } };
+      return rpcError(msg.id, -32601, `method not found: ${msg.method}`);
   }
 }
 
-export function serveStdio(deps = {}) {
-  const rl = createInterface({ input: process.stdin });
-  rl.on("line", async (line) => {
+export function serveStdio(deps = {}, input = process.stdin,
+                           output = process.stdout) {
+  const rl = createInterface({ input });
+  // Serialize: pipelined requests run in arrival order, so a slow
+  // spend cannot be overtaken by the next call racing the same
+  // vault policy/nonce state. Responses keep request order too.
+  let chain = Promise.resolve();
+  rl.on("line", (line) => {
     if (!line.trim()) return;
-    let msg;
-    try { msg = JSON.parse(line); } catch {
-      process.stdout.write(JSON.stringify({
-        jsonrpc: "2.0", id: null,
-        error: { code: -32700, message: "parse error" },
-      }) + "\n");
-      return;
-    }
-    const res = await handleMessage(msg, deps);
-    if (res) process.stdout.write(JSON.stringify(res) + "\n");
+    chain = chain.then(async () => {
+      let msg;
+      try { msg = JSON.parse(line); } catch {
+        output.write(JSON.stringify(
+          rpcError(null, -32700, "parse error")) + "\n");
+        return;
+      }
+      try {
+        const res = await handleMessage(msg, deps);
+        if (res) output.write(JSON.stringify(res) + "\n");
+      } catch (e) {
+        output.write(JSON.stringify(rpcError(
+          isValidId(msg?.id) ? msg.id : null, -32603,
+          `internal error: ${String(e?.message ?? e)}`)) + "\n");
+      }
+    });
   });
+  return rl;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
