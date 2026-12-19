@@ -22,33 +22,42 @@ real limits, and an agent payments dashboard).
 
 ## Verify it in ~1-2 minutes (no keys, no Rust)
 
-Requires **Node ≥ 22.12** (the Stellar SDK's floor; `node --version`)
-and internet for the first two commands (`npm ci` hits the npm
-registry; `verify-live` reads Stellar testnet RPC/Horizon).
-`npm test`, `scenarios` and `quickstart` then run fully offline:
+**245 JS tests + 67 contract tests + 8 MCP tools**, a 5-vault fleet
+live on Stellar testnet, and every claim below checkable from this
+repo. Requires **Node ≥ 22.12** (the Stellar SDK's floor;
+`node --version`). Only `npm ci` (npm registry) and the optional
+step 2 (Stellar testnet RPC/Horizon) need internet; step 1 is fully
+offline, so a slow testnet can never block the proof.
+
+**Step 1 — offline proof (~30 s after install):**
 
 ```bash
 git clone https://github.com/weq34293/tollgate && cd tollgate
 npm ci                 # seconds (network: npm registry)
-npm run verify-live    # ~10-30 s: dry-runs spends against the live testnet
-                       # fleet — compliant spend passes, over-cap (#5),
-                       # stranger (#6), self-dealing (#13) and
-                       # over-approval-threshold (#15) are denied by the
-                       # deployed contracts themselves. Ends with
-                       # "All live checks passed" — the merchant
-                       # sub-budget check (#14, capped-agent) is
-                       # capability-gated and SKIPs once the capped
-                       # vault's window has rolled (the on-chain #14
-                       # denial tx is below), and the
-                       # native x402 evidence: settle/denial txs verified
-                       # on Horizon plus a bogus-signer entry rejected
-                       # inside the deployed vault's __check_auth.
-npm test               # JS tests, offline
-npm run scenarios      # three owner scenarios replayed offline, ~1 s
-npm run quickstart     # buyer loop offline: local 402 merchant, policy
-                       # gate, typed-denial self-correction (#14 fall
-                       # back, #15 queue, #6 refuse) — no keys
+npm test               # expect: tests 245, pass 245, fail 0 (~25 s)
+npm run scenarios      # three owners replayed; last line: 5 allowed,
+                       # 19 denied, spent 5 of 24 attempted (~2 s)
+npm run quickstart     # buyer loop vs a local 402 merchant; last line:
+                       # 3 resources bought, 1 waiting on the owner (~2 s)
 ```
+
+**Step 2 — the deployed contracts deny it themselves (network,
+~10-30 s):**
+
+```bash
+npm run verify-live    # dry-runs spends against the live testnet fleet:
+                       # compliant spend passes; over-cap (#5), stranger
+                       # (#6), self-dealing (#13) and over-threshold
+                       # (#15) are denied by the deployed contracts.
+                       # Expect the last line: "All live checks passed"
+```
+
+Two honest caveats in step 2: the merchant sub-budget check (#14)
+SKIPs once the capped vault's window has rolled (the on-chain #14
+denial tx is in [Live on Stellar testnet](#live-on-stellar-testnet)
+below), and the native x402 evidence is verified there too —
+settle/denial txs on Horizon plus a bogus-signer entry rejected
+inside the deployed vault's `__check_auth`.
 
 On-chain evidence (contract IDs, explorer links, denial/approval tx
 hashes): [Live on Stellar testnet](#live-on-stellar-testnet) below.
