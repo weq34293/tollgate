@@ -1,4 +1,4 @@
-# Demo video script (60s, re-rendered 2026-12-19)
+# Demo video script (60s, re-rendered 2026-12-20)
 
 Render: `python3 scripts/make-demo-video.py` -> docs/assets/tollgate-demo.mp4
 (1280x720, 60s). All numbers are verifiable in README.md; no users/revenue claimed.
@@ -25,10 +25,13 @@ Render: `python3 scripts/make-demo-video.py` -> docs/assets/tollgate-demo.mp4
    -> policy re-check -> /settle in one call; an unknown settle outcome is
    flagged outcomeUnknown (reconcile before retrying — no blind double-pay).
    Coinbase and OpenZeppelin facilitators each settled 0.5 XLM through the vault.
+   Facilitator endpoint URLs are https-only off loopback (http loopback
+   stays legal for a local mock), so the apiKey and signed payment
+   payload never travel in cleartext.
 8. **0:49 Policy-layer fuzz** (6s) — seeded adversarial fuzz vs a
    no-weaker oracle found an approval-tier death mislabelled as
    tightening, an empty allowlist reporting a nonzero ceiling, and
    merchant caps past i128 max slipping through; all fixed, fail-closed
    on malformed values, regression tests lock the invariants in.
 9. **0:55 Close** (5s) — "Give your agent a budget, not your keys.
-   220 JS tests, 67 contract tests, 8 MCP tools."
+   245 JS tests, 67 contract tests, 8 MCP tools."
