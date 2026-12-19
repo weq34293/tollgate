@@ -258,7 +258,9 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
   policy lint 0/0 with per-card effective ceilings, capped-agent
   merchant sub-budgets editor expanded)
 - Demo video: docs/assets/tollgate-demo.mp4 (60s, 1280x720,
-  re-rendered 2026-12-19; script docs/demo-script.md)
+  re-rendered 2026-12-19 with policy-layer fuzz scene and
+  213 JS / 67 contract tests / 8 MCP tools close; script
+  docs/demo-script.md)
 
 ## Submission checklist (submitted 2026-12-16, BUIDL https://dorahacks.io/build/54881, under review; deadline 2026-12-30 04:00 CST)
 - [x] DoraHacks account: Jamie registered on 2026-12-13 with his GitHub
@@ -276,4 +278,5 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
 - [x] Demo video re-rendered 2026-12-19 (60s): live 5-agent fleet
       (9 spends, 7 denials, lint 0/0), lint+diff, 8 MCP tools,
       payViaFacilitator outcomeUnknown, Coinbase + OpenZeppelin
-      facilitator settles, 200 JS / 67 contract tests (video frame; suite now 213).
+      facilitator settles, policy-layer adversarial fuzz fixes,
+      213 JS / 67 contract tests / 8 MCP tools (video frame matches suite).

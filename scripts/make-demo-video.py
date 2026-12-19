@@ -8,7 +8,8 @@ asserted below), strongest frame first and a conclusion last
 items deleted rather than shrunk (Occam). Numbers/txs are the live
 5-agent fleet from README.md + demo/vaults.json: 9 spends landed,
 7 denials, 1 owner-approved, 0 pending, policy lint 0/0. Re-rendered
-2026-12-19: 200 JS + 67 contract tests, 8 MCP tools, lint+diff,
+2026-12-19: 213 JS + 67 contract tests, 8 MCP tools, lint+diff,
+policy-layer adversarial fuzz fixes (c5d3ead),
 payViaFacilitator outcomeUnknown, Coinbase + OpenZeppelin facilitator
 settles (0.5 XLM each, README.md). No users/revenue claimed.
 """
@@ -71,7 +72,7 @@ for a, b in rows:
     d.text((180, y + 14), a, font=B(36), fill=RED)
     d.text((180, y + 56), b, font=R(30), fill=MUT); y += 122
 caption(d, "Enforcement must live where the money lives.")
-scenes.append((im, 7))
+scenes.append((im, 6))
 
 # 3 vault: 8 policy cards; velocity/expiry dropped (Occam) for the
 # approval queue, merchant sub-budget, self-dealing block, key rotation
@@ -89,7 +90,7 @@ for i, t in enumerate(items):
     check(d, t, B(28), 530 - 48)
     d.text((x + 24, yy + 25), t, font=B(28), fill=FG)
 caption(d, "Checked by the contract before any token moves.")
-scenes.append((im, 8))
+scenes.append((im, 7))
 
 # 4 live fleet transcript (real txs, README.md + demo/vaults.json):
 # capped-agent #14 sub-budget denial, approval-agent #15 -> queue ->
@@ -115,7 +116,7 @@ for t, c in lines:
     check(d, t, f, W - 210)
     d.text((105, y), t, font=f, fill=c); y += 46
 caption(d, "Real testnet txs. Denials are typed codes agents can act on.")
-scenes.append((im, 10))
+scenes.append((im, 9))
 
 # 5 dashboard: crop ends between rows (no half-cut line), header +
 # research-agent card incl. policy lint clean + effective ceiling
@@ -125,7 +126,7 @@ dash = dash.resize((W, round(dash.height * W / dash.width)))
 im, d = canvas()
 im.paste(dash, (0, (H - 92 - dash.height) // 2))
 caption(d, "5 agents live: 9 spends, 7 denials, lint 0/0.")
-scenes.append((im, 8))
+scenes.append((im, 7))
 
 # 6 lint + diff + MCP (README.md src/lint.js, src/diff.js, src/mcp.js)
 im, d = canvas()
@@ -142,7 +143,7 @@ for a, b in rows:
     check(d, b, R(33), W - 420)
     d.text((330, y), b, font=R(33), fill=FG); y += 62
 caption(d, "Owners preview. Agents self-correct on typed denials.")
-scenes.append((im, 8))
+scenes.append((im, 7))
 
 # 7 native x402 facilitator path (README.md payViaFacilitator)
 im, d = canvas()
@@ -157,13 +158,29 @@ for t, c in [("payViaFacilitator: preflight -> /verify ->", FG),
     check(d, t, R(35), W - 240)
     d.text((150, y), t, font=R(35), fill=c); y += 62
 caption(d, "Real facilitators. Real settles. Policy still binds.")
-scenes.append((im, 9))
+scenes.append((im, 8))
 
-# 8 close + verification numbers
+# 8 policy-layer adversarial fuzz (c5d3ead): seeded fuzz vs a
+# no-weaker oracle; wording matches the commit, no overclaim
+im, d = canvas()
+center(d, 70, "Adversarial fuzz audited the policy layer", B(50))
+y = 175
+for t, c in [("seeded fuzz vs a no-weaker oracle found:", MUT),
+             ("approval-tier death mislabelled as tightening", RED),
+             ("empty allowlist reported a nonzero ceiling", RED),
+             ("merchant caps past i128 max slipped through", RED),
+             ("all fixed + fail-closed on malformed values", GRN),
+             ("regression tests lock the invariants in", GRN)]:
+    check(d, t, R(35), W - 240)
+    d.text((150, y), t, font=R(35), fill=c); y += 62
+caption(d, "The preview tools cannot call a weakening safe.")
+scenes.append((im, 6))
+
+# 9 close + verification numbers
 im, d = canvas()
 center(d, 180, "Give your agent a budget,", B(64))
 center(d, 265, "not your keys.", B(64), ACC)
-center(d, 385, "200 JS tests  ·  67 contract tests", B(38), GRN)
+center(d, 385, "213 JS tests  ·  67 contract tests  ·  8 MCP tools", B(38), GRN)
 center(d, 445, "github.com/weq34293/tollgate", M(36), MUT)
 caption(d, "Tollgate — policy-bound wallets for AI agents.")
 scenes.append((im, 5))
