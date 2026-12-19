@@ -350,8 +350,11 @@ bash scripts/deploy-fleet.sh  # 5-agent fleet: XLM + USDC + sub-budget + approva
                             # minutes, and rewrite demo/*.json evidence in
                             # this clone — run them in a throwaway clone)
 npm run dashboard           # http://localhost:4020 — keep it running (Ctrl-C
-                            # stops it); first page load waits on a full
-                            # live fleet index (~20-60 s, cached 5 min after)
+                            # stops it); warms the fleet cache at boot
+                            # (full live index ~20-60 s; opening in that
+                            # window waits, then cached 5 min and served
+                            # stale-while-revalidate — an RPC outage
+                            # serves the last index, never a blank page)
                             # (fleet, live-indexed; per-vault
                             # policy lint + read-only diff preview of a proposed
                             # policy change, weakening highlighted; /api/preview JSON)

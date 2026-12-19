@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   policyFromState, annotateFleet, buildPreview,
-  renderFleetPage, renderPreviewPage, routeRequest,
+  renderFleetPage, renderPreviewPage, routeRequest, createFleetCache,
 } from "../src/dashboard.js";
 
 const M = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
@@ -321,7 +321,7 @@ test("dashboard: muxed identity warns; allowlist removal tightens, bad entry fai
     && c.direction === "weakening"));
 });
 
-test("dashboard: malformed indexer state fails closed (null), never throws", () => {
+test("dashboard: malformed indexer state fails closed (null), never throws; fleet cache shares warm-up, retries after failure, serves stale on outage", async () => {
   for (const v of [
     { state: { policy: {} } },
     { state: { policy: { per_tx_cap: "abc", window_limit: 1n, window_ledgers: 1 } } },
@@ -337,4 +337,68 @@ test("dashboard: malformed indexer state fails closed (null), never throws", () 
     assert.equal(policyFromState(v), null);
     assert.equal(buildPreview(v, {}), null);
   }
+
+  // Fleet cache (boot warm-up) adversarial paths, fake clock/load.
+  // Concurrent first requests share the one warm-up scan.
+  let release, calls = 0;
+  const shared = createFleetCache({ load: () => {
+    calls++; return new Promise((r) => { release = () => r({ n: calls }); });
+  } });
+  const waiters = [shared.fleet(), shared.fleet(), shared.fleet()];
+  await Promise.resolve(); // let the deferred load start
+  assert.equal(calls, 1);
+  release();
+  const got = await Promise.all(waiters);
+  assert.ok(got.every((g) => g === got[0] && g.n === 1));
+
+  // A failed warm-up poisons nothing: the next caller retries fresh
+  // (no backoff blocking an explicit first load).
+  let failFirst = true;
+  const retry = createFleetCache({ load: async () => {
+    if (failFirst) { failFirst = false; throw new Error("RPC down"); }
+    return { ok: true };
+  } });
+  await assert.rejects(retry.fleet(), /RPC down/);
+  assert.deepEqual(await retry.fleet(), { ok: true });
+
+  // Fresh cache: no rescan. Stale cache: served immediately while
+  // one background refresh runs; the refreshed copy lands after.
+  let t = 0, mode = "v1", gate = null, scans = 0, errors = 0;
+  const cache = createFleetCache({ ttlMs: 1000, retryMs: 500,
+    now: () => t, onError: () => { errors++; },
+    load: async () => { scans++;
+      if (gate) await gate;
+      if (mode === "fail") throw new Error("RPC down");
+      return { v: mode };
+    } });
+  assert.deepEqual(await cache.fleet(), { v: "v1" });
+  t = 999;
+  assert.deepEqual(await cache.fleet(), { v: "v1" });
+  assert.equal(scans, 1); // still fresh, no rescan
+  t = 2000; mode = "v2";
+  let openGate; gate = new Promise((r) => { openGate = r; });
+  assert.deepEqual(await cache.fleet(), { v: "v1" }); // stale, no wait
+  assert.deepEqual(await cache.fleet(), { v: "v1" }); // no second scan
+  await Promise.resolve();
+  assert.equal(scans, 2);
+  openGate(); gate = null;
+  await new Promise((r) => setImmediate(r)); // background refresh lands
+  assert.deepEqual(await cache.fleet(), { v: "v2" });
+
+  // Stale + RPC outage: stale keeps serving (never a throw while
+  // usable data exists), the failure is reported once, and the
+  // retry backoff stops a fresh scan per page view until it lapses.
+  t = 4000; mode = "fail";
+  assert.deepEqual(await cache.fleet(), { v: "v2" });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(errors, 1);
+  assert.equal(scans, 3);
+  assert.deepEqual(await cache.fleet(), { v: "v2" });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(scans, 3); // backed off, RPC not hammered
+  t = 4600; mode = "v3"; // backoff (500ms from t=4000) lapsed
+  assert.deepEqual(await cache.fleet(), { v: "v2" }); // stale + retry starts
+  await new Promise((r) => setImmediate(r));
+  assert.equal(scans, 4);
+  assert.deepEqual(await cache.fleet(), { v: "v3" });
 });

@@ -135,8 +135,11 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   settle + #5/#15 auth-layer denials),
   `bash scripts/deploy-approval.sh` (fresh approval vault + full
   request/approve/reject run), `bash scripts/deploy-testnet.sh` (fresh
-  vault + full enforcement run), `npm run dashboard` (keep running, Ctrl-C stops; first load waits
-  ~20-60 s on a full live fleet index, cached 5 min after),
+  vault + full enforcement run), `npm run dashboard` (keep running,
+  Ctrl-C stops; warms the fleet cache at boot — a full live index
+  takes ~20-60 s, opening in that window waits, then cached 5 min
+  and served stale-while-revalidate, so an RPC outage serves the
+  last index instead of a blank page),
   `npm run report -- --format csv --out audit.csv` (~30-60 s live
   indexing, no keys; `--out` because bare stdout CSV gets npm's
   banner lines mixed in; owner audit export: spends/

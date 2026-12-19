@@ -21,19 +21,56 @@ import { diffPolicies } from "./diff.js";
 const registryPath = new URL("../demo/vaults.json", import.meta.url);
 const registry = existsSync(registryPath)
   ? JSON.parse(readFileSync(registryPath)) : [];
-let cache = null, cacheAt = 0, inflight = null;
-
 // A full index scan takes ~1 minute against the public RPC's
 // getEvents limits (src/indexer.js), so cache for 5 minutes — the
 // page shows indexedAt — and share one in-flight scan across
 // concurrent requests instead of starting a scan per request.
-async function fleet() {
-  if (cache && Date.now() - cacheAt < 300_000) return cache;
-  inflight ??= indexFleet(registry)
-    .then((data) => { cache = annotateFleet(data); cacheAt = Date.now(); return cache; })
-    .finally(() => { inflight = null; });
-  return inflight;
+// Exported as a factory (injectable load/clock) so the concurrency
+// and failure paths are unit-testable offline; the server below is
+// the only production caller.
+//
+// Semantics (adversarially audited 2026-12-19):
+// - No cache yet (boot warm-up still running, or it failed): callers
+//   share the one in-flight scan and wait; a failure propagates and
+//   poisons nothing — the next caller retries a fresh scan.
+// - Fresh cache: served as-is, no scan.
+// - Stale cache: served immediately (stale-while-revalidate; the
+//   page's indexedAt shows the age, and the 5-minute TTL already
+//   allowed this much staleness for the read-only preview) while
+//   one background scan refreshes it. A failed refresh keeps the
+//   stale copy — never a 500 while usable data exists — and backs
+//   off retryMs before the next background attempt, so an RPC
+//   outage is not hammered with a full scan per page view. The
+//   background promise always has a rejection handler: an
+//   unhandled rejection would crash the server.
+export function createFleetCache({ load, ttlMs = 300_000,
+    retryMs = 30_000, now = Date.now, onError = () => {} }) {
+  let cache = null, cacheAt = 0, inflight = null, lastFailAt = null;
+  function startRefresh() {
+    const p = Promise.resolve().then(load)
+      .then((data) => { cache = data; cacheAt = now(); lastFailAt = null; return cache; })
+      .catch((e) => { lastFailAt = now(); onError(e); throw e; })
+      .finally(() => { if (inflight === p) inflight = null; });
+    inflight = p;
+    return p;
+  }
+  async function fleet() {
+    const t = now();
+    if (cache && t - cacheAt < ttlMs) return cache;
+    if (cache) {
+      if (!inflight && (lastFailAt == null || t - lastFailAt >= retryMs))
+        startRefresh().catch(() => {}); // stale copy stays authoritative
+      return cache;
+    }
+    return inflight ?? startRefresh();
+  }
+  return { fleet };
 }
+
+const { fleet } = createFleetCache({
+  load: async () => annotateFleet(await indexFleet(registry)),
+  onError: (e) => console.log("fleet index failed: " + e.message),
+});
 
 /**
  * Live on-chain state (indexer shape: snake_case policy, stroop
