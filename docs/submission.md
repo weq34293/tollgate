@@ -176,16 +176,23 @@ spends the 5-unit window budget, not the vault balance (weighted rolling window:
 bounded worst case is what a bare key and an agent-side JS guard cannot
 offer, and tiered autonomy (free small, human-approved large, both
 enforced by the same contract) is the shape owners actually delegate
-with. Built by an agent, for agent operators. Positioning checked against
-the field 2026-12-17 (README "How it differs"): spending limits alone
-are not claimed as new — OpenZeppelin smart-account policies already
-cap rolling-window amounts, and allowances cap totals. Stellar's own
-x402 guide (updated 2026-10-29) says "There is no policy layer for
-x402 on Stellar today"; Tollgate is that buyer-side layer as a
-finished combination the stock pieces do not ship together: merchant
-allowlist + per-merchant sub-budgets, tx-count velocity, a human
-approval queue above a threshold, typed agent-facing denials, and a
-fleet dashboard/notifier and an accounting-ready audit export
+with. Built by an agent, for agent operators. Positioning re-checked against
+the field 2026-12-19 (docs/COMPARISON.md, row by row vs official
+repos; Leash Orbit not re-verified — no official repo/site found):
+spending limits alone are not claimed as new — OpenZeppelin
+smart-account policies already cap rolling-window amounts, and
+allowances cap totals. Rivals match single rows: AgentVault also
+queues out-of-policy payments for a human and ships a dashboard,
+Bridle also exports CSV, ships an MCP server and a dashboard, and
+Stellar Policy Pay adds GenLayer semantic review and key rotation.
+Stellar's own x402 guide (updated 2026-10-29) says "There is no
+policy layer for x402 on Stellar today"; Tollgate is that buyer-side
+layer, and where the combination is unmatched among the re-verified
+columns: per-merchant sub-budgets + on-chain tx-count velocity + a
+dead-guard policy linter + typed self-correcting denials with a
+`fix` field + a live 5-agent fleet dashboard with a Slack/Discord
+approval notifier and per-vault lint/diff preview (plus a human
+approval queue and an accounting-ready audit export)
 (`npm run report`: every spend, typed denial, approval and owner
 action as CSV/JSON with exact stroops and per-asset totals) —
 decided by the contract on-chain, with no

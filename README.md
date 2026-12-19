@@ -156,10 +156,12 @@ destructive hints) and returns `structuredContent`; a policy denial
 is an `isError` result carrying `{ok:false, denied:{code,message,
 fix}}` so the calling agent self-corrects instead of retrying.
 
-## How it differs (honest comparison, checked 2026-12-17)
+## How it differs (honest comparison, re-checked 2026-12-19)
 
 Full capability table vs OpenZeppelin, Stellar Policy Pay, Leash
-Orbit, AgentVault and Bridle — including where Tollgate is behind
+Orbit (no official repo/site found in the 2026-12-19 re-check, so
+its column is marked not re-verified), AgentVault and Bridle —
+including where Tollgate is behind
 (native x402 `__check_auth` payer proven live on testnet — settle +
 #5/#15 auth-layer denials on-chain and `/verify`+`/settle` accepted
 by both Coinbase and OpenZeppelin hosted facilitators, and the
@@ -181,7 +183,7 @@ combination rather than a single cap:
 |---|---|---|
 | Bare agent key / x402 facilitator | Settlement only; bound = account balance | Every limit below, checked by the vault before tokens move |
 | `stellar token approve` allowance | Total amount + expiry, on-chain | Per-tx cap, rolling window, allowlist + per-merchant sub-budgets, velocity, approval queue, typed denials, dashboard |
-| OpenZeppelin smart-account `spending_limit` policy ([docs](https://docs.openzeppelin.com/stellar-contracts/accounts/policies)) | Rolling-window amount cap per token, signer revoke/expiry | Merchant allowlist + sub-budgets, tx-count velocity (an amount cap alone allows 1,000 tiny payments), human approval queue above a threshold, agent-facing `{code,message,fix}` denials, fleet dashboard + notifier |
+| OpenZeppelin smart-account `spending_limit` policy ([docs](https://docs.openzeppelin.com/stellar-contracts/accounts/policies)) | Rolling-window amount cap per token, signer revoke/expiry | Merchant allowlist + per-merchant sub-budgets in the same policy (OZ ships a separate `recipient_guard`), tx-count velocity (an amount cap alone allows 1,000 tiny payments), human approval queue above a threshold (OZ has `simple_threshold` multisig), agent-facing `{code,message,fix}` denials, fleet dashboard + notifier |
 | Seller-side tools (TollPay, Cards402 — prior Stellar Hacks winners) | How a service charges / how an agent gets a card | The buyer-side brake: what this agent may pay, to whom, how fast, and when a human must sign off |
 | Off-chain policy wrappers | Advisory checks in agent-side code | Enforcement the agent cannot bypass by skipping the wrapper; parallel spends cannot race a stale counter |
 
