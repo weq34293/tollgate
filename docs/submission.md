@@ -122,7 +122,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   denial tx is in the README — plus
   the native x402 evidence txs and bogus-signer `__check_auth` probe.
   Vaults without a guard SKIP, never fake-PASS),
-  `npm test` (239 JS tests, offline), `bash
+  `npm test` (241 JS tests, offline), `bash
   scripts/setup-toolchain.sh` once (official Rust + Stellar CLI into
   $HOME, several minutes, network, no sudo; skip if `cargo` is already
   installed), then `source "$HOME/.cargo/env"` (a fresh rustup is not
@@ -241,7 +241,7 @@ parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
 key rotation, native x402 `__check_auth` payer), 67 contract
-tests + 239 JS tests (incl. MCP server + protocol-consistency audit, policy linter + policy diff + dashboard lint/diff preview + seeded policy-layer adversarial fuzz, owner audit report export, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder + facilitator buyer path), exact stroops
+tests + 241 JS tests (incl. MCP server + protocol-consistency audit, policy linter + policy diff + dashboard lint/diff preview + seeded policy-layer adversarial fuzz, owner audit report export, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder + facilitator buyer path), exact stroops
 conversion, zero-dependency dashboard/MCP server, reproducible
 toolchain script, SECURITY.md trust model, honest comparison table
 (docs/COMPARISON.md) incl. where Tollgate is behind, honest notes on

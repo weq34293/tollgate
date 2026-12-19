@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { toStroops, fromStroops, DENY_REASONS, OwnerClient, invokeContract } from "../src/vault.js";
+import { parseStroops } from "../src/lint.js";
 test("stroops conversion is exact", () => {
   assert.equal(toStroops("1.5"), 15000000n);
   assert.equal(toStroops(2), 20000000n);
@@ -14,6 +15,34 @@ test("rejects more than 7 decimals and junk", () => {
   assert.throws(() => toStroops("abc"));
   assert.throws(() => toStroops("-1"));
 });
+test("amount representation never changes the spend verdict (one parser everywhere)", () => {
+  // The simulator/linter accept these exact forms; the live spend path
+  // must too, or a policy that lints+simulates fails at spend time.
+  // 1 stroop as a JS number is the sharpest case: String(0.0000001)
+  // is "1e-7".
+  for (const [v, stroops] of [
+    [0.0000001, 1n], ["1e-7", 1n], [".5", 5_000_000n], ["1.", 10_000_000n],
+    ["+1", 10_000_000n], [" 1.5 ", 15_000_000n], ["1.00000000", 10_000_000n],
+    ["2.5e1", 250_000_000n], [0, 0n], ["0.0000000", 0n],
+  ]) {
+    assert.equal(toStroops(v), stroops, `toStroops(${JSON.stringify(v)})`);
+    assert.equal(parseStroops(v), stroops, `lint parseStroops(${JSON.stringify(v)})`);
+  }
+  // Sub-stroop / junk / negative / non-finite still reject loud.
+  for (const v of ["1e-8", "0.00000001", "-1e-7", "", "1,000", "0x10",
+                   NaN, Infinity, null, undefined, true, {}, []]) {
+    assert.throws(() => toStroops(v), undefined, `toStroops(${String(v)})`);
+  }
+  assert.throws(() => toStroops("1e-8"), /7 decimals/);
+});
+
+test("toStroops enforces the contract i128 bound instead of deferring to the SDK", () => {
+  const I128_MAX = 2n ** 127n - 1n;
+  assert.equal(toStroops(fromStroops(I128_MAX)), I128_MAX);
+  assert.throws(() => toStroops(fromStroops(I128_MAX + 1n)), /i128/);
+  assert.throws(() => toStroops("1e40"), /i128/);
+});
+
 test("every contract error code has a machine-readable reason", () => {
   for (let i = 1; i <= 20; i++) {
     assert.ok(DENY_REASONS[i].code && DENY_REASONS[i].message && DENY_REASONS[i].fix, `code ${i}`);

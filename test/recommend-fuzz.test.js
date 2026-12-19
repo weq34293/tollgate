@@ -68,8 +68,8 @@ function generate(rand) {
   pool.length = 4;
   const amount = () => {
     const s = pick(pool);
-    // Dust stays a string: Number("0.0000001") is 1e-7, which
-    // toStroops rejects (see xlm() in src/recommend.js).
+    // Dust stays a string here for generator variety; the shared
+    // amount.js parser accepts 1e-7 as a number too (vault.test.js).
     return s < 100_000 || chance(0.5) ? dec(s) : Number(dec(s));
   };
 

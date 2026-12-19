@@ -25,53 +25,13 @@
 // policy changes mid-traffic. revoked/paused/balance are modelled
 // only if passed (policy.revoked / policy.paused / policy.balance).
 
-const U32_MAX = 4294967295;
-const I128_MIN = -(2n ** 127n);
-const I128_MAX = 2n ** 127n - 1n;
+import { parseStroops, I128_MIN, I128_MAX } from "./amount.js";
 
-// Exact XLM-decimal -> stroops, signed. Deliberately more permissive
-// than vault.js toStroops (which rejects exponent notation and
-// negatives): on-chain the amount is an i128 stroop count, so the
-// *representation* must not change the verdict — 1e-7 (how JS prints
-// one stroop as a number), ".5", and "1.00000000" are the same spends
-// as "0.0000001", "0.5", and "1". Anything not exactly representable
-// in stroops (sub-stroop precision, junk) throws; the caller decides
-// whether that is a #4 verdict (traffic amount) or an invalid policy.
-function parseStroops(value) {
-  let s;
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) throw new Error("not a finite amount");
-    s = String(value); // may be exponent form, e.g. "1e-7", "1e+21"
-  } else if (typeof value === "string") {
-    s = value.trim();
-  } else {
-    throw new Error("amount must be a number or decimal string");
-  }
-  const m = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(s);
-  if (!m) throw new Error(`amount ${s} is not a valid XLM amount`);
-  const sign = m[1];
-  const intPart = m[2] ?? "";
-  const fracPart = m[3] ?? m[4] ?? "";
-  const expPart = m[5];
-  const digits = intPart + fracPart;
-  if (/^0*$/.test(digits)) return 0n;
-  const exponent = expPart === undefined ? 0 : Number(expPart);
-  // stroops = digits * 10^(exponent - fracDigits + 7)
-  const shift = exponent - fracPart.length + 7;
-  if (shift > 10000 || shift < -10000)
-    throw new Error(`amount ${s} is out of range`);
-  let stroops;
-  if (shift >= 0) {
-    stroops = BigInt(digits) * 10n ** BigInt(shift);
-  } else {
-    // Exact only if the digits below stroop precision are all zero.
-    const cut = digits.length + shift;
-    if (cut <= 0 || /[^0]/.test(digits.slice(cut)))
-      throw new Error(`amount ${s} is not representable in stroops (max 7 decimals)`);
-    stroops = BigInt(digits.slice(0, cut));
-  }
-  return sign === "-" ? -stroops : stroops;
-}
+const U32_MAX = 4294967295;
+
+// Amounts parse through amount.js, the same exact parser the live
+// client and linter use: representation (1e-7, ".5", "1.00000000")
+// never changes a verdict between simulating and spending.
 
 function policyAmount(policy, field) {
   let v;

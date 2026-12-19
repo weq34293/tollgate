@@ -49,8 +49,8 @@ function parseAmount(value, what) {
 }
 const num = (stroops) => Number(fromStroops(stroops));
 // Emit a policy amount as a number when it round-trips exactly through
-// toStroops (the shape scenarios use), else as an exact decimal string
-// (e.g. 1 stroop: String(0.0000001) is "1e-7", which toStroops rejects).
+// toStroops (the shape scenarios use; 1 stroop round-trips as 1e-7
+// through the shared amount.js parser), else as an exact decimal string.
 function xlm(stroops) {
   const s = fromStroops(stroops);
   const n = Number(s);

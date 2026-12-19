@@ -29,44 +29,17 @@
 // merchant address that passes a shape check would deploy fine and
 // then deny every spend #8, or worse, allowlist a stranger.
 import { readFileSync } from "node:fs";
+import { parseStroops } from "./amount.js";
 import { pathToFileURL } from "node:url";
 
 const U32_MAX = 4294967295;
 const MAX_MERCHANTS = 64; // contract MAX_MERCHANTS
 const I128_MAX = 2n ** 127n - 1n;
 
-// Signed XLM decimal -> stroops, exact. Same acceptance as
-// simulate.js (exponent form, ".5", trailing zeros) so a policy that
-// simulates also lints; sub-stroop precision throws.
-export function parseStroops(value) {
-  let s;
-  if (typeof value === "number") {
-    if (!Number.isFinite(value)) throw new Error("not a finite amount");
-    s = String(value);
-  } else if (typeof value === "string") {
-    s = value.trim();
-  } else {
-    throw new Error("amount must be a number or decimal string");
-  }
-  const m = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(s);
-  if (!m) throw new Error(`amount ${s} is not a valid XLM amount`);
-  const intPart = m[2] ?? "";
-  const fracPart = m[3] ?? m[4] ?? "";
-  const digits = intPart + fracPart;
-  if (/^0*$/.test(digits)) return 0n;
-  const shift = (m[5] === undefined ? 0 : Number(m[5])) - fracPart.length + 7;
-  if (shift > 10000 || shift < -10000) throw new Error(`amount ${s} is out of range`);
-  let stroops;
-  if (shift >= 0) {
-    stroops = BigInt(digits) * 10n ** BigInt(shift);
-  } else {
-    const cut = digits.length + shift;
-    if (cut <= 0 || /[^0]/.test(digits.slice(cut)))
-      throw new Error(`amount ${s} is not representable in stroops (max 7 decimals)`);
-    stroops = BigInt(digits.slice(0, cut));
-  }
-  return m[1] === "-" ? -stroops : stroops;
-}
+// Amounts parse through amount.js, the same exact parser the live
+// client and simulator use, so a policy that lints also simulates
+// and spends in the same representation. Re-exported for diff/tests.
+export { parseStroops } from "./amount.js";
 
 // --- StrKey validation (pure JS, no dependency) ---------------------
 // Stellar StrKey = base32 (RFC 4648, no padding) of

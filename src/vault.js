@@ -4,6 +4,9 @@
 // typed error codes — machine-readable, so an agent can self-correct.
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { checkVaultTtl, maintainVaultTtl, SOROBAN_RPC_URL } from "./ttl.js";
+import { toStroops, fromStroops } from "./amount.js";
+
+export { toStroops, fromStroops } from "./amount.js";
 
 export const SOROBAN_RPC = SOROBAN_RPC_URL;
 export const rpc = new StellarSdk.rpc.Server(SOROBAN_RPC);
@@ -30,24 +33,6 @@ export const DENY_REASONS = {
   19: { code: "UNSUPPORTED_AUTH_CONTEXT", message: "native x402 authorization is not exactly one transfer of the policy token out of the vault", fix: "authorize a single transfer(from=vault, to=merchant, amount) on the policy token; allowances, other assets and batched calls are never authorized" },
   20: { code: "UNSUPPORTED_AGENT_KEY", message: "agent is not a plain ed25519 (G) account, so the native x402 signature cannot be verified", fix: "rotate the agent to a G account for native x402 payments, or keep using spend" },
 };
-
-/** XLM decimal string/number -> stroops BigInt, rejecting >7 decimals. */
-export function toStroops(amount) {
-  const s = String(amount);
-  if (!/^\d+(\.\d{1,7})?$/.test(s)) {
-    throw new Error(`amount ${s} is not a valid XLM amount (max 7 decimals)`);
-  }
-  const [whole, frac = ""] = s.split(".");
-  return BigInt(whole) * 10_000_000n + BigInt(frac.padEnd(7, "0"));
-}
-
-export function fromStroops(stroops) {
-  const v = BigInt(stroops);
-  if (v < 0n) return "-" + fromStroops(-v);
-  const whole = v / 10_000_000n;
-  const frac = (v % 10_000_000n).toString().padStart(7, "0").replace(/0+$/, "");
-  return frac ? `${whole}.${frac}` : `${whole}`;
-}
 
 function parseContractError(text) {
   const m = String(text).match(/Error\(Contract, #(\d+)\)/);
