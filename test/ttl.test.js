@@ -320,3 +320,16 @@ test("ttl-keeper runKeeper isolates per-vault failures", async () => {
     thresholdLedgers: 100, extendToLedgers: 200, log: () => {},
   }), /TOLLGATE_OWNER_SECRET/);
 });
+
+test("keeper TRY_AGAIN_LATER fails fast retryable, never polls", async () => {
+  const rpc = new MockRpc();
+  let gets = 0;
+  rpc.sendTransaction = async (tx) => ({ status: "TRY_AGAIN_LATER", hash: Buffer.from(tx.hash()).toString("hex") });
+  rpc.getTransaction = async () => { gets++; return { status: "NOT_FOUND" }; };
+  const entries = [{ kind: "instance", label: "i", status: "due", ledgerKey: instanceLedgerKey(VAULT) }];
+  await assert.rejects(
+    () => extendDueEntries({ entries, extendToLedgers: DEFAULT_TTL_EXTEND_TO_LEDGERS },
+      { signerKeypair: StellarSdk.Keypair.random(), rpcImpl: rpc, sleepImpl: async () => {} }),
+    (e) => e.code === "TRY_AGAIN_LATER" && e.retryable === true);
+  assert.equal(gets, 0);
+});

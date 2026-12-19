@@ -275,17 +275,39 @@ async function submitFootprintTx({ rpcImpl, signerKeypair, operation, sorobanDat
   }
   const prepared = StellarSdk.rpc.assembleTransaction(tx, sim).build();
   prepared.sign(signerKeypair);
-  const sent = await rpcImpl.sendTransaction(prepared);
+  const hash = Buffer.from(prepared.hash()).toString("hex");
+  let sent;
+  try {
+    sent = await rpcImpl.sendTransaction(prepared);
+  } catch (e) {
+    sent = { status: "PENDING", hash, sendError: e }; // may have been ingested
+  }
+  if (sent.status === "TRY_AGAIN_LATER") {
+    // RPC never accepted it: fail fast retryable instead of polling
+    // NOT_FOUND for a minute (same contract as vault.invokeContract).
+    throw Object.assign(new Error(
+      `RPC did not accept the tx (TRY_AGAIN_LATER), nothing was submitted; safe to resubmit: ${hash}`),
+      { code: "TRY_AGAIN_LATER", hash, retryable: true });
+  }
   if (sent.status === "ERROR") {
-    throw new Error(`send failed: ${JSON.stringify(sent).slice(0, 400)}`);
+    throw Object.assign(new Error(`send failed: ${JSON.stringify(sent).slice(0, 400)}`),
+      { code: "SEND_FAILED", hash });
   }
+  let lastRpcError = sent.sendError ?? null;
   for (let i = 0; i < 30; i++) {
-    const got = await rpcImpl.getTransaction(sent.hash);
-    if (got.status === "SUCCESS") return { hash: sent.hash, ledger: got.ledger };
-    if (got.status === "FAILED") throw new Error(`tx failed: ${sent.hash}`);
-    await sleepImpl(2000);
+    let got;
+    try { got = await rpcImpl.getTransaction(hash); }
+    catch (e) { lastRpcError = e; } // transient: tx may have landed
+    if (got?.status === "SUCCESS") return { hash, ledger: got.ledger };
+    if (got?.status === "FAILED") {
+      throw Object.assign(new Error(`tx failed: ${hash}`), { code: "TX_FAILED", hash });
+    }
+    if (i + 1 < 30) await sleepImpl(2000);
   }
-  throw new Error(`tx not confirmed in time: ${sent.hash}`);
+  throw Object.assign(new Error(
+    `tx not confirmed in time: ${hash} — check this hash on-chain before retrying`
+    + (lastRpcError ? ` (last RPC error: ${lastRpcError.message ?? lastRpcError})` : "")),
+    { code: "TX_UNCONFIRMED", hash });
 }
 
 const chunked = (list) => {

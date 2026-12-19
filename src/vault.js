@@ -56,8 +56,68 @@ function parseContractError(text) {
   return DENY_REASONS[n] ? { errorCode: n, ...DENY_REASONS[n] } : { errorCode: n, code: "UNKNOWN", message: text };
 }
 
-async function invoke({ contractId, method, args, signer }) {
-  const account = await rpc.getAccount(signer.publicKey());
+/** Exact contract error code from a failed tx's diagnostic events.
+ *  result_xdr only says "trapped"; the code lives in the diagnostic
+ *  event topics ("error", Error(Contract, #n)) emitted by the vault,
+ *  mirrored by host_fn_failed. Accepts base64 XDR strings (raw RPC)
+ *  or parsed SDK objects. Prefers the vault's own error event over
+ *  the host mirror; returns null if absent. (Lives here so the
+ *  submission path and the indexer share one decoder.) */
+export function extractContractErrorCode(diagnosticEvents, contractId) {
+  let hostCode = null;
+  for (const raw of diagnosticEvents ?? []) {
+    let ev;
+    try {
+      ev = typeof raw === "string"
+        ? StellarSdk.xdr.DiagnosticEvent.fromXDR(raw, "base64") : raw;
+    } catch { continue; }
+    const topics = ev?.event?.body?.v0?.topics ?? [];
+    const head = topics[0]?.sym?.toString() ?? topics[0]?.symbol;
+    const code = topics[1]?.error?.contractCode ?? topics[1]?.error?.contract;
+    if (code == null || (head !== "error" && head !== "host_fn_failed")) continue;
+    const cid = ev.event.contractId?.value
+      ? StellarSdk.StrKey.encodeContract(Buffer.from(ev.event.contractId.value))
+      : ev.event.contractId;
+    if (head === "error" && (!contractId || cid === contractId)) return Number(code);
+    if (head === "host_fn_failed") hostCode = Number(code);
+  }
+  return hostCode;
+}
+
+function deniedFromDiagnostics(events, contractId) {
+  const n = extractContractErrorCode(events, contractId);
+  return n == null ? null
+    : DENY_REASONS[n] ? { errorCode: n, ...DENY_REASONS[n] }
+    : { errorCode: n, code: "UNKNOWN", message: `contract error #${n}` };
+}
+
+function submitError(code, hash, message, extra = {}) {
+  return Object.assign(new Error(message), { code, hash, ...extra });
+}
+
+/** Simulate, sign, submit and confirm one contract call.
+ *  Returns {ok:true,hash,ledger,returnValue} or
+ *  {ok:false,denied:{errorCode,code,message,fix},hash?} — a policy
+ *  denial is a structured answer at every stage, including the
+ *  sim/exec race where the tx fails on-chain (decoded from its
+ *  diagnostic events, not result_xdr which only says "trapped").
+ *  Submission ambiguity is never papered over:
+ *   - TRY_AGAIN_LATER: RPC never accepted the tx; throws
+ *     {code:"TRY_AGAIN_LATER", retryable:true, hash} immediately
+ *     instead of polling NOT_FOUND for a minute. Safe to resubmit.
+ *   - DUPLICATE: already submitted; polls that tx to confirmation.
+ *   - send transport error: the tx may still have been ingested,
+ *     so confirmation continues by the locally computed hash
+ *     rather than throwing a hash-less error a caller might retry
+ *     into a double spend.
+ *   - transient getTransaction errors during polling are tolerated
+ *     until the deadline; only then {code:"TX_UNCONFIRMED", hash}
+ *     with a check-the-hash-before-retrying warning.
+ *  rpcImpl/sleepImpl/poll budget are injectable for tests. */
+export async function invokeContract({ contractId, method, args, signer,
+    rpcImpl = rpc, sleepImpl = (ms) => new Promise((r) => setTimeout(r, ms)),
+    pollAttempts = 30, pollIntervalMs = 2000 }) {
+  const account = await rpcImpl.getAccount(signer.publicKey());
   const contract = new StellarSdk.Contract(contractId);
   const tx = new StellarSdk.TransactionBuilder(account, {
     fee: StellarSdk.BASE_FEE,
@@ -66,7 +126,7 @@ async function invoke({ contractId, method, args, signer }) {
     .addOperation(contract.call(method, ...args))
     .setTimeout(60)
     .build();
-  const sim = await rpc.simulateTransaction(tx);
+  const sim = await rpcImpl.simulateTransaction(tx);
   if (StellarSdk.rpc.Api.isSimulationError(sim)) {
     const denied = parseContractError(sim.error);
     if (denied) return { ok: false, denied };
@@ -74,26 +134,56 @@ async function invoke({ contractId, method, args, signer }) {
   }
   const prepared = StellarSdk.rpc.assembleTransaction(tx, sim).build();
   prepared.sign(signer);
-  const sent = await rpc.sendTransaction(prepared);
+  const hash = Buffer.from(prepared.hash()).toString("hex");
+  let sent;
+  try {
+    sent = await rpcImpl.sendTransaction(prepared);
+  } catch (e) {
+    // Transport failure after the bytes left: ingestion is unknown.
+    // Poll by hash below; never surface a hash-less throw here.
+    sent = { status: "PENDING", hash, sendError: e };
+  }
+  if (sent.status === "TRY_AGAIN_LATER") {
+    throw submitError("TRY_AGAIN_LATER", hash,
+      `RPC did not accept the tx (TRY_AGAIN_LATER), nothing was submitted; safe to resubmit: ${hash}`,
+      { retryable: true });
+  }
   if (sent.status === "ERROR") {
-    const denied = parseContractError(JSON.stringify(sent.errorResult ?? sent));
-    if (denied) return { ok: false, denied };
-    throw new Error(`send failed: ${JSON.stringify(sent).slice(0, 400)}`);
+    const denied = deniedFromDiagnostics(
+        sent.diagnosticEvents ?? sent.diagnosticEventsXdr, contractId)
+      ?? parseContractError(JSON.stringify(sent.errorResult ?? sent));
+    if (denied) return { ok: false, denied, hash };
+    throw submitError("SEND_FAILED", hash,
+      `send failed: ${JSON.stringify(sent).slice(0, 400)}`);
   }
-  for (let i = 0; i < 30; i++) {
-    const got = await rpc.getTransaction(sent.hash);
-    if (got.status === "SUCCESS") {
-      return { ok: true, hash: sent.hash, ledger: got.ledger, returnValue: got.returnValue };
+  // PENDING or DUPLICATE (or send transport error): confirm by hash.
+  let lastRpcError = sent.sendError ?? null;
+  for (let i = 0; i < pollAttempts; i++) {
+    let got;
+    try {
+      got = await rpcImpl.getTransaction(hash);
+    } catch (e) {
+      lastRpcError = e; // transient RPC failure: tx may have landed
     }
-    if (got.status === "FAILED") {
-      const denied = parseContractError(JSON.stringify(got.resultXdr ?? got));
-      if (denied) return { ok: false, denied, hash: sent.hash };
-      throw new Error(`tx failed: ${sent.hash}`);
+    if (got?.status === "SUCCESS") {
+      return { ok: true, hash, ledger: got.ledger, returnValue: got.returnValue };
     }
-    await new Promise((r) => setTimeout(r, 2000));
+    if (got?.status === "FAILED") {
+      const denied = deniedFromDiagnostics(
+          got.diagnosticEventsXdr ?? got.diagnosticEvents, contractId)
+        ?? parseContractError(JSON.stringify(got.resultXdr ?? got));
+      if (denied) return { ok: false, denied, hash };
+      throw submitError("TX_FAILED", hash, `tx failed: ${hash}`);
+    }
+    if (i + 1 < pollAttempts) await sleepImpl(pollIntervalMs);
   }
-  throw new Error(`tx not confirmed in time: ${sent.hash}`);
+  throw submitError("TX_UNCONFIRMED", hash,
+    `tx not confirmed in time: ${hash} — check this hash on-chain before retrying; `
+    + `a blind retry can double-spend if it landed`
+    + (lastRpcError ? ` (last RPC error: ${lastRpcError.message ?? lastRpcError})` : ""));
 }
+
+const invoke = invokeContract;
 
 const addr = (a) => StellarSdk.Address.fromString(a).toScVal();
 const i128 = (v) => StellarSdk.nativeToScVal(BigInt(v), { type: "i128" });

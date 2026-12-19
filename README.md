@@ -120,7 +120,15 @@ else if (!r.ok) console.log(r.denied); // {errorCode, code, message, fix} — se
 
 Denials never throw: every refusal is a typed `{code, message, fix}`
 the agent can act on (split the payment, pick another merchant, queue
-for approval, stop). Owners watch the fleet in the dashboard and get
+for approval, stop) — including the simulation/execution race where
+the tx fails on-chain (decoded from its diagnostic events).
+Submission ambiguity is typed too, never a hash-less throw a caller
+might retry into a double spend: `TRY_AGAIN_LATER` (RPC never
+accepted the tx, `retryable:true`, fail-fast), `DUPLICATE` (polls the
+already-submitted tx), a send transport error (confirmation continues
+by the locally computed hash), transient polling RPC errors
+(tolerated to the deadline), and `TX_UNCONFIRMED` carrying the hash
+with a check-before-retrying warning. Owners watch the fleet in the dashboard and get
 approval requests pushed to Slack/Discord (`npm run notify`), and
 `npm run report -- --format csv --out audit.csv` exports the whole trail — spends
 (direct and native x402 labelled), denials with their typed codes,
@@ -322,7 +330,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 224 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report
+npm test                    # 231 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report, submission/confirmation hardening
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
                             # (the $(stellar keys secret ...) lines below
                             # need the tollgate-owner/-agent identities the

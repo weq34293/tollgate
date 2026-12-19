@@ -12,7 +12,9 @@
 // Plus live reads (policy / window / balance / allowlist) via simulation,
 // so the dashboard shows budget remaining as the contract itself sees it.
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { DENY_REASONS, SOROBAN_RPC } from "./vault.js";
+import { DENY_REASONS, SOROBAN_RPC, extractContractErrorCode } from "./vault.js";
+
+export { extractContractErrorCode };
 
 export const HORIZON = "https://horizon-testnet.stellar.org";
 const rpc = new StellarSdk.rpc.Server(SOROBAN_RPC);
@@ -245,33 +247,6 @@ export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
     }
   } catch { /* not a spend tx */ }
   return null;
-}
-
-/** Exact contract error code from a failed tx's diagnostic events.
- *  result_xdr only says "trapped"; the code lives in the diagnostic
- *  event topics ("error", Error(Contract, #n)) emitted by the vault,
- *  mirrored by host_fn_failed. Accepts base64 XDR strings (RPC
- *  diagnosticEventsXdr) or parsed SDK objects. Prefers the vault's
- *  own error event over the host mirror; returns null if absent. */
-export function extractContractErrorCode(diagnosticEvents, contractId) {
-  let hostCode = null;
-  for (const raw of diagnosticEvents ?? []) {
-    let ev;
-    try {
-      ev = typeof raw === "string"
-        ? StellarSdk.xdr.DiagnosticEvent.fromXDR(raw, "base64") : raw;
-    } catch { continue; }
-    const topics = ev?.event?.body?.v0?.topics ?? [];
-    const head = topics[0]?.sym?.toString() ?? topics[0]?.symbol;
-    const code = topics[1]?.error?.contractCode ?? topics[1]?.error?.contract;
-    if (code == null || (head !== "error" && head !== "host_fn_failed")) continue;
-    const cid = ev.event.contractId?.value
-      ? StellarSdk.StrKey.encodeContract(Buffer.from(ev.event.contractId.value))
-      : ev.event.contractId;
-    if (head === "error" && (!contractId || cid === contractId)) return Number(code);
-    if (head === "host_fn_failed") hostCode = Number(code);
-  }
-  return hostCode;
 }
 
 /** Denied spends for one agent: failed Horizon txs to its vault,

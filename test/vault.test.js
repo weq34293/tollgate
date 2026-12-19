@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { toStroops, fromStroops, DENY_REASONS, OwnerClient } from "../src/vault.js";
+import { toStroops, fromStroops, DENY_REASONS, OwnerClient, invokeContract } from "../src/vault.js";
 test("stroops conversion is exact", () => {
   assert.equal(toStroops("1.5"), 15000000n);
   assert.equal(toStroops(2), 20000000n);
@@ -59,4 +59,103 @@ test("OwnerClient maps every owner method to its contract call", async () => {
   assert.equal(StellarSdk.scValToNative(calls[11].args[0]), 3n);
   assert.throws(() => client.setAllowlist("nope"), /array/);
   await assert.rejects(async () => client.deposit("1.00000001"), /7 decimals/);
+});
+
+// ---- invokeContract submission/confirmation hardening ---------------------
+// Real diagnostic event from testnet (vault CCQMGGGO… denied #14 on-chain),
+// same fixture as test/indexer.test.js.
+const DIAG_ERROR_14 = "AAAAAAAAAAAAAAABoMMYzgB9/T58NvllQjcXV/e5NYj8xQnM0mqmHANN7g4AAAACAAAAAAAAAAIAAAAPAAAABWVycm9yAAAAAAAAAgAAAAAAAAAOAAAADgAAADZlc2NhbGF0aW5nIE9rKFNjRXJyb3JUeXBlOjpDb250cmFjdCkgZnJhbWUtZXhpdCB0byBFcnIAAA==";
+const CAPPED = "CCQMGGGOAB672PT4G34WKQRXC5L7POJVRD6MKCOM2JVKMHADJXXA5QVD";
+
+function mockRpc({ send, get }) {
+  const calls = { get: [] };
+  return {
+    calls,
+    async getAccount(pub) { return new StellarSdk.Account(pub, "7"); },
+    async simulateTransaction() {
+      return {
+        _parsed: true, minResourceFee: "1000",
+        result: { auth: [], retval: StellarSdk.nativeToScVal(0n, { type: "i128" }) },
+        transactionData: new StellarSdk.SorobanDataBuilder().setResourceFee(1000),
+      };
+    },
+    async sendTransaction(tx) { return send(tx); },
+    async getTransaction(hash) { calls.get.push(hash); return get(hash, calls.get.length); },
+  };
+}
+const invokeSpend = (rpcImpl, extra = {}) => invokeContract({
+  contractId: CAPPED, method: "spend",
+  args: [StellarSdk.Address.fromString(StellarSdk.Keypair.random().publicKey()).toScVal(),
+         StellarSdk.nativeToScVal(10000000n, { type: "i128" })],
+  signer: StellarSdk.Keypair.random(), rpcImpl,
+  sleepImpl: async () => {}, pollAttempts: 5, pollIntervalMs: 0, ...extra,
+});
+
+test("TRY_AGAIN_LATER fails fast as retryable, never polls a tx RPC never accepted", async () => {
+  const rpcImpl = mockRpc({
+    send: async (tx) => ({ status: "TRY_AGAIN_LATER", hash: Buffer.from(tx.hash()).toString("hex") }),
+    get: async () => ({ status: "NOT_FOUND" }),
+  });
+  await assert.rejects(() => invokeSpend(rpcImpl), (e) =>
+    e.code === "TRY_AGAIN_LATER" && e.retryable === true && /^[0-9a-f]{64}$/.test(e.hash));
+  assert.equal(rpcImpl.calls.get.length, 0);
+});
+
+test("transient getTransaction RPC errors do not lose a landed tx", async () => {
+  const rpcImpl = mockRpc({
+    send: async (tx) => ({ status: "PENDING", hash: Buffer.from(tx.hash()).toString("hex") }),
+    get: async (_h, n) => {
+      if (n < 3) throw new Error("fetch failed: socket hang up");
+      return { status: "SUCCESS", ledger: 6300001, returnValue: StellarSdk.nativeToScVal(0n, { type: "i128" }) };
+    },
+  });
+  const r = await invokeSpend(rpcImpl);
+  assert.equal(r.ok, true);
+  assert.equal(r.ledger, 6300001);
+  assert.equal(rpcImpl.calls.get.length, 3);
+});
+
+test("on-chain FAILED (sim/exec race) returns the typed denial from diagnostics", async () => {
+  const rpcImpl = mockRpc({
+    send: async (tx) => ({ status: "PENDING", hash: Buffer.from(tx.hash()).toString("hex") }),
+    get: async () => ({ status: "FAILED", ledger: 6300001, diagnosticEventsXdr: [DIAG_ERROR_14] }),
+  });
+  const r = await invokeSpend(rpcImpl);
+  assert.equal(r.ok, false);
+  assert.equal(r.denied.errorCode, 14);
+  assert.equal(r.denied.code, "MERCHANT_CAP_EXCEEDED");
+  assert.match(r.hash, /^[0-9a-f]{64}$/);
+});
+
+test("send transport error still confirms by the locally computed hash", async () => {
+  const rpcImpl = mockRpc({
+    send: async () => { throw new Error("fetch failed: connection reset"); },
+    get: async () => ({ status: "SUCCESS", ledger: 6300002, returnValue: StellarSdk.nativeToScVal(0n, { type: "i128" }) }),
+  });
+  const r = await invokeSpend(rpcImpl);
+  assert.equal(r.ok, true);
+  assert.match(r.hash, /^[0-9a-f]{64}$/);
+  assert.equal(rpcImpl.calls.get[0], r.hash);
+});
+
+test("DUPLICATE polls the already-submitted tx to success", async () => {
+  const rpcImpl = mockRpc({
+    send: async (tx) => ({ status: "DUPLICATE", hash: Buffer.from(tx.hash()).toString("hex") }),
+    get: async (_h, n) => n < 2 ? { status: "NOT_FOUND" }
+      : { status: "SUCCESS", ledger: 6300003, returnValue: StellarSdk.nativeToScVal(0n, { type: "i128" }) },
+  });
+  const r = await invokeSpend(rpcImpl);
+  assert.equal(r.ok, true);
+  assert.equal(r.ledger, 6300003);
+});
+
+test("unconfirmed tx throws TX_UNCONFIRMED with hash and a do-not-blind-retry warning", async () => {
+  const rpcImpl = mockRpc({
+    send: async (tx) => ({ status: "PENDING", hash: Buffer.from(tx.hash()).toString("hex") }),
+    get: async (_h, n) => { if (n === 2) throw new Error("RPC 503"); return { status: "NOT_FOUND" }; },
+  });
+  await assert.rejects(() => invokeSpend(rpcImpl), (e) =>
+    e.code === "TX_UNCONFIRMED" && /^[0-9a-f]{64}$/.test(e.hash)
+    && /before retrying/.test(e.message) && /RPC 503/.test(e.message));
+  assert.equal(rpcImpl.calls.get.length, 5);
 });
