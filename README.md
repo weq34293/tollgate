@@ -35,10 +35,12 @@ offline, so a slow testnet can never block the proof.
 git clone https://github.com/weq34293/tollgate && cd tollgate
 npm ci                 # seconds (network: npm registry)
 npm test               # expect: tests 245, pass 245, fail 0 (~25 s)
-npm run scenarios      # three owners replayed; last line: 5 allowed,
-                       # 19 denied, spent 5 of 24 attempted (~2 s)
-npm run quickstart     # buyer loop vs a local 402 merchant; last line:
-                       # 3 resources bought, 1 waiting on the owner (~2 s)
+npm run scenarios      # three owners replayed; final summary line
+                       # starts "=> 5 allowed, 19 denied" and ends
+                       # "spent 5 of 24 attempted" (~2 s)
+npm run quickstart     # buyer loop vs a local 402 merchant; last line
+                       # starts "=> 3 resources bought" and contains
+                       # "1 purchase waiting on the owner" (~2 s)
 ```
 
 **Step 2 — the deployed contracts deny it themselves (network,
@@ -49,7 +51,8 @@ npm run verify-live    # dry-runs spends against the live testnet fleet:
                        # compliant spend passes; over-cap (#5), stranger
                        # (#6), self-dealing (#13) and over-threshold
                        # (#15) are denied by the deployed contracts.
-                       # Expect the last line: "All live checks passed"
+                       # Expect the last line to start:
+                       # "All live checks passed:"
 ```
 
 Two honest caveats in step 2: the merchant sub-budget check (#14)

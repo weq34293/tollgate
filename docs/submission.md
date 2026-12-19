@@ -112,8 +112,11 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   docs/NATIVE-X402.md states the remaining gaps plainly.
 - Judges run (from a fresh clone: `git clone
   https://github.com/weq34293/tollgate && cd tollgate`):
-  `npm ci && npm run verify-live` (Node ≥ 22.12, internet for the
-  npm registry + testnet RPC/Horizon, no keys or toolchain: dry-runs spends against the live fleet and shows
+  `npm ci && npm test` (Node ≥ 22.12, no keys or toolchain; only
+  `npm ci` needs internet for the npm registry — expect
+  `tests 245, pass 245, fail 0`, ~25 s, fully offline after
+  install), then `npm run verify-live` (network, ~10-30 s:
+  dry-runs spends against the live fleet and shows
   the over-cap/stranger denials on every XLM vault plus #13
   self-dealing (all four XLM vaults), #15 over-threshold
   (approval-agent) denials, and the #14 merchant sub-budget check
@@ -121,8 +124,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   SKIPs once the capped vault's window has rolled — the on-chain #14
   denial tx is in the README — plus
   the native x402 evidence txs and bogus-signer `__check_auth` probe.
-  Vaults without a guard SKIP, never fake-PASS),
-  `npm test` (245 JS tests, offline), `bash
+  Vaults without a guard SKIP, never fake-PASS), `bash
   scripts/setup-toolchain.sh` once (official Rust + Stellar CLI into
   $HOME, several minutes, network, no sudo; skip if `cargo` is already
   installed), then `source "$HOME/.cargo/env"` (a fresh rustup is not

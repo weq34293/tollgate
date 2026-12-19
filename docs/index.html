@@ -22,11 +22,15 @@ rolling-window budget, per-merchant sub-budgets, allowlist, velocity, and a
 human approval queue for large spends. Denials are typed error codes the agent
 can self-correct from.</p>
 
-<p><b>Verify in ~1 minute</b> (no keys): <code>git clone
-https://github.com/weq34293/tollgate &amp;&amp; cd tollgate &amp;&amp; npm install
-&amp;&amp; npm run verify-live</code> — dry-runs spends against the fleet below;
+<p><b>Verify in ~1 minute</b> (no keys, Node &ge; 22.12): <code>git clone
+https://github.com/weq34293/tollgate &amp;&amp; cd tollgate &amp;&amp; npm ci
+&amp;&amp; npm test</code> — offline proof first (expect
+<code>tests 245, pass 245, fail 0</code>, ~25 s; only <code>npm ci</code>
+needs internet). Then <code>npm run verify-live</code> (network,
+~10-30 s) dry-runs spends against the fleet below;
 the deployed contracts themselves deny over-cap (#5), stranger (#6),
-self-dealing (#13) and over-threshold (#15). Or point any MCP client at
+self-dealing (#13) and over-threshold (#15), ending
+<code>All live checks passed:</code>. Or point any MCP client at
 <code>npm run mcp</code> (tools: lint / diff / simulate / check / spend / request / pending / recommend;
 read-only mode needs only the agent public key).</p>
 
