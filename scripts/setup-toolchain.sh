@@ -21,3 +21,6 @@ fi
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 stellar --version
 echo "Toolchain ready. Build with: stellar contract build (in contracts/policy-vault)"
+echo "NOTE: this script cannot change your current shell's PATH."
+echo "Run:  source \"\$HOME/.cargo/env\"   (or open a new terminal)"
+echo "before \"cargo test\" / \"stellar\", or they will be 'command not found'."

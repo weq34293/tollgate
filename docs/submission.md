@@ -110,8 +110,10 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   bogus-signer probe rejected inside the deployed `__check_auth`.
   The 5-agent fleet was redeployed onto the same wasm 2026-12-18;
   docs/NATIVE-X402.md states the remaining gaps plainly.
-- Judges run: `npm ci && npm run verify-live` (Node ≥ 22.12, no
-  keys or toolchain: dry-runs spends against the live fleet and shows
+- Judges run (from a fresh clone: `git clone
+  https://github.com/weq34293/tollgate && cd tollgate`):
+  `npm ci && npm run verify-live` (Node ≥ 22.12, internet for the
+  npm registry + testnet RPC/Horizon, no keys or toolchain: dry-runs spends against the live fleet and shows
   the over-cap/stranger denials on every XLM vault plus #13
   self-dealing (all four XLM vaults), #15 over-threshold
   (approval-agent) denials, and the #14 merchant sub-budget check
@@ -120,18 +122,29 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   denial tx is in the README — plus
   the native x402 evidence txs and bogus-signer `__check_auth` probe.
   Vaults without a guard SKIP, never fake-PASS),
-  `npm test` (213 JS tests), `bash scripts/setup-toolchain.sh` once
-  (official Rust + Stellar CLI; skip if `cargo` is already installed),
-  then `cd contracts/policy-vault && cargo test` (67 contract tests),
+  `npm test` (213 JS tests, offline), `bash
+  scripts/setup-toolchain.sh` once (official Rust + Stellar CLI into
+  $HOME, several minutes, network, no sudo; skip if `cargo` is already
+  installed), then `source "$HOME/.cargo/env"` (a fresh rustup is not
+  on the current shell's PATH — or open a new terminal), then
+  `cd contracts/policy-vault && cargo test` (67 contract tests).
+  The deploy scripts below are optional, need testnet
+  network/friendbot, and rewrite `demo/*.json` in the clone — run
+  them in a throwaway clone:
   `bash scripts/deploy-native-x402.sh` (fresh native x402 vault:
   settle + #5/#15 auth-layer denials),
   `bash scripts/deploy-approval.sh` (fresh approval vault + full
   request/approve/reject run), `bash scripts/deploy-testnet.sh` (fresh
-  vault + full enforcement run), `npm run dashboard`,
-  `npm run report -- --format csv` (owner audit export: spends/
+  vault + full enforcement run), `npm run dashboard` (keep running, Ctrl-C stops; first load waits
+  ~20-60 s on a full live fleet index, cached 5 min after),
+  `npm run report -- --format csv --out audit.csv` (~30-60 s live
+  indexing, no keys; `--out` because bare stdout CSV gets npm's
+  banner lines mixed in; owner audit export: spends/
   denials/approvals/owner actions, exact stroops, per-asset totals),
-  `npm run notify -- --once` (approval notifier poll),
-  `npm run lint -- examples/policy.json` (policy linter: contract-rejected
+  `npm run notify -- --once` (approval notifier poll; first run
+  seeds a baseline and notifies 0, state file gitignored),
+  `npm run lint -- examples/policy.json` (shipped example: 0 errors
+  + 1 caps-sum-ceiling warning by design, exit 0; policy linter: contract-rejected
   configs are errors; dead guards — approval threshold >= per-tx cap,
   merchant sub-budget >= window limit — empty-allowlist brick and
   velocity-unreachable budgets and all-merchants-sub-capped caps-sum

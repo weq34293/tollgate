@@ -22,10 +22,14 @@ real limits, and an agent payments dashboard).
 
 ## Verify it in ~1-2 minutes (no keys, no Rust)
 
-Requires **Node ≥ 22.12** (the Stellar SDK's floor; `node --version`):
+Requires **Node ≥ 22.12** (the Stellar SDK's floor; `node --version`)
+and internet for the first two commands (`npm ci` hits the npm
+registry; `verify-live` reads Stellar testnet RPC/Horizon).
+`npm test`, `scenarios` and `quickstart` then run fully offline:
 
 ```bash
-npm ci                 # seconds
+git clone https://github.com/weq34293/tollgate && cd tollgate
+npm ci                 # seconds (network: npm registry)
 npm run verify-live    # ~10-30 s: dry-runs spends against the live testnet
                        # fleet — compliant spend passes, over-cap (#5),
                        # stranger (#6), self-dealing (#13) and
@@ -40,7 +44,7 @@ npm run verify-live    # ~10-30 s: dry-runs spends against the live testnet
                        # on Horizon plus a bogus-signer entry rejected
                        # inside the deployed vault's __check_auth.
 npm test               # JS tests, offline
-npm run scenarios      # three owner scenarios replayed offline, <1 s
+npm run scenarios      # three owner scenarios replayed offline, ~1 s
 npm run quickstart     # buyer loop offline: local 402 merchant, policy
                        # gate, typed-denial self-correction (#14 fall
                        # back, #15 queue, #6 refuse) — no keys
@@ -118,7 +122,7 @@ Denials never throw: every refusal is a typed `{code, message, fix}`
 the agent can act on (split the payment, pick another merchant, queue
 for approval, stop). Owners watch the fleet in the dashboard and get
 approval requests pushed to Slack/Discord (`npm run notify`), and
-`npm run report -- --format csv` exports the whole trail — spends
+`npm run report -- --format csv --out audit.csv` exports the whole trail — spends
 (direct and native x402 labelled), denials with their typed codes,
 approvals, owner actions — as an accounting-ready CSV/JSON audit
 report (exact stroops, totals split by asset, never summed across
@@ -318,13 +322,21 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # never fake PASS
 npm test                    # 213 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
+                            # (the $(stellar keys secret ...) lines below
+                            # need the tollgate-owner/-agent identities the
+                            # deploy scripts create; judges can skip them)
 TOLLGATE_OWNER_SECRET=$(stellar keys secret tollgate-owner) npm run ttl-keeper
                             # extend due entries (~7d left -> ~30d) and
                             # restore archived ones; weekly cron keeps an
                             # idle vault from archiving (exit 2 = alert)
 npm run scenarios           # three owner scenarios replayed offline (above)
 npm run quickstart          # buyer loop offline: 402 merchant + typed-denial self-correction (above)
-bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI (once)
+bash scripts/setup-toolchain.sh   # official Rust + Stellar CLI into $HOME
+                            # (once, several minutes, network, no sudo;
+                            # skip if `cargo` is already installed)
+source "$HOME/.cargo/env"   # fresh rustup is not on this shell's PATH yet
+                            # (or open a new terminal) — without this the
+                            # next line fails with "cargo: command not found"
 cd contracts/policy-vault && cargo test   # 67 contract tests
 cd ../.. && bash scripts/deploy-approval.sh # approval-queue demo (above)
 bash scripts/deploy-native-x402.sh # native x402 vault: settle + #5/#15 auth-layer denials on-chain
@@ -333,10 +345,17 @@ TOLLGATE_KEEP_LIVE=1 bash scripts/deploy-testnet.sh
 TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run vault-demo
 TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) npm run x402-demo
 bash scripts/deploy-fleet.sh  # 5-agent fleet: XLM + USDC + sub-budget + approval, denials on-chain
-npm run dashboard           # http://localhost:4020 (fleet, live-indexed; per-vault
+                            # (all deploy-*.sh above: optional, need the
+                            # toolchain + testnet network/friendbot, take
+                            # minutes, and rewrite demo/*.json evidence in
+                            # this clone — run them in a throwaway clone)
+npm run dashboard           # http://localhost:4020 — keep it running (Ctrl-C
+                            # stops it); first page load waits on a full
+                            # live fleet index (~20-60 s, cached 5 min after)
+                            # (fleet, live-indexed; per-vault
                             # policy lint + read-only diff preview of a proposed
                             # policy change, weakening highlighted; /api/preview JSON)
-npm run report -- --format csv --out audit.csv  # owner audit export: spends/denials/approvals/owner actions, exact stroops, per-asset totals
+npm run report -- --format csv --out audit.csv  # owner audit export (~30-60 s live indexing, no keys; use --out — bare stdout CSV gets npm's banner lines mixed in): spends/denials/approvals/owner actions, exact stroops, per-asset totals
 npm run lint -- examples/policy.json # policy linter: contract-rejected configs (#10/#12/#13)
                             # are errors; dead guards (approval threshold >=
                             # per-tx cap, merchant cap >= window limit),
@@ -344,8 +363,16 @@ npm run lint -- examples/policy.json # policy linter: contract-rejected configs 
                             # and all-merchants-sub-capped caps-sum ceilings
                             # warn with the real effective ceiling
                             # (--strict fails on warnings, --json for CI)
+                            # (the shipped example prints 0 errors + 1
+                            # caps-sum-ceiling warning by design, exit 0)
+npm run diff -- examples/policy.json examples/policy-proposed.json
+                            # policy diff: guard moves labelled weakening/
+                            # tightening (example verdict: 1 weakening,
+                            # perTxCap 2 -> 2.5; --strict gates CI on it)
 npm run mcp                 # MCP stdio server, 8 tools (lint/diff/simulate/recommend/check/spend/request/pending)
 npm run notify -- --once    # approval notifier: one poll of the live vault
+                            # (first run seeds a baseline and notifies 0;
+                            # state in .tollgate-notify-state.json, gitignored)
 npm run notify -- --once --vault C… --vault C…
                             # watch several vaults in one process
                             # (--vault repeats / comma-separates,
