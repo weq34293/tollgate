@@ -198,3 +198,18 @@ test("report exports eventsError so salvaged spends never read as complete", () 
   // Indexed before events coverage existed: unknown, not complete.
   assert.equal(r.vaults[1].eventsError, null);
 });
+
+test("report keeps denied approval requests distinct from denied spends", () => {
+  const f = fleet();
+  f.vaults[0].denials.push({ kind: "denied", via: "request_spend", to: M1,
+    amount: 900000000n, errorCode: 18, reason: { code: "APPROVAL_QUEUE_FULL" },
+    reasonSource: "diagnostic", ledger: 115, txHash: "kk", at: null });
+  const r = buildAuditReport(f);
+  const row = r.rows.find((x) => x.txHash === "kk");
+  assert.equal(row.kind, "denied");
+  assert.equal(row.via, "request_spend");
+  assert.match(row.detail, /approval request/);
+  assert.match(reportToCsv(r), /request_spend/);
+  // Legacy denials indexed before via existed: unknown, not "spend".
+  assert.equal(r.rows.find((x) => x.txHash === "gg").via, null);
+});

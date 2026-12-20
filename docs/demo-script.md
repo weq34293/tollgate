@@ -34,4 +34,4 @@ Render: `python3 scripts/make-demo-video.py` -> docs/assets/tollgate-demo.mp4
    merchant caps past i128 max slipping through; all fixed, fail-closed
    on malformed values, regression tests lock the invariants in.
 9. **0:55 Close** (5s) — "Give your agent a budget, not your keys.
-   269 JS tests, 67 contract tests, 8 MCP tools."
+   272 JS tests, 67 contract tests, 8 MCP tools."

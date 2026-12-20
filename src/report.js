@@ -130,11 +130,15 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
         { count: 0, reasonCode: d.reason?.code ?? null };
       bucket.count += 1;
       rows.push({ ...base, ledger: d.ledger, at: d.at ?? null, kind: "denied",
-        via: null, to: d.to, ...amountFields(d.amount),
+        // via: "spend" | "request_spend"; null = indexed before the
+        // distinction existed, never silently a plain spend.
+        via: d.via ?? null, to: d.to, ...amountFields(d.amount),
         errorCode: d.errorCode ?? null,
         reasonCode: d.reason?.code ?? null,
         reasonSource: d.reasonSource ?? null,
-        detail: d.reason?.code ?? "denied",
+        detail: d.via === "request_spend"
+          ? `approval request denied: ${d.reason?.code ?? "denied"}`
+          : (d.reason?.code ?? "denied"),
         txHash: d.txHash, explorer: explorerTx(d.txHash) });
     }
 

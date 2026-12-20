@@ -420,3 +420,47 @@ test("indexFleet salvages partial events instead of rejecting the whole fleet", 
   assert.match(dark.coverage.eventsError, /RPC unreachable/);
   assert.equal(dark.coverage.complete, false);
 });
+
+test("denial history covers request_spend: a refused approval request is not invisible", async () => {
+  // request_spend runs the same validate() as spend (minus the
+  // approval threshold) and denies on the spot — per-tx cap, queue
+  // full (#18), self-dealing. Decoding only "spend" dropped every
+  // such refusal from the owner's denial history.
+  const agent = StellarSdk.Keypair.random();
+  const mkTx = (fn) => new StellarSdk.TransactionBuilder(
+    new StellarSdk.Account(agent.publicKey(), "1"),
+    { fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET },
+  ).addOperation(new StellarSdk.Contract(VAULT).call(
+    fn, StellarSdk.Address.fromString(MERCHANT).toScVal(),
+    StellarSdk.nativeToScVal(900000000n, { type: "i128" }),
+  )).setTimeout(60).build().toXDR();
+  const d = decodeFailedSpend({ envelopeXdr: mkTx("request_spend"), resultXdr: null }, VAULT);
+  assert.equal(d.kind, "denied");
+  assert.equal(d.via, "request_spend");
+  assert.equal(d.to, MERCHANT);
+  assert.equal(d.amount, 900000000n);
+  assert.equal(decodeFailedSpend({ envelopeXdr: mkTx("spend") }, VAULT).via, "spend");
+
+  // fetchDenials surfaces it, and the replay fallback must replay
+  // request_spend semantics — check_spend would mislabel any
+  // above-threshold request APPROVAL_REQUIRED (#15), a code
+  // request_spend itself never returns.
+  const rec = { successful: false, hash: "cc", ledger: 42,
+    created_at: "2026-12-20T00:00:00Z", envelope_xdr: mkTx("request_spend"), result_xdr: null };
+  let replayVia = null;
+  const { denials } = await fetchDenials(
+    { agent: agent.publicKey(), contractId: VAULT },
+    async (to, amount, via) => {
+      replayVia = via;
+      return { denied: { errorCode: 18, code: "APPROVAL_QUEUE_FULL" } };
+    },
+    { fetchImpl: async () => ({ ok: true, json: async () => (
+        { _embedded: { records: [rec] }, _links: {} }) }),
+      getTransaction: async () => { throw new Error("retention dropped"); } });
+  assert.equal(denials.length, 1);
+  assert.equal(denials[0].via, "request_spend");
+  assert.equal(replayVia, "request_spend");
+  assert.equal(denials[0].errorCode, 18);
+  assert.equal(denials[0].reason.code, "APPROVAL_QUEUE_FULL");
+  assert.equal(denials[0].reasonSource, "replay");
+});

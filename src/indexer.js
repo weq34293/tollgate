@@ -255,7 +255,11 @@ export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000,
   return deduped;
 }
 
-/** Extract {to, amount, errorCode} from a failed spend tx, or null. */
+/** Extract {to, amount, errorCode, via} from a failed spend or
+ *  request_spend tx, or null. request_spend denies on the spot with
+ *  the same typed codes (per-tx cap, queue full #18, self-dealing)
+ *  and never enters the queue — decoding only "spend" made every
+ *  refused approval request invisible in the owner's history. */
 export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
   try {
     const tx = StellarSdk.TransactionBuilder.fromXDR(envelopeXdr, StellarSdk.Networks.TESTNET);
@@ -265,11 +269,12 @@ export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
       const cid = StellarSdk.StrKey.encodeContract(
         Buffer.from(invoke.contractAddress.contractId.value));
       if (cid !== contractId) continue;
-      if (Buffer.from(invoke.functionName.bytes).toString() !== "spend") continue;
+      const via = Buffer.from(invoke.functionName.bytes).toString();
+      if (via !== "spend" && via !== "request_spend") continue;
       const [to, amount] = invoke.args.map((a) => StellarSdk.scValToNative(a));
       const m = String(resultXdr ?? "").match(/Error\(Contract, #(\d+)\)/);
       return {
-        kind: "denied", contractId, to, amount: BigInt(amount),
+        kind: "denied", via, contractId, to, amount: BigInt(amount),
         errorCode: m ? Number(m[1]) : null,
       };
     }
@@ -278,10 +283,14 @@ export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
 }
 
 /** Denied spends for one agent: failed Horizon txs to its vault,
- *  following Horizon pagination (next links, capped). The denial
- *  code is decoded exactly from the tx's diagnostic events via RPC
+ *  following Horizon pagination (next links, capped). Covers both
+ *  spend and request_spend refusals (denial.via). The denial code
+ *  is decoded exactly from the tx's diagnostic events via RPC
  *  (reasonSource "diagnostic"); only when RPC retention has dropped
- *  the tx does it fall back to replaying check_spend simulation —
+ *  the tx does it fall back to replaying the same entry point in
+ *  simulation (check_spend for spend, request_spend itself for a
+ *  refused approval request — check_spend would mislabel it
+ *  APPROVAL_REQUIRED, a code request_spend never returns) —
  *  state may have moved since, so that code is labelled "replay".
  *
  *  Returns {denials, coverage}: coverage.complete is true only when
@@ -337,8 +346,8 @@ export async function fetchDenials({ agent, contractId }, checkSpend,
       ? { errorCode, ...DENY_REASONS[errorCode] } : null;
     if (!reason) {
       const replay = checkSpend
-        ? await checkSpend(decoded.to, decoded.amount)
-        : await replayDenial(agent, contractId, decoded.to, decoded.amount);
+        ? await checkSpend(decoded.to, decoded.amount, decoded.via)
+        : await replayDenial(agent, contractId, decoded.to, decoded.amount, decoded.via);
       if (replay?.denied) { reason = replay.denied; reasonSource = "replay"; }
     }
     denials.push({
@@ -350,8 +359,10 @@ export async function fetchDenials({ agent, contractId }, checkSpend,
   return { denials: denials.sort((a, b) => a.ledger - b.ledger), coverage };
 }
 
-/** check_spend simulation: the contract's own denial code, no signing. */
-async function replayDenial(agent, contractId, to, amount) {
+/** Replay simulation: the contract's own denial code, no signing.
+ *  A refused request_spend replays as request_spend (simulation
+ *  never queues or signs; it reproduces validate + queue-full). */
+async function replayDenial(agent, contractId, to, amount, via) {
   try {
     const account = await rpc.getAccount(agent);
     const tx = new StellarSdk.TransactionBuilder(account, {

@@ -453,3 +453,14 @@ test("dashboard: failed event scan is banner-labelled, error escaped", () => {
   assert.doesNotMatch(html, /<script>alert/);
   assert.match(html, /&lt;script&gt;/);
 });
+
+test("dashboard labels a denied approval request as such, not a plain denial", () => {
+  const v = vault();
+  v.denials = [{ kind: "denied", via: "request_spend", to: M,
+    amount: 900000000n, errorCode: 5, reason: { code: "PER_TX_CAP_EXCEEDED" },
+    ledger: 42, txHash: "ab".repeat(32) }];
+  v.denialCount = 1;
+  const html = renderFleetPage(fleetOf(v));
+  assert.match(html, /denied approval request/);
+  assert.match(html, /PER_TX_CAP_EXCEEDED/);
+});
