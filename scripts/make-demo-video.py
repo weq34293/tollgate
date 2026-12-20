@@ -8,7 +8,7 @@ asserted below), strongest frame first and a conclusion last
 items deleted rather than shrunk (Occam). Numbers/txs are the live
 5-agent fleet from README.md + demo/vaults.json: 9 spends landed,
 7 denials, 1 owner-approved, 0 pending, policy lint 0/0. Re-rendered
-2026-12-20: 260 JS + 67 contract tests, 8 MCP tools, lint+diff,
+2026-12-20: 263 JS + 67 contract tests, 8 MCP tools, lint+diff,
 MCP protocol-consistency audit (notifications never execute, 3880cd8),
 facilitator endpoint transport safety (https-only off loopback,
 fc8d7c2),
@@ -185,7 +185,7 @@ scenes.append((im, 6))
 im, d = canvas()
 center(d, 180, "Give your agent a budget,", B(64))
 center(d, 265, "not your keys.", B(64), ACC)
-center(d, 385, "260 JS tests  ·  67 contract tests  ·  8 MCP tools", B(38), GRN)
+center(d, 385, "263 JS tests  ·  67 contract tests  ·  8 MCP tools", B(38), GRN)
 center(d, 445, "github.com/weq34293/tollgate", M(36), MUT)
 caption(d, "Tollgate — policy-bound wallets for AI agents.")
 scenes.append((im, 5))

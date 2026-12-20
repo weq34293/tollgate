@@ -2,7 +2,25 @@
   "name": "tollgate",
   "version": "1.0.0",
   "description": "Agent spend guard for Stellar: policy-bound wallets for AI agents paying over x402/MPP",
-  "main": "src/vault.js",
+  "main": "src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./simulate": "./src/simulate.js",
+    "./lint": "./src/lint.js",
+    "./diff": "./src/diff.js",
+    "./recommend": "./src/recommend.js",
+    "./facilitator": "./src/facilitator.js",
+    "./x402-auth": "./src/x402-auth.js",
+    "./src/*": "./src/*",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src"
+  ],
   "scripts": {
     "test": "node --test test/*.test.js",
     "vault-demo": "node demo/vault-demo.js",

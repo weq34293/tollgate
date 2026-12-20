@@ -1,0 +1,320 @@
+// Tollgate public API types (package root). Hand-written to match
+// src/index.js; test/package-entry.test.js guards that every root
+// export is declared here. Amounts are decimal strings in token
+// units ("1.5") unless a name says Stroops (bigint base units).
+import type { Keypair, rpc as Rpc, xdr } from "@stellar/stellar-sdk";
+
+/** A typed policy denial: self-correct from code/message/fix. */
+export interface Denied {
+  errorCode?: number;
+  code: string;
+  message: string;
+  fix?: string;
+}
+
+/** invokeContract / client call result. Denials never throw. */
+export interface InvokeResult {
+  ok: boolean;
+  hash?: string;
+  ledger?: number;
+  returnValue?: xdr.ScVal;
+  denied?: Denied;
+}
+
+export interface PendingRequest {
+  id: number;
+  to: string;
+  amountStroops: bigint;
+  amountXlm: string;
+  requestedLedger: number;
+  expiresLedger: number;
+}
+
+/** Decimal policy shape shared by simulate/lint/diff/recommend. */
+export interface Policy {
+  perTxCap: string | number;
+  windowLimit: string | number;
+  windowLedgers: number;
+  maxTxsPerWindow?: number;
+  approvalThreshold?: string | number;
+  expiresLedger?: number;
+  startLedger?: number;
+  allowlist?: string[];
+  merchantCaps?: Record<string, string | number>;
+  balance?: string | number;
+  revoked?: boolean;
+  paused?: boolean;
+  owner?: string;
+  agent?: string;
+  vault?: string;
+  token?: string;
+}
+
+export interface TrafficItem {
+  to: string;
+  amount: string | number;
+  ledger: number;
+  kind?: "legit" | "attack";
+  label?: string;
+}
+
+export interface Verdict extends TrafficItem {
+  allowed: boolean;
+  code?: string;
+}
+
+export declare const SOROBAN_RPC: string;
+export declare const rpc: Rpc.Server;
+export declare const DENY_REASONS: Record<
+  number, { code: string; message: string; fix: string }>;
+export declare const I128_MIN: bigint;
+export declare const I128_MAX: bigint;
+export declare const ESTIMATED_LEDGER_SECONDS: number;
+
+/** Exact decimal -> stroops (throws on sub-stroop/junk input). */
+export declare function toStroops(amount: string | number): bigint;
+/** Stroops -> exact decimal string. */
+export declare function fromStroops(stroops: bigint | number | string): string;
+/** The shared exact amount parser (same rules as toStroops). */
+export declare function parseStroops(amount: string | number): bigint;
+/** Format stroops as a decimal string (lint/diff display form). */
+export declare function fmtStroops(stroops: bigint | number | string): string;
+
+export declare function explorerTx(hash: string): string;
+export declare function explorerContract(contractId: string): string;
+
+/** Exact contract error code from diagnostic events, or null. */
+export declare function extractContractErrorCode(
+  diagnosticEvents: unknown[] | null | undefined,
+  contractId?: string): number | null;
+
+/** Simulate, sign, submit and confirm one contract call. Policy
+ *  denials return {ok:false, denied}; submission ambiguity throws
+ *  an Error carrying code/hash (TRY_AGAIN_LATER retryable,
+ *  TX_UNCONFIRMED check-before-retrying). */
+export declare function invokeContract(opts: {
+  contractId: string;
+  method: string;
+  args: xdr.ScVal[];
+  signer: Keypair;
+  rpcImpl?: unknown;
+  sleepImpl?: (ms: number) => Promise<void>;
+  pollAttempts?: number;
+  pollIntervalMs?: number;
+}): Promise<InvokeResult>;
+
+export declare class VaultClient {
+  constructor(opts: { contractId: string; agentKeypair: Keypair });
+  contractId: string;
+  agentKeypair: Keypair;
+  spend(opts: { to: string; amountXlm: string | number }): Promise<InvokeResult>;
+  checkSpend(opts: { to: string; amountXlm: string | number }): Promise<InvokeResult>;
+  requestSpend(opts: { to: string; amountXlm: string | number }):
+    Promise<InvokeResult & { requestId?: number }>;
+  getPending(): Promise<PendingRequest[]>;
+}
+
+export declare class OwnerClient {
+  constructor(opts: {
+    contractId: string;
+    ownerKeypair: Keypair;
+    invokeImpl?: typeof invokeContract;
+  });
+  contractId: string;
+  ownerKeypair: Keypair;
+  deposit(amountXlm: string | number): Promise<InvokeResult>;
+  withdraw(amountXlm: string | number): Promise<InvokeResult>;
+  setAllowlist(merchants: string[]): Promise<InvokeResult>;
+  addMerchant(merchant: string): Promise<InvokeResult>;
+  removeMerchant(merchant: string): Promise<InvokeResult>;
+  updateLimits(opts: {
+    perTxCapXlm: string | number;
+    windowLimitXlm: string | number;
+    maxTxsPerWindow: number;
+    expiresLedger: number;
+    approvalThresholdXlm: string | number;
+  }): Promise<InvokeResult>;
+  pause(): Promise<InvokeResult>;
+  unpause(): Promise<InvokeResult>;
+  revoke(): Promise<InvokeResult>;
+  rotateAgent(newAgent: string): Promise<InvokeResult>;
+  setMerchantCap(merchant: string, capXlm: string | number): Promise<InvokeResult>;
+  approveSpend(id: number | bigint | string): Promise<InvokeResult>;
+  rejectSpend(id: number | bigint | string): Promise<InvokeResult>;
+  getPending(): Promise<PendingRequest[]>;
+  checkTtl(opts?: Record<string, unknown>): Promise<unknown>;
+  maintainTtl(opts?: Record<string, unknown>): Promise<unknown>;
+}
+
+export declare function rotateAgent(opts: {
+  contractId: string; ownerKeypair: Keypair; newAgent: string;
+}): Promise<InvokeResult>;
+export declare function setMerchantCap(opts: {
+  contractId: string; ownerKeypair: Keypair;
+  merchant: string; capXlm: string | number;
+}): Promise<InvokeResult>;
+export declare function getMerchantCap(opts: {
+  contractId: string; merchant: string; sourceAccount: string;
+}): Promise<{ ok: true; capStroops: bigint; capXlm: string }>;
+export declare function approveSpend(opts: {
+  contractId: string; ownerKeypair: Keypair;
+  id: number | bigint | string;
+}): Promise<InvokeResult>;
+export declare function rejectSpend(opts: {
+  contractId: string; ownerKeypair: Keypair;
+  id: number | bigint | string;
+}): Promise<InvokeResult>;
+export declare function getPending(opts: {
+  contractId: string; sourceAccount: string;
+}): Promise<PendingRequest[]>;
+
+/** Offline policy backtest mirroring the contract's validate(). */
+export declare function simulate(policy: Policy, traffic: TrafficItem[]): {
+  verdicts: Verdict[];
+  allowed: number;
+  denied: number;
+  byCode: Record<string, number>;
+  totalSpentStroops: string;
+  firstDenial: Verdict | null;
+};
+
+export interface LintFinding {
+  severity: "error" | "warning";
+  code: string;
+  field: string;
+  message: string;
+  fix: string;
+  onChainError?: number;
+}
+
+export declare function lintPolicy(
+  policy: Policy, opts?: { currentLedger?: number | null }): {
+  ok: boolean;
+  errors: number;
+  warnings: number;
+  findings: LintFinding[];
+  summary: {
+    perTxCapStroops: string | null;
+    windowLimitStroops: string | null;
+    effectiveWindowCeilingStroops: string | null;
+    allowlistSize: number;
+  };
+};
+
+/** StrKey validation: {kind} on success, {error, kind?} otherwise. */
+export declare function checkStrKey(value: unknown):
+  { kind: string; error?: undefined } |
+  { error: string; kind?: string; version?: string };
+
+export declare function diffPolicies(
+  oldPolicy: Policy, newPolicy: Policy): {
+  ok: boolean;
+  errors: string[];
+  changes: Array<{
+    field: string;
+    direction: "weakening" | "tightening" | "neutral";
+    detail: string;
+    score?: number;
+    needsReview?: boolean;
+  }>;
+  ceiling: {
+    oldStroops: string; newStroops: string;
+    oldXlm: string; newXlm: string;
+    ratio: number | null; perLedgerRatio: number;
+  } | null;
+  verdict: {
+    level: string;
+    safeWithoutReview: boolean;
+    weakening: number;
+    tightening: number;
+    neutral: number;
+    worst: unknown;
+    summary: string;
+  };
+};
+
+export declare function recommendPolicy(
+  traffic: TrafficItem[],
+  options?: {
+    windowLedgers?: number;
+    maxAttackLoss?: string | number;
+    attackWeight?: number;
+    approvalFriction?: number;
+    countWeight?: number;
+    maxTxsPerWindow?: number;
+    baselinePolicy?: Policy;
+    startLedger?: number;
+    expiresLedger?: number;
+    owner?: string;
+    agent?: string;
+    vault?: string;
+    token?: string;
+  }): { policy: Policy; report: Record<string, unknown> };
+
+export interface FacilitatorPaymentOpts {
+  vaultId: string;
+  tokenId: string;
+  payTo: string;
+  amountStroops: bigint;
+  agentKeypair: Keypair;
+  currentLedger: number;
+  maxTimeoutSeconds?: number;
+  network?: string;
+  resource?: { url: string; description: string; mimeType: string };
+  credentialsVersion?: 1 | 2;
+}
+
+export declare function buildNativeX402AuthEntry(opts: {
+  vaultId: string;
+  tokenId: string;
+  to: string;
+  amountStroops: bigint;
+  agentKeypair: Keypair;
+  signatureExpirationLedger: number;
+  nonce?: bigint;
+  networkPassphrase?: string;
+  credentialsVersion?: 1 | 2;
+}): { entry: unknown; entryXdrBase64: string; payloadHashHex: string };
+
+export declare function buildFacilitatorPayment(
+  opts: FacilitatorPaymentOpts): {
+  paymentPayload: Record<string, unknown>;
+  paymentRequirements: Record<string, unknown>;
+  signatureExpirationLedger: number;
+};
+
+/** Throws named unless https (http only on loopback). */
+export declare function validateFacilitatorUrl(facilitatorUrl: string): string;
+
+export declare function facilitatorPost(opts: {
+  facilitatorUrl: string;
+  route: string;
+  paymentPayload: Record<string, unknown>;
+  paymentRequirements: Record<string, unknown>;
+  apiKey?: string;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}): Promise<{ status: number; body: unknown }>;
+
+/** One-call buyer path: policy preflight -> /verify -> policy
+ *  re-check -> /settle. outcomeUnknown means reconcile before
+ *  retrying (a blind retry can double-pay). */
+export declare function payViaFacilitator(opts: {
+  payment: FacilitatorPaymentOpts;
+  check?: (p: { to: string; amountStroops: bigint }) =>
+    Promise<{ ok: boolean; denied?: Denied }>;
+  facilitatorUrl: string;
+  apiKey?: string;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}): Promise<{
+  ok: boolean;
+  stage: "preflight" | "verify" | "pre-settle" | "settle" | "settled";
+  denied?: Denied;
+  reason?: string;
+  outcomeUnknown?: boolean;
+  transaction?: string;
+  signatureExpirationLedger?: number;
+  verify?: unknown;
+  settle?: unknown;
+}>;
