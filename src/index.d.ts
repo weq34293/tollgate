@@ -104,13 +104,29 @@ export declare function invokeContract(opts: {
 }): Promise<InvokeResult>;
 
 export declare class VaultClient {
-  constructor(opts: { contractId: string; agentKeypair: Keypair });
+  /** intentPolicy: owner-declared purposes (see IntentPolicy);
+   *  when wired, spend entry points bind each payment to its
+   *  declared intent before any RPC. Malformed policy throws. */
+  constructor(opts: {
+    contractId: string;
+    agentKeypair: Keypair;
+    intentPolicy?: IntentPolicy;
+  });
   contractId: string;
   agentKeypair: Keypair;
-  spend(opts: { to: string; amountXlm: string | number }): Promise<InvokeResult>;
-  checkSpend(opts: { to: string; amountXlm: string | number }): Promise<InvokeResult>;
-  requestSpend(opts: { to: string; amountXlm: string | number }):
-    Promise<InvokeResult & { requestId?: number }>;
+  intentPolicy?: IntentPolicy;
+  spend(opts: {
+    to: string; amountXlm: string | number;
+    intent?: { category: string; resourceUrl?: string };
+  }): Promise<InvokeResult>;
+  checkSpend(opts: {
+    to: string; amountXlm: string | number;
+    intent?: { category: string; resourceUrl?: string };
+  }): Promise<InvokeResult>;
+  requestSpend(opts: {
+    to: string; amountXlm: string | number;
+    intent?: { category: string; resourceUrl?: string };
+  }): Promise<InvokeResult & { requestId?: number }>;
   getPending(): Promise<PendingRequest[]>;
 }
 
@@ -307,9 +323,16 @@ export declare function payViaFacilitator(opts: {
   apiKey?: string;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  /** Owner-declared purposes; when wired, intent is checked before
+   *  the policy preflight and any facilitator call (stage "intent",
+   *  typed INTENT_* denial). Malformed policy throws named. */
+  intentPolicy?: IntentPolicy;
+  /** Agent-declared purpose; resourceUrl defaults to
+   *  payment.resource.url. Intent without intentPolicy throws. */
+  intent?: { category: string; resourceUrl?: string };
 }): Promise<{
   ok: boolean;
-  stage: "preflight" | "verify" | "pre-settle" | "settle" | "settled";
+  stage: "intent" | "preflight" | "verify" | "pre-settle" | "settle" | "settled";
   denied?: Denied;
   reason?: string;
   outcomeUnknown?: boolean;
@@ -356,11 +379,18 @@ export interface IntentPolicy {
 export type IntentVerdict =
   | { ok: true }
   | { ok: false; denied: { code: string; message: string; fix: string } };
+/** Throws named on a malformed owner policy; returns it unchanged.
+ *  Wire-time validation for VaultClient / payViaFacilitator. */
+export declare function validateIntentPolicy(
+  intentPolicy: IntentPolicy): IntentPolicy;
 export declare function checkIntent(
   intentPolicy: IntentPolicy,
   payment: {
     to: string;
-    amount: string | number;
+    /** XLM decimal — exactly one of amount / amountStroops. */
+    amount?: string | number;
+    /** Exact BigInt stroops (the facilitator path's unit). */
+    amountStroops?: bigint;
     intent?: { category: string; resourceUrl?: string };
   }): IntentVerdict;
 export declare function withIntentGate<T>(

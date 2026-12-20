@@ -22,7 +22,7 @@ real limits, and an agent payments dashboard).
 
 ## Verify it in ~1-2 minutes (no keys, no Rust)
 
-**301 JS tests + 67 contract tests + 8 MCP tools**, a 5-vault fleet
+**315 JS tests + 67 contract tests + 8 MCP tools**, a 5-vault fleet
 live on Stellar testnet, and every claim below checkable from this
 repo. Requires **Node ≥ 22.12** (the Stellar SDK's floor;
 `node --version`). Only `npm ci` (npm registry) and the optional
@@ -34,7 +34,7 @@ offline, so a slow testnet can never block the proof.
 ```bash
 git clone https://github.com/weq34293/tollgate && cd tollgate
 npm ci                 # seconds (network: npm registry)
-npm test               # expect: tests 301, pass 301, fail 0 (~25-60 s)
+npm test               # expect: tests 315, pass 315, fail 0 (~25-60 s)
 npm run scenarios      # three owners replayed; final summary line
                        # starts "=> 5 allowed, 19 denied" and ends
                        # "spent 5 of 24 attempted" (~2 s)
@@ -149,9 +149,18 @@ optional per-intent ceiling — and denies, with the same typed
 `{code, message, fix}` shape, a payment whose declared intent
 mismatches (`INTENT_CATEGORY_MISMATCH`, `INTENT_HOST_MISMATCH`,
 `INTENT_AMOUNT_ABOVE_DECLARED`, `INTENT_MISSING`,
-`INTENT_UNDECLARED_MERCHANT`) before any spend gate runs
-(`withIntentGate` composes it in front of a spend gate; a denial
-never reaches the gate). Honest scope: this is not semantic/LLM
+`INTENT_UNDECLARED_MERCHANT`) before any spend gate runs. It is
+wired into the real buyer paths, opt-in: pass `intentPolicy` to
+`new VaultClient({intentPolicy})` and every `spend`/`checkSpend`/
+`requestSpend({intent})` is bound before any RPC, or to
+`payViaFacilitator({intentPolicy, intent})` and a mismatch returns
+`stage:"intent"` before the policy preflight and before the
+facilitator is contacted (the resource host defaults to the URL in
+the 402 quote). No policy wired = the old behavior exactly;
+declaring intent without a policy throws named instead of being
+silently ignored, and a malformed policy throws at wiring time.
+`withIntentGate` still composes it in front of any custom gate.
+Honest scope: this is not semantic/LLM
 review and it runs off-chain in the buyer's stack — an agent that
 skips the preflight is still bounded by the contract's
 allowlist/caps/velocity, it just loses the purpose check. What it
@@ -451,7 +460,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 301 JS tests: stroops, deterministic intent binding (owner-declared category/host/per-intent ceiling, off-chain preflight), policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report, submission/confirmation hardening, webhook delivery semantics, indexer partial-failure coverage, dashboard loopback bind, one shared exact amount parser (representation never changes a verdict), facilitator endpoint transport safety (https-only off loopback; apiKey + signed payload never cleartext), no-argument entry points reject unknown argv (--help never starts a server or spends), demo env config fail-closed (strict-decimal numerics, missing/malformed env named before secret/network/spend), package entry + TypeScript declarations (root/subpath exports, drift-guarded), MCP unknown-argument rejection (typo'd guards fail named with did-you-mean, schema declares every consumed field), event-scan partial-failure salvage (one failed getEvents segment cannot reject the fleet index; salvaged spends labelled incomplete), denial history covers refused request_spend approval requests (via-labelled in dashboard + audit export, default RPC replay replays the same entry point (request_spend itself, never check_spend-mislabelled APPROVAL_REQUIRED)) and refused owner approve_spend/reject_spend (owner history scanned too, coverage.ownerScanned honest when unscanned, request-id labelled, no invented amount; all four spend entry points covered, owner refusals never replay-labelled) and refused owner admin txs (pause/revoke/set_merchant_cap/update_limits/…: typed code where the contract has one, "no typed contract error" where it does not — a failed pause is the kill switch not taking; envelope fields only, fleet header counts them apart from agent denials), fleet spent totalled per asset (XLM and USDC never summed into one number; dashboard header + /api/fleet spentByAsset, unlabeled vaults bucketed unknown), deploy-your-own-policy (policy JSON -> lint-gated stellar CLI sequence, dry-run by default, --execute stops naming step+vault on mid-sequence failure)
+npm test                    # 315 JS tests: stroops, deterministic intent binding (owner-declared category/host/per-intent ceiling, off-chain preflight wired into VaultClient + payViaFacilitator), policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report, submission/confirmation hardening, webhook delivery semantics, indexer partial-failure coverage, dashboard loopback bind, one shared exact amount parser (representation never changes a verdict), facilitator endpoint transport safety (https-only off loopback; apiKey + signed payload never cleartext), no-argument entry points reject unknown argv (--help never starts a server or spends), demo env config fail-closed (strict-decimal numerics, missing/malformed env named before secret/network/spend), package entry + TypeScript declarations (root/subpath exports, drift-guarded), MCP unknown-argument rejection (typo'd guards fail named with did-you-mean, schema declares every consumed field), event-scan partial-failure salvage (one failed getEvents segment cannot reject the fleet index; salvaged spends labelled incomplete), denial history covers refused request_spend approval requests (via-labelled in dashboard + audit export, default RPC replay replays the same entry point (request_spend itself, never check_spend-mislabelled APPROVAL_REQUIRED)) and refused owner approve_spend/reject_spend (owner history scanned too, coverage.ownerScanned honest when unscanned, request-id labelled, no invented amount; all four spend entry points covered, owner refusals never replay-labelled) and refused owner admin txs (pause/revoke/set_merchant_cap/update_limits/…: typed code where the contract has one, "no typed contract error" where it does not — a failed pause is the kill switch not taking; envelope fields only, fleet header counts them apart from agent denials), fleet spent totalled per asset (XLM and USDC never summed into one number; dashboard header + /api/fleet spentByAsset, unlabeled vaults bucketed unknown), deploy-your-own-policy (policy JSON -> lint-gated stellar CLI sequence, dry-run by default, --execute stops naming step+vault on mid-sequence failure)
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
                             # (the $(stellar keys secret ...) lines below
                             # need the tollgate-owner/-agent identities the

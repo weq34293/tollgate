@@ -5,6 +5,7 @@
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { checkVaultTtl, maintainVaultTtl, SOROBAN_RPC_URL } from "./ttl.js";
 import { toStroops, fromStroops } from "./amount.js";
+import { checkIntent, validateIntentPolicy } from "./intent.js";
 
 export { toStroops, fromStroops } from "./amount.js";
 
@@ -319,15 +320,39 @@ export async function getPending({ contractId, sourceAccount }) {
 }
 
 export class VaultClient {
-  constructor({ contractId, agentKeypair }) {
+  /** intentPolicy (optional, src/intent.js): owner-declared purpose
+   *  per merchant. When wired, spend/checkSpend/requestSpend bind
+   *  each payment to its declared intent before any RPC and return
+   *  {ok:false, denied:{code:"INTENT_*",message,fix}} on mismatch.
+   *  Malformed policy throws named here, at wiring time. Omit for
+   *  the old behavior exactly. */
+  constructor({ contractId, agentKeypair, intentPolicy }) {
     this.contractId = contractId;
     this.agentKeypair = agentKeypair;
+    if (intentPolicy !== undefined) validateIntentPolicy(intentPolicy);
+    this.intentPolicy = intentPolicy;
+  }
+
+  // Intent gate shared by the three spend entry points. Returns a
+  // denial result or null. Intent declared without a wired policy
+  // throws named — never silently ignored.
+  #intentGate(to, amountXlm, intent) {
+    if (intent !== undefined && this.intentPolicy === undefined)
+      throw new Error("intent declared but no intentPolicy wired: " +
+        "pass intentPolicy to the VaultClient constructor or drop " +
+        "intent — refusing to silently ignore a declared guard");
+    if (this.intentPolicy === undefined) return null;
+    const verdict = checkIntent(this.intentPolicy,
+      { to, amount: amountXlm, intent });
+    return verdict.ok ? null : { ok: false, denied: verdict.denied };
   }
 
   /** Spend from the vault. Returns {ok:true,hash,ledger} or
    *  {ok:false,denied:{errorCode,code,message,fix}}. Never throws on a
    *  policy denial — denial is a normal, structured answer. */
-  async spend({ to, amountXlm }) {
+  async spend({ to, amountXlm, intent }) {
+    const denied = this.#intentGate(to, amountXlm, intent);
+    if (denied) return denied;
     return invoke({
       contractId: this.contractId,
       method: "spend",
@@ -337,7 +362,9 @@ export class VaultClient {
   }
 
   /** Dry-run via check_spend simulation: same denial shape, no money moves. */
-  async checkSpend({ to, amountXlm }) {
+  async checkSpend({ to, amountXlm, intent }) {
+    const denied = this.#intentGate(to, amountXlm, intent);
+    if (denied) return denied;
     const account = await rpc.getAccount(this.agentKeypair.publicKey());
     const contract = new StellarSdk.Contract(this.contractId);
     const tx = new StellarSdk.TransactionBuilder(account, {
@@ -361,7 +388,9 @@ export class VaultClient {
    *  an unqualified request returns the usual {ok:false,denied}
    *  instead of entering the queue. Success adds requestId. Filing
    *  reserves no budget: approval re-validates at decision time. */
-  async requestSpend({ to, amountXlm }) {
+  async requestSpend({ to, amountXlm, intent }) {
+    const denied = this.#intentGate(to, amountXlm, intent);
+    if (denied) return denied;
     const r = await invoke({
       contractId: this.contractId,
       method: "request_spend",

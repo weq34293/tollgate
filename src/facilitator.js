@@ -16,6 +16,7 @@
 // module only builds and sends; it never claims acceptance.
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { buildNativeX402AuthEntry } from "./x402-auth.js";
+import { checkIntent, validateIntentPolicy } from "./intent.js";
 
 const { xdr } = StellarSdk;
 
@@ -264,10 +265,22 @@ export async function facilitatorPost({
  * @param {string} [opts.apiKey]  sent as Bearer, never returned/logged
  * @param {number} [opts.timeoutMs]  per facilitator call
  * @param {Function} [opts.fetchImpl]  injectable for tests
+ * @param {object} [opts.intentPolicy]  owner-declared purposes per
+ *        merchant (src/intent.js). When wired, the payment is bound
+ *        to its declared purpose before the policy preflight and
+ *        before any facilitator call: a mismatch returns stage
+ *        "intent" with a typed INTENT_* denial and neither check()
+ *        nor the facilitator is contacted. Malformed policy throws
+ *        named at entry. Omit for the old behavior exactly.
+ * @param {object} [opts.intent]  agent-declared purpose for this
+ *        payment {category, resourceUrl?}; resourceUrl defaults to
+ *        payment.resource.url (the resource in the 402 quote) when
+ *        the caller set one. Passing intent without intentPolicy
+ *        throws named — a declared guard is never silently ignored.
  * @returns {Promise<object>} { ok:true, stage:"settled", transaction,
  *   signatureExpirationLedger, verify, settle } or { ok:false, stage:
- *   "preflight"|"verify"|"pre-settle"|"settle", denied?, reason?,
- *   outcomeUnknown?, verify?, settle? }
+ *   "intent"|"preflight"|"verify"|"pre-settle"|"settle", denied?,
+ *   reason?, outcomeUnknown?, verify?, settle? }
  */
 export async function payViaFacilitator({
   payment,
@@ -276,6 +289,8 @@ export async function payViaFacilitator({
   apiKey,
   timeoutMs,
   fetchImpl,
+  intentPolicy,
+  intent,
 }) {
   // Validate before the policy check runs: a check has side effects
   // (RPC simulation, budget reads) and must not fire for a payment
@@ -284,6 +299,12 @@ export async function payViaFacilitator({
   if (check !== undefined && typeof check !== "function") {
     throw new Error("check must be a function");
   }
+  if (intent !== undefined && intentPolicy === undefined) {
+    throw new Error("intent declared but no intentPolicy wired: " +
+      "pass intentPolicy (owner-declared purposes) or drop intent — " +
+      "refusing to silently ignore a declared guard");
+  }
+  if (intentPolicy !== undefined) validateIntentPolicy(intentPolicy);
   if (
     !payment ||
     typeof payment.amountStroops !== "bigint" ||
@@ -324,6 +345,26 @@ export async function payViaFacilitator({
     }
     return null;
   };
+
+  // Intent binding first: purpose mismatch must not spend a policy
+  // simulation or a facilitator round-trip. Amount is the exact
+  // stroops being paid; the resource host defaults to the URL in
+  // the quote being paid for.
+  if (intentPolicy !== undefined) {
+    const declared = intent && typeof intent === "object" &&
+        !Array.isArray(intent) && intent.resourceUrl === undefined &&
+        typeof payment.resource?.url === "string"
+      ? { ...intent, resourceUrl: payment.resource.url }
+      : intent;
+    const verdict = checkIntent(intentPolicy, {
+      to: payment.payTo,
+      amountStroops: payment.amountStroops,
+      intent: declared,
+    });
+    if (!verdict.ok) {
+      return { ok: false, stage: "intent", denied: verdict.denied };
+    }
+  }
 
   if (check) {
     const denied = await gate();

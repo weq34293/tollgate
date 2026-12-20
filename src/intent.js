@@ -27,12 +27,20 @@
 // payment-side problem is a typed denial, never a pass. Amounts
 // parse through amount.js, so representation never changes a
 // verdict between declaring and spending.
+//
+// Wired into the real buyer paths, not just composable:
+// payViaFacilitator({intentPolicy, intent}) checks before the
+// policy preflight and any facilitator call, and
+// new VaultClient({intentPolicy}) gates spend/checkSpend/
+// requestSpend before any RPC. Both are opt-in: no policy wired
+// means the old behavior exactly, and passing intent without a
+// policy throws named instead of being silently ignored.
 
 import { parseStroops } from "./amount.js";
 
 const POLICY_FIELDS = new Set(["merchants", "requireIntent"]);
 const MERCHANT_FIELDS = new Set(["category", "maxAmount", "hosts"]);
-const PAYMENT_FIELDS = new Set(["to", "amount", "intent"]);
+const PAYMENT_FIELDS = new Set(["to", "amount", "amountStroops", "intent"]);
 const INTENT_FIELDS = new Set(["category", "resourceUrl"]);
 
 function rejectUnknown(obj, allowed, path) {
@@ -104,10 +112,24 @@ const deny = (code, message, fix) =>
   ({ ok: false, denied: { code, message, fix } });
 
 /**
+ * Validate an owner intent policy at wiring time (VaultClient
+ * constructor, payViaFacilitator entry): throws named on any
+ * malformation so a typo'd guard fails where it is wired, never
+ * silently mid-payment. Returns the policy unchanged.
+ */
+export function validateIntentPolicy(intentPolicy) {
+  normalizePolicy(intentPolicy);
+  return intentPolicy;
+}
+
+/**
  * Check one payment against the owner's declared purposes.
  * intentPolicy: { merchants: { [address]: { category,
  *                   maxAmount?, hosts? } }, requireIntent? }
- * payment: { to, amount, intent?: { category, resourceUrl? } }
+ * payment: { to, amount | amountStroops, intent?: { category,
+ *            resourceUrl? } } — amount is the XLM decimal,
+ *            amountStroops the exact BigInt the facilitator path
+ *            already carries; exactly one of the two.
  * Returns {ok:true} or {ok:false, denied:{code,message,fix}}.
  * Throws (named) only on a malformed owner policy or unknown
  * fields — owner config errors must never read as a pass.
@@ -118,17 +140,24 @@ export function checkIntent(intentPolicy, payment) {
       Array.isArray(payment))
     throw new Error("payment must be an object {to, amount, intent?}");
   rejectUnknown(payment, PAYMENT_FIELDS, "payment");
-  const { to, amount, intent } = payment;
+  const { to, amount, amountStroops, intent } = payment;
   if (typeof to !== "string" || to === "")
     throw new Error("payment.to must be a merchant address string");
+  if (amount != null && amountStroops != null)
+    throw new Error("payment.amount and payment.amountStroops are " +
+      "both set — declare the amount once, in one unit");
 
   let stroops;
-  try { stroops = parseStroops(amount); }
-  catch { stroops = null; }
+  if (amountStroops != null) {
+    stroops = typeof amountStroops === "bigint" ? amountStroops : null;
+  } else {
+    try { stroops = parseStroops(amount); }
+    catch { stroops = null; }
+  }
   if (stroops === null || stroops <= 0n)
     return deny("INTENT_AMOUNT_INVALID",
-      `amount ${JSON.stringify(amount)} is not a positive ` +
-      "stroop-exact amount",
+      `amount ${JSON.stringify(amount ?? String(amountStroops))} ` +
+      "is not a positive stroop-exact amount",
       "declare the exact positive amount from the merchant quote");
 
   const decl = policy.merchants.get(to);
