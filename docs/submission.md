@@ -262,8 +262,17 @@ and vault id with no success line; read-back matched (config set,
 balance 0, no funds moved), and running the remaining deposit step
 with a corrected 1 USDC (tx
 `0b7aec44fc80ae49870dc7da43e1804c8b4ab433a67c1cdcf0c26ea8f2fb42bd`)
-funded the same vault. This mitigates, not eliminates, the verify/settle
-race (a change during `/settle` itself still fails cleanly on-chain,
+funded the same vault. The deploy step itself failing was run
+live too (2026-12-21, same self-deployment setup): `--execute`
+with a nonexistent `--source` identity name exited 2 with empty
+stdout (no `vault=` success line) and an error naming the step
+("deploy step deploy failed before a vault id was returned: …
+invalid signing key or identity name"); the owner's latest
+on-chain transaction was unchanged before/after, so no vault or
+transaction was created and no funds moved. A nonexistent
+`--wasm` path fails earlier still, locally, with a named "wasm
+not found" error and exit 2 before anything runs. This
+mitigates, not eliminates, the verify/settle race (a change during `/settle` itself still fails cleanly on-chain,
 never as an over-limit payment; docs/NATIVE-X402.md gap 4). Honest
 limit: testnet only today, unaudited, no external users yet — the
 fleet, scenarios and live denials are the evidence, not traction

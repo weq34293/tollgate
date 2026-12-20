@@ -219,6 +219,16 @@ message directs — running the remaining deposit step from the
 dry-run script with a corrected amount (1 USDC, tx
 `0b7aec44fc80ae49870dc7da43e1804c8b4ab433a67c1cdcf0c26ea8f2fb42bd`,
 ledger 6353839) — funded the same vault to 10000000 stroops.
+The deploy step itself failing was run live too (2026-12-21, same
+self-deployment setup): `--execute` with a nonexistent `--source`
+identity name exited 2 with empty stdout (no `vault=` success
+line) and an error naming the step — "deploy step deploy failed
+before a vault id was returned: … invalid signing key or identity
+name" — and the owner's latest on-chain transaction was unchanged
+before/after, so no vault or transaction was created and no funds
+moved. A nonexistent `--wasm` path fails earlier still, locally,
+with a named "wasm not found" error and exit 2 before anything
+runs.
 
 ### Or as MCP tools (agent-native)
 
