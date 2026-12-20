@@ -33,7 +33,7 @@ skipping a wrapper, and parallel spends cannot race a stale counter.
 1. **Evaluate offline, no keys, no chain.** `npm run quickstart` runs the
    402 → policy gate → typed-denial self-correction loop against a local
    merchant; `npm run scenarios` replays the three buyers above;
-   `npm test` runs the 288 JS tests. This is the "feel it before funding
+   `npm test` runs the 301 JS tests. This is the "feel it before funding
    anything" step.
 2. **Design the policy before funding.** One policy JSON flows through
    `npm run lint` (dead guards and contract-rejected configs fail before
@@ -92,7 +92,9 @@ keeper, and audit-export retention — priced per vault per month, with
 the free tier being exactly this repo. What would falsify it: owners
 self-hosting the console happily (then there is no business, only a
 public good), or buyers demanding semantic payment review instead
-(Stellar Policy Pay already adds GenLayer review; Tollgate has none).
+(Stellar Policy Pay already adds GenLayer review; Tollgate's intent
+layer is deterministic purpose binding — category/hosts/ceiling —
+not a semantic verdict).
 
 ## Mainnet readiness gates (what stands between this and real money)
 

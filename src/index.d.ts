@@ -340,3 +340,32 @@ export declare function runDeployPlan(
   plan: { commands: Array<{ label: string; argv: string[] }> },
   runner: (argv: string[]) => Promise<string>):
   Promise<{ vaultId: string }>;
+
+/** Deterministic intent binding (owner-declared purpose per
+ *  merchant: category, optional resource hosts and per-intent
+ *  ceiling). Off-chain preflight, not semantic/LLM review; the
+ *  contract remains the money enforcement. */
+export interface IntentPolicy {
+  merchants: Record<string, {
+    category: string;
+    maxAmount?: string | number;
+    hosts?: string[];
+  }>;
+  requireIntent?: boolean;
+}
+export type IntentVerdict =
+  | { ok: true }
+  | { ok: false; denied: { code: string; message: string; fix: string } };
+export declare function checkIntent(
+  intentPolicy: IntentPolicy,
+  payment: {
+    to: string;
+    amount: string | number;
+    intent?: { category: string; resourceUrl?: string };
+  }): IntentVerdict;
+export declare function withIntentGate<T>(
+  gate: (to: string, amount: string | number) => Promise<T>,
+  intentPolicy: IntentPolicy,
+): (to: string, amount: string | number,
+    intent?: { category: string; resourceUrl?: string }) =>
+  Promise<T | IntentVerdict>;

@@ -28,17 +28,17 @@ that date, not proof of absence.
 | Policy linter (dead-guard detection) | ✅ approval tier / sub-budget that can never fire, velocity-unreachable budget, all-capped caps-sum ceiling, exact effective ceiling | — | — | not re-verified | — | — |
 | MCP tools for agents | ✅ 8 tools: lint/diff/simulate/check/spend/request/pending/recommend | — | ✅ stdio MCP server | not re-verified | — | ✅ `bridle-mcp` (read-only policy tools; opt-in `pay`/`fetch_paid_url`) |
 | Native x402 `__check_auth` payer | ✅ live on testnet (settle + #5/#15 auth-layer denial txs; Coinbase + OpenZeppelin facilitators `/verify`+`/settle` accepted; 5-agent fleet redeployed onto the same wasm 2026-12-18) | smart-account native | ✅ `__check_auth` validates approved x402 transfer | not re-verified | HTTP 402 paid API; passkey/`__check_auth` listed on roadmap, not claimed shipped | — (relayer pre-check; x402 facilitator settling on its own bypasses it, per their README) |
-| Semantic/intent review | ❌ rules only, no off-chain verdict | — | ✅ GenLayer | not re-verified | — (owner kill-switch/pause; no oracle guard found) | — (owner kill switch; no watchers found) |
+| Semantic/intent review | ◐ deterministic intent binding (owner-declared category/hosts/per-intent ceiling, typed denials, off-chain preflight in `src/intent.js`); no semantic/LLM verdict | — | ✅ GenLayer | not re-verified | — (owner kill-switch/pause; no oracle guard found) | — (owner kill switch; no watchers found) |
 | Live product entry | console page + verify-live | docs | hosted + Telegram | not re-verified | testnet proof (17 receipts) | testnet-deployed contract + dashboard (demo sample data) |
-| Tests | 288 JS + 67 contract | audited library | contract + backend suites (count not stated) | not re-verified | contract + app suites incl. 5,000-op property tests (count not stated) | contract/backend/frontend suites + CI (count not stated) |
+| Tests | 301 JS + 67 contract | audited library | contract + backend suites (count not stated) | not re-verified | contract + app suites incl. 5,000-op property tests (count not stated) | contract/backend/frontend suites + CI (count not stated) |
 
 Where Tollgate is behind, plainly: its native x402 payer
 (`__check_auth`, docs/NATIVE-X402.md) is proven live on testnet
 (compliant settle + #5/#15 auth-layer denial txs, and both Coinbase
 and OpenZeppelin hosted facilitators accepted and settled a
 vault-payer payment, and the 5-agent testnet fleet was redeployed
-onto that wasm 2026-12-18); it still has no semantic intent review
-and no external users. Rivals match or beat it on several single
+onto that wasm 2026-12-18); its intent layer is deterministic purpose
+binding, not semantic/LLM review, and it has no external users. Rivals match or beat it on several single
 rows above — AgentVault also queues out-of-policy payments for a
 human, Bridle also exports CSV and ships an MCP server, Stellar
 Policy Pay adds GenLayer semantic review and key rotation, and

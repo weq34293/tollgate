@@ -16,6 +16,7 @@ export {
 } from "./vault.js";
 export { parseStroops, I128_MIN, I128_MAX } from "./amount.js";
 export { simulate } from "./simulate.js";
+export { checkIntent, withIntentGate } from "./intent.js";
 export { lintPolicy, checkStrKey, fmtStroops } from "./lint.js";
 export { diffPolicies } from "./diff.js";
 export { recommendPolicy } from "./recommend.js";

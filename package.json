@@ -10,6 +10,7 @@
       "default": "./src/index.js"
     },
     "./simulate": "./src/simulate.js",
+    "./intent": "./src/intent.js",
     "./lint": "./src/lint.js",
     "./diff": "./src/diff.js",
     "./recommend": "./src/recommend.js",
