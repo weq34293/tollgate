@@ -236,7 +236,14 @@ my-owner --fund 20`): lint-gated, dry-run by default printing the
 exact stellar CLI sequence (deploy -> allowlist -> merchant caps
 -> deposit), `--execute` to run it — before this the only deploy
 paths were demo scripts with hardcoded policies, so an owner with
-a linted policy still hand-translated stroops. This mitigates, not eliminates, the verify/settle
+a linted policy still hand-translated stroops. Verified live on
+testnet 2026-12-21 (our own self-deployment, not an external user):
+`--execute` deployed vault
+`CBHVK5IPORR737XYC75XKLTQ2W3B56EUVEH4TYGJNINZXQJQYY7YMQPX` from a
+variant of `examples/policy.json` in four transactions (ledgers
+6352411–6352414), and on-chain read-back (`get_policy`,
+`get_allowlist`, `get_merchant_cap`, token balance) matched the
+policy JSON to the stroop. This mitigates, not eliminates, the verify/settle
 race (a change during `/settle` itself still fails cleanly on-chain,
 never as an over-limit payment; docs/NATIVE-X402.md gap 4). Honest
 limit: testnet only today, unaudited, no external users yet — the

@@ -182,6 +182,19 @@ npm run deploy-vault -- examples/policy.json \
 # vault never reads as success.
 ```
 
+Verified live on testnet (2026-12-21, our own self-deployment, not
+an external user): `--execute` deployed
+`CBHVK5IPORR737XYC75XKLTQ2W3B56EUVEH4TYGJNINZXQJQYY7YMQPX` from a
+variant of `examples/policy.json` (owner/agent set to our testnet
+identities, merchant unchanged, native XLM SAC token, `--fund 3`),
+four transactions at ledgers 6352411–6352414 (deploy,
+`set_allowlist`, `set_merchant_cap`, deposit). Read back on-chain:
+`get_policy` returned per-tx cap 20000000, window limit 50000000 /
+17280 ledgers, max 20 txs/window, approval threshold 10000000,
+expires 0, not paused/revoked; `get_allowlist` and
+`get_merchant_cap` (15000000) and the vault token balance
+(30000000) matched the policy JSON exactly.
+
 ### Or as MCP tools (agent-native)
 
 `npm run mcp` serves Tollgate over the MCP stdio transport
