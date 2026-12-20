@@ -243,7 +243,16 @@ testnet 2026-12-21 (our own self-deployment, not an external user):
 variant of `examples/policy.json` in four transactions (ledgers
 6352411–6352414), and on-chain read-back (`get_policy`,
 `get_allowlist`, `get_merchant_cap`, token balance) matched the
-policy JSON to the stroop. This mitigates, not eliminates, the verify/settle
+policy JSON to the stroop. The non-native-token variant was
+verified the same day (also our own self-deployment): `--token`
+the test-issuer USDC SAC, `--fund 3` depositing 3 USDC from the
+owner's trustline, deployed vault
+`CAHIN7JGUZWTJXQR5CODJDX5TRHJ7NXGQGTM7LIS2NGXMX3I6TIRH4FB`
+(ledgers 6353111–6353115) with exact read-back; an in-cap 0.5 USDC
+agent spend settled (tx
+`73679b50d3e0385e3b247e320baa86d46b4392dfa76d483f9d1874e0bd9a4da4`)
+and an over-cap 2.5 USDC spend was refused with contract error #5
+at simulation, no funds moved. This mitigates, not eliminates, the verify/settle
 race (a change during `/settle` itself still fails cleanly on-chain,
 never as an over-limit payment; docs/NATIVE-X402.md gap 4). Honest
 limit: testnet only today, unaudited, no external users yet — the

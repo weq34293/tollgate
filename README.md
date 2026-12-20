@@ -193,7 +193,18 @@ four transactions at ledgers 6352411–6352414 (deploy,
 17280 ledgers, max 20 txs/window, approval threshold 10000000,
 expires 0, not paused/revoked; `get_allowlist` and
 `get_merchant_cap` (15000000) and the vault token balance
-(30000000) matched the policy JSON exactly.
+(30000000) matched the policy JSON exactly. Same flow with a
+non-native token (2026-12-21, also our own self-deployment):
+`--token` set to the test-issuer USDC SAC
+(`CAJYLXZ43XGGFDWI2YCGY5RO6ZW6HWLLYPURIJE4FG3PD2T7KYWI435S`),
+`--fund 3` deposited 3 USDC from the owner's trustline balance,
+deploying `CAHIN7JGUZWTJXQR5CODJDX5TRHJ7NXGQGTM7LIS2NGXMX3I6TIRH4FB`
+(ledgers 6353111–6353115); read-back matched the policy JSON
+exactly, an in-cap agent spend of 0.5 USDC settled to the merchant
+(tx `73679b50d3e0385e3b247e320baa86d46b4392dfa76d483f9d1874e0bd9a4da4`,
+vault balance 30000000 → 25000000), and an over-cap 2.5 USDC spend
+was refused with contract error #5 (per-tx cap) at simulation, so
+no funds moved.
 
 ### Or as MCP tools (agent-native)
 
