@@ -204,7 +204,21 @@ exactly, an in-cap agent spend of 0.5 USDC settled to the merchant
 (tx `73679b50d3e0385e3b247e320baa86d46b4392dfa76d483f9d1874e0bd9a4da4`,
 vault balance 30000000 → 25000000), and an over-cap 2.5 USDC spend
 was refused with contract error #5 (per-tx cap) at simulation, so
-no funds moved.
+no funds moved. The mid-sequence failure path was also run live on
+testnet (2026-12-21, same self-deployment setup): `--fund 10000`
+USDC against an owner trustline balance of 297 deployed
+`CBXVVKF6VORG6OIWRL5ZOMEU2DXCSE4S5VJ5FMISH5SBFVMCGCYDNFQ6`
+(deploy/`set_allowlist`/`set_merchant_cap`, ledgers 6353828–6353830),
+then the deposit step failed at simulation (contract error #10,
+insufficient balance). The CLI exited 2 with no success line and an
+error naming the failed step and the vault id ("vault exists but is
+NOT fully configured"); on-chain read-back matched that report
+exactly (policy/allowlist/cap set, vault balance 0, owner balance
+unchanged, no failed deposit transaction). Recovery as the error
+message directs — running the remaining deposit step from the
+dry-run script with a corrected amount (1 USDC, tx
+`0b7aec44fc80ae49870dc7da43e1804c8b4ab433a67c1cdcf0c26ea8f2fb42bd`,
+ledger 6353839) — funded the same vault to 10000000 stroops.
 
 ### Or as MCP tools (agent-native)
 

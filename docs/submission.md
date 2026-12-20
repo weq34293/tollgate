@@ -252,7 +252,17 @@ owner's trustline, deployed vault
 agent spend settled (tx
 `73679b50d3e0385e3b247e320baa86d46b4392dfa76d483f9d1874e0bd9a4da4`)
 and an over-cap 2.5 USDC spend was refused with contract error #5
-at simulation, no funds moved. This mitigates, not eliminates, the verify/settle
+at simulation, no funds moved. The failure path was run live too
+(2026-12-21, same self-deployment setup): `--fund 10000` USDC
+against a 297 USDC owner trustline deployed
+`CBXVVKF6VORG6OIWRL5ZOMEU2DXCSE4S5VJ5FMISH5SBFVMCGCYDNFQ6`
+(ledgers 6353828–6353830), the deposit failed at simulation
+(contract error #10), and the CLI exited 2 naming the failed step
+and vault id with no success line; read-back matched (config set,
+balance 0, no funds moved), and running the remaining deposit step
+with a corrected 1 USDC (tx
+`0b7aec44fc80ae49870dc7da43e1804c8b4ab433a67c1cdcf0c26ea8f2fb42bd`)
+funded the same vault. This mitigates, not eliminates, the verify/settle
 race (a change during `/settle` itself still fails cleanly on-chain,
 never as an over-limit payment; docs/NATIVE-X402.md gap 4). Honest
 limit: testnet only today, unaudited, no external users yet — the
