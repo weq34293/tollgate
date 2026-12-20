@@ -32,7 +32,15 @@
 // then lower merchant caps, then lower approval threshold), so the
 // recommendation is the most protective policy among equals, and
 // repeated calls on the same input return deep-equal results.
+//
+// Deployable, not just high-scoring: the emitted policy never carries
+// a dead approval tier (threshold >= perTxCap can never fire — #5
+// beats #15 — so it is emitted as 0/disabled, verdict-identical), and
+// a caller baseline the contract constructor would reject (lint
+// structural errors, e.g. windowLimit < perTxCap) is reported but
+// never recommended, however well simulate() scores it.
 import { simulate } from "./simulate.js";
+import { lintPolicy } from "./lint.js";
 import { toStroops, fromStroops } from "./vault.js";
 
 const DAY = 17_280; // ledgers/day at ~5s/ledger, as in examples/scenarios.js
@@ -107,8 +115,8 @@ function normaliseTraffic(traffic) {
   const items = traffic.map((p, i) => {
     if (!p || typeof p.to !== "string" || p.to.length === 0)
       throw new Error(`traffic[${i}].to must be a non-empty merchant address`);
-    if (!Number.isInteger(p.ledger) || p.ledger < 0)
-      throw new Error(`traffic[${i}].ledger must be a non-negative integer`);
+    if (!Number.isInteger(p.ledger) || p.ledger < 0 || p.ledger > 4294967295)
+      throw new Error(`traffic[${i}].ledger must be a u32 ledger sequence`);
     const kind = p.kind ?? "legit";
     if (kind !== "legit" && kind !== "attack")
       throw new Error(`traffic[${i}].kind must be "legit" or "attack"`);
@@ -127,8 +135,9 @@ function normaliseTraffic(traffic) {
 function normaliseOptions(options) {
   const o = options ?? {};
   const windowLedgers = o.windowLedgers ?? DAY;
-  if (!Number.isInteger(windowLedgers) || windowLedgers <= 0)
-    throw new Error("options.windowLedgers must be a positive integer");
+  if (!Number.isInteger(windowLedgers) || windowLedgers <= 0
+      || windowLedgers > 4294967295)
+    throw new Error("options.windowLedgers must be a positive u32 integer");
   const attackWeight = o.attackWeight ?? 2;
   const approvalFriction = o.approvalFriction ?? 0.1;
   const countWeight = o.countWeight ?? 0.01;
@@ -143,10 +152,15 @@ function normaliseOptions(options) {
     if (maxAttackLoss < 0n) throw new Error("options.maxAttackLoss must be >= 0");
   }
   if (o.maxTxsPerWindow != null
-      && (!Number.isInteger(o.maxTxsPerWindow) || o.maxTxsPerWindow < 0))
-    throw new Error("options.maxTxsPerWindow must be a non-negative integer (0 = no velocity limit)");
-  if (o.startLedger != null && (!Number.isInteger(o.startLedger) || o.startLedger < 0))
-    throw new Error("options.startLedger must be a non-negative integer");
+      && (!Number.isInteger(o.maxTxsPerWindow) || o.maxTxsPerWindow < 0
+        || o.maxTxsPerWindow > 4294967295))
+    throw new Error("options.maxTxsPerWindow must be a u32 integer (0 = no velocity limit)");
+  if (o.startLedger != null && (!Number.isInteger(o.startLedger)
+      || o.startLedger < 0 || o.startLedger > 4294967295))
+    throw new Error("options.startLedger must be a u32 ledger sequence");
+  if (o.expiresLedger != null && (!Number.isInteger(o.expiresLedger)
+      || o.expiresLedger < 0 || o.expiresLedger > 4294967295))
+    throw new Error("options.expiresLedger must be a u32 ledger sequence (0 = never expires)");
   return { ...o, windowLedgers, attackWeight, approvalFriction, countWeight, maxAttackLoss };
 }
 
@@ -302,7 +316,12 @@ export function recommendPolicy(traffic, options = {}) {
       windowLimit: xlm(meta.windowLimitStroops),
       windowLedgers: opts.windowLedgers,
       ...(meta.maxTxsPerWindow ? { maxTxsPerWindow: meta.maxTxsPerWindow } : {}),
-      approvalThreshold: xlm(meta.approvalThresholdStroops),
+      // A threshold at/above the cap is a dead tier (#5 beats #15):
+      // emit 0 (disabled) rather than pretend approval exists.
+      // Verdict-identical: amount > cap denies #5 first, amount
+      // <= cap is never > threshold.
+      approvalThreshold: meta.approvalThresholdStroops >= meta.perTxCapStroops
+        ? 0 : xlm(meta.approvalThresholdStroops),
       allowlist: [...meta.allowlist],
       merchantCaps,
       startLedger,
@@ -326,8 +345,28 @@ export function recommendPolicy(traffic, options = {}) {
   let baselineMeta, baselinePolicy;
   if (opts.baselinePolicy) {
     const b = opts.baselinePolicy;
+    if (typeof b !== "object" || Array.isArray(b))
+      throw new Error("options.baselinePolicy must be a policy object");
     if (b.perTxCap == null || b.windowLimit == null)
       throw new Error("options.baselinePolicy needs perTxCap and windowLimit");
+    if (b.windowLedgers != null && (!Number.isInteger(b.windowLedgers)
+        || b.windowLedgers < 1 || b.windowLedgers > 4294967295))
+      throw new Error("options.baselinePolicy.windowLedgers must be a positive u32 integer");
+    if (b.maxTxsPerWindow != null && (!Number.isInteger(b.maxTxsPerWindow)
+        || b.maxTxsPerWindow < 0 || b.maxTxsPerWindow > 4294967295))
+      throw new Error("options.baselinePolicy.maxTxsPerWindow must be a u32 integer (0 = no velocity limit)");
+    if (b.expiresLedger != null && (!Number.isInteger(b.expiresLedger)
+        || b.expiresLedger < 0 || b.expiresLedger > 4294967295))
+      throw new Error("options.baselinePolicy.expiresLedger must be a u32 ledger sequence (0 = never expires)");
+    if (b.startLedger != null && (!Number.isInteger(b.startLedger)
+        || b.startLedger < 0 || b.startLedger > 4294967295))
+      throw new Error("options.baselinePolicy.startLedger must be a u32 ledger sequence");
+    if (b.allowlist != null && (!Array.isArray(b.allowlist)
+        || b.allowlist.some((a) => typeof a !== "string" || !a)))
+      throw new Error("options.baselinePolicy.allowlist must be an array of address strings");
+    if (b.merchantCaps != null
+        && (typeof b.merchantCaps !== "object" || Array.isArray(b.merchantCaps)))
+      throw new Error("options.baselinePolicy.merchantCaps must map address to cap XLM");
     baselineMeta = {
       perTxCapStroops: parseAmount(b.perTxCap, "baselinePolicy.perTxCap"),
       windowLimitStroops: parseAmount(b.windowLimit, "baselinePolicy.windowLimit"),
@@ -342,6 +381,10 @@ export function recommendPolicy(traffic, options = {}) {
     baselinePolicy = {
       ...b,
       windowLedgers: b.windowLedgers ?? opts.windowLedgers,
+      // Same dead-tier normalization as grid candidates.
+      ...(baselineMeta.approvalThresholdStroops >= baselineMeta.perTxCapStroops
+        && baselineMeta.approvalThresholdStroops > 0n
+        ? { approvalThreshold: 0 } : {}),
       allowlist: baselineMeta.allowlist,
       merchantCaps: b.merchantCaps ?? {},
       startLedger: b.startLedger ?? startLedger,
@@ -376,7 +419,13 @@ export function recommendPolicy(traffic, options = {}) {
   // anyone the grid itself would never allowlist — an attack-only or
   // unseen merchant, an identity address, duplicates, or more than
   // the on-chain 64 — is reported but never recommended.
+  const baselineLintErrors = baseline
+    ? lintPolicy(baseline.policy).findings
+        .filter((f) => f.severity === "error" && !f.code.startsWith("ADDRESS_"))
+        .map((f) => f.code)
+    : [];
   const baselineEligible = !!baseline && baseline.metrics.feasible
+    && baselineLintErrors.length === 0
     && baselineMeta.allowlist.length <= MAX_ALLOWLIST
     && new Set(baselineMeta.allowlist).size === baselineMeta.allowlist.length
     && baselineMeta.allowlist.every(
@@ -506,6 +555,11 @@ export function recommendPolicy(traffic, options = {}) {
     notes.push("approval threshold at 1 stroop: every spend queues for owner approval (#15)");
   if (opts.maxAttackLoss != null && baseline && !baseline.metrics.feasible)
     notes.push("baseline violates maxAttackLoss; recommendation is constrained below it");
+  if (baselineLintErrors.length)
+    notes.push(`baseline is contract-invalid (${[...new Set(baselineLintErrors)].join(", ")}); reported for comparison, never recommended`);
+  if (best.meta.approvalThresholdStroops > 0n
+      && best.meta.approvalThresholdStroops >= best.meta.perTxCapStroops)
+    notes.push("no live approval tier in the recommendation: a threshold at/above perTxCap can never fire (#5 beats #15), so approvalThreshold is emitted as 0 (disabled)");
 
   return {
     policy: best.policy,

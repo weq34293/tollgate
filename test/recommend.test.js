@@ -145,3 +145,60 @@ test("caller baseline is compared, and an unsafe one is never picked", () => {
   assert.equal(report.attackAllowedAmount, 0);
   assert.equal(report.legitPassRate, 1);
 });
+
+test("recommended policy never carries a dead approval tier", () => {
+  // Uniform legit traffic: the winning candidate's threshold equals its
+  // per-tx cap, which lint flags APPROVAL_TIER_DEAD (#5 beats #15, so
+  // no spend can ever queue). The emitted policy must say 0 (disabled)
+  // instead of pretending an approval tier exists; verdicts unchanged.
+  const traffic = Array.from({ length: 10 }, (_, i) => ({
+    to: "GM", amount: 1, ledger: 1000 + i * 10, kind: "legit",
+  }));
+  const { policy, report } = recommendPolicy(traffic);
+  assert.ok(policy.approvalThreshold === 0
+    || policy.approvalThreshold < policy.perTxCap,
+    `dead tier emitted: threshold ${policy.approvalThreshold} >= cap ${policy.perTxCap}`);
+  assert.equal(report.legitPassRate, 1);
+  // Lockdown (all-attack) likewise: no dead tier on a deny-all policy.
+  const lock = recommendPolicy([
+    { to: "GX", amount: 1, ledger: 10, kind: "attack" },
+  ]);
+  assert.equal(lock.policy.approvalThreshold, 0);
+});
+
+test("contract-invalid caller baseline is reported, never recommended", () => {
+  // windowLimit < perTxCap is rejected by the constructor (#10) and is
+  // a lint error; simulate() alone would still score it. It must be
+  // ineligible even when it out-scores the grid, with the reason noted.
+  const traffic = [
+    { to: "GM", amount: 1, ledger: 0, kind: "legit" },
+    { to: "GM", amount: 1, ledger: 1, kind: "legit" },
+  ];
+  const { policy, report } = recommendPolicy(traffic, {
+    windowLedgers: 1000,
+    baselinePolicy: {
+      perTxCap: 5, windowLimit: 2, approvalThreshold: 0,
+      allowlist: ["GM"], merchantCaps: {},
+    },
+  });
+  assert.equal(report.baseline.eligible, false);
+  assert.ok(report.notes.some((n) => n.includes("WINDOW_LIMIT_BELOW_PER_TX_CAP")),
+    `notes: ${report.notes.join(" | ")}`);
+  assert.ok(policy.windowLimit >= policy.perTxCap);
+});
+
+test("malformed baseline/options fail with named errors, not simulate crashes", () => {
+  const traffic = [{ to: "GM", amount: 1, ledger: 0, kind: "legit" }];
+  assert.throws(() => recommendPolicy(traffic, {
+    baselinePolicy: { perTxCap: 1, windowLimit: 1, windowLedgers: 0 },
+  }), /baselinePolicy\.windowLedgers/);
+  assert.throws(() => recommendPolicy(traffic, {
+    baselinePolicy: { perTxCap: 1, windowLimit: 1, allowlist: "GM" },
+  }), /baselinePolicy\.allowlist/);
+  assert.throws(() => recommendPolicy(traffic, { expiresLedger: -5 }),
+    /options\.expiresLedger/);
+  assert.throws(() => recommendPolicy(traffic, { windowLedgers: 4294967296 }),
+    /options\.windowLedgers/);
+  assert.throws(() => recommendPolicy(
+    [{ to: "GM", amount: 1, ledger: 4294967296 }]), /traffic\[0\]\.ledger/);
+});
