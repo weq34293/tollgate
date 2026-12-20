@@ -113,6 +113,12 @@ test("validateTtlParams rejects nonsense", () => {
   assert.throws(() => validateTtlParams({ thresholdLedgers: 0, extendToLedgers: 10 }), /positive integer/);
   assert.throws(() => validateTtlParams({ thresholdLedgers: 10.5, extendToLedgers: 20 }), /positive integer/);
   assert.throws(() => validateTtlParams({ thresholdLedgers: 100, extendToLedgers: 100 }), /must exceed/);
+  // Past u32max extendTo dies in the SDK's XDR encoder mid-maintain;
+  // reject named up front (threshold too: it would mark all due).
+  assert.throws(() => validateTtlParams(
+    { thresholdLedgers: 100, extendToLedgers: 4294967296 }), /extendToLedgers must fit a u32/);
+  assert.throws(() => validateTtlParams(
+    { thresholdLedgers: 4294967296, extendToLedgers: 4294967297 }), /thresholdLedgers must fit a u32/);
   validateTtlParams({ thresholdLedgers: DEFAULT_TTL_THRESHOLD_LEDGERS,
     extendToLedgers: DEFAULT_TTL_EXTEND_TO_LEDGERS });
 });
@@ -299,6 +305,33 @@ test("ttl-keeper parseArgs: vaults, check, thresholds, loud errors", () => {
   assert.throws(() => parseArgs(["--threshold-ledgers", "x"], {}), /positive integer/);
   assert.throws(() => parseArgs(
     ["--threshold-ledgers", "200", "--extend-to-ledgers", "100"], {}), /must exceed/);
+});
+
+test("ttl-keeper parseArgs fails closed on missing/empty vault values", () => {
+  // A bare --vault used to parse to zero ids and main() silently
+  // kept the demo fleet: maintain mode fee-spending on the wrong
+  // vaults with a healthy exit while the intended vault archived.
+  assert.throws(() => parseArgs(["--vault"], {}), /--vault needs a value/);
+  assert.throws(() => parseArgs(["--check", "--vault"], {}), /--vault needs a value/);
+  assert.throws(() => parseArgs(["--vault="], {}), /at least one vault/);
+  assert.throws(() => parseArgs(["--vault", ","], {}), /at least one vault/);
+  // A flag swallowed as the value flipped read-only into maintain.
+  assert.throws(() => parseArgs(["--vault", "--check"], {}), /--vault needs a value/);
+  assert.throws(() => parseArgs(["--threshold-ledgers"], {}),
+    /--threshold-ledgers needs a value/);
+  assert.throws(() => parseArgs(["--extend-to-ledgers", "--check"], {}),
+    /--extend-to-ledgers needs a value/);
+  // Env set-but-empty-of-ids is a config error, not the fleet;
+  // genuinely unset/empty still means the fleet.
+  assert.throws(() => parseArgs([], { TOLLGATE_VAULT: " , " }),
+    /TOLLGATE_VAULT is set but names no vault/);
+  assert.deepEqual(parseArgs([], { TOLLGATE_VAULT: "" }).vaults, []);
+  assert.deepEqual(parseArgs([], {}).vaults, []);
+  // Ledger counts are strict decimal u32, not Number() exotica.
+  for (const bad of ["1e5", "0x10", "+5", "5.0", "4294967296"]) {
+    assert.throws(() => parseArgs(["--threshold-ledgers", bad], {}),
+      /positive integer|must fit a u32/, bad);
+  }
 });
 
 test("ttl-keeper runKeeper isolates per-vault failures", async () => {

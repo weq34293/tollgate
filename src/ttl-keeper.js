@@ -51,14 +51,25 @@ Env: TOLLGATE_VAULT, TOLLGATE_OWNER_SECRET (fee payer, never printed),
 Exit 0 = all vaults healthy; exit 2 = due/archived/unmaintainable vault.`;
 
 function ledgerArg(name, value) {
-  const n = Number(value);
-  if (!Number.isInteger(n) || n <= 0) {
+  // Strict decimal only: Number() would also accept 1e5, 0x10 and
+  // +5.0, none of which an operator typing a ledger count means.
+  if (!/^\d+$/.test(String(value)) || Number(value) <= 0) {
     throw new Error(`${name} must be a positive integer, got ${value}`);
   }
-  return n;
+  return Number(value);
 }
 
 export function parseArgs(argv, env = {}) {
+  // A TOLLGATE_VAULT that is set but parses to no ids (",", spaces)
+  // is a config error, not "keep the demo fleet": silently falling
+  // back would maintain (and fee-spend on) the wrong vaults and
+  // report them healthy while the intended vault archives. An empty
+  // string still means unset.
+  if (env.TOLLGATE_VAULT && !parseVaultList(env.TOLLGATE_VAULT).length) {
+    throw new Error(
+      "TOLLGATE_VAULT is set but names no vault contract id; " +
+      "fix it or unset it (unset keeps the demo fleet)");
+  }
   const opts = {
     vaults: parseVaultList(env.TOLLGATE_VAULT),
     check: false, help: false,
@@ -71,14 +82,35 @@ export function parseArgs(argv, env = {}) {
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    // Missing or flag-like values fail closed, named (as notify.js /
+    // report.js already do): a bare trailing --vault used to parse
+    // to zero ids and main() silently kept the demo fleet instead —
+    // maintain mode fee-spending on the wrong vaults, exit 0 — and
+    // `--vault --check` swallowed the flag as a vault id, flipping
+    // a read-only intent into maintain mode.
+    const next = () => {
+      const v = argv[i + 1];
+      if (v === undefined || v.startsWith("--")) {
+        throw new Error(`${a} needs a value (see --help)`);
+      }
+      return argv[++i];
+    };
+    const vaultArg = (raw) => {
+      const ids = parseVaultList(raw);
+      if (!ids.length) {
+        throw new Error(
+          `--vault needs at least one vault contract id, got ${JSON.stringify(raw)}`);
+      }
+      opts.vaults.push(...ids);
+    };
     if (a === "--check") opts.check = true;
     else if (a === "--help" || a === "-h") opts.help = true;
-    else if (a === "--vault") opts.vaults.push(...parseVaultList(argv[++i]));
-    else if (a.startsWith("--vault=")) opts.vaults.push(...parseVaultList(a.slice(8)));
+    else if (a === "--vault") vaultArg(next());
+    else if (a.startsWith("--vault=")) vaultArg(a.slice(8));
     else if (a === "--threshold-ledgers") {
-      opts.thresholdLedgers = ledgerArg("--threshold-ledgers", argv[++i]);
+      opts.thresholdLedgers = ledgerArg("--threshold-ledgers", next());
     } else if (a === "--extend-to-ledgers") {
-      opts.extendToLedgers = ledgerArg("--extend-to-ledgers", argv[++i]);
+      opts.extendToLedgers = ledgerArg("--extend-to-ledgers", next());
     } else throw new Error(`unknown argument: ${a} (see --help)`);
   }
   validateTtlParams(opts);

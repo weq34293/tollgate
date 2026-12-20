@@ -56,6 +56,14 @@ function assertLedgerCount(name, v) {
   if (!Number.isInteger(v) || v <= 0) {
     throw new Error(`${name} must be a positive integer number of ledgers, got ${v}`);
   }
+  // extendTo lands in the extendFootprintTtl op's u32 field and
+  // liveUntilLedgerSeq is a u32 sequence: past u32max the SDK dies
+  // with an XDR path error mid-maintain (after the check pass), and
+  // a threshold past u32max marks every entry due forever. Reject
+  // named, up front.
+  if (v > 0xffffffff) {
+    throw new Error(`${name} must fit a u32 ledger count (<= 4294967295), got ${v}`);
+  }
 }
 
 export function validateTtlParams({ thresholdLedgers, extendToLedgers }) {
