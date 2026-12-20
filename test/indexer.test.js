@@ -520,3 +520,68 @@ test("denial history covers refused approve_spend: owner's failed approval is no
   assert.equal(unscanned.coverage.ownerScanned, false);
   assert.equal(unscanned.coverage.complete, false);
 });
+
+test("default replay path replays the same entry point, not always check_spend", async () => {
+  // The checkSpend-callback path already received via, but the
+  // default RPC replay hardcoded check_spend: a refused
+  // request_spend above the approval threshold would be mislabelled
+  // APPROVAL_REQUIRED (#15), a code request_spend never returns
+  // (its validate() skips the threshold; queue-full is #18).
+  // There is no check_request_spend on the contract — simulating
+  // request_spend itself is the read-only replay (no signing, the
+  // simulation never queues). approve_spend stays unreplayed.
+  const agent = StellarSdk.Keypair.random();
+  const owner = StellarSdk.Keypair.random();
+  const mkTx = (fn, args, src = agent) => new StellarSdk.TransactionBuilder(
+    new StellarSdk.Account(src.publicKey(), "1"),
+    { fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET },
+  ).addOperation(new StellarSdk.Contract(VAULT).call(fn, ...args))
+    .setTimeout(60).build().toXDR();
+  const spendArgs = [StellarSdk.Address.fromString(MERCHANT).toScVal(),
+    StellarSdk.nativeToScVal(900000000n, { type: "i128" })];
+  const recs = {
+    [agent.publicKey()]: [
+      { successful: false, hash: "r1", ledger: 60,
+        created_at: "2026-12-20T00:00:00Z",
+        envelope_xdr: mkTx("request_spend", spendArgs), result_xdr: null },
+      { successful: false, hash: "s1", ledger: 61,
+        created_at: "2026-12-20T00:01:00Z",
+        envelope_xdr: mkTx("spend", spendArgs), result_xdr: null },
+    ],
+    [owner.publicKey()]: [
+      { successful: false, hash: "a1", ledger: 62,
+        created_at: "2026-12-20T00:02:00Z",
+        envelope_xdr: mkTx("approve_spend",
+          [StellarSdk.nativeToScVal(3n, { type: "u64" })], owner),
+        result_xdr: null },
+    ],
+  };
+  const simulated = [];
+  const replayRpc = {
+    getAccount: async (a) => new StellarSdk.Account(a, "1"),
+    simulateTransaction: async (tx) => {
+      const fn = Buffer.from(
+        tx.operations[0].func.invokeContract.functionName.bytes).toString();
+      simulated.push(fn);
+      return { error: fn === "request_spend"
+        ? "Error(Contract, #18)" : "Error(Contract, #15)" };
+    },
+  };
+  const { denials } = await fetchDenials(
+    { agent: agent.publicKey(), owner: owner.publicKey(), contractId: VAULT },
+    null, // no callback: the default RPC replay path under test
+    { fetchImpl: async (u) => ({ ok: true, json: async () => ({
+        _embedded: { records: Object.entries(recs)
+          .find(([k]) => u.includes(k))?.[1] ?? [] }, _links: {} }) }),
+      getTransaction: async () => { throw new Error("retention dropped"); },
+      replayRpc });
+  assert.deepEqual(simulated, ["request_spend", "check_spend"]);
+  const byVia = Object.fromEntries(denials.map((d) => [d.via, d]));
+  assert.equal(byVia.request_spend.errorCode, 18);
+  assert.equal(byVia.request_spend.reason.code, "APPROVAL_QUEUE_FULL");
+  assert.equal(byVia.request_spend.reasonSource, "replay");
+  assert.equal(byVia.spend.errorCode, 15);
+  assert.equal(byVia.spend.reason.code, "APPROVAL_REQUIRED");
+  assert.equal(byVia.approve_spend.reason, null);
+  assert.equal(byVia.approve_spend.reasonSource, null);
+});

@@ -321,7 +321,7 @@ export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
  *  "0 denials found" during a Horizon outage must never read as
  *  "never denied" on the dashboard or in the audit export. */
 export async function fetchDenials({ agent, owner, contractId }, checkSpend,
-    { fetchImpl = fetch, getTransaction, maxPages = 5 } = {}) {
+    { fetchImpl = fetch, getTransaction, maxPages = 5, replayRpc } = {}) {
   const scanAccount = async (account) => {
     const found = { records: [], complete: false, pagesFetched: 0,
       truncated: false, error: null };
@@ -390,7 +390,7 @@ export async function fetchDenials({ agent, owner, contractId }, checkSpend,
     if (!reason && decoded.via !== "approve_spend") {
       const replay = checkSpend
         ? await checkSpend(decoded.to, decoded.amount, decoded.via)
-        : await replayDenial(agent, contractId, decoded.to, decoded.amount, decoded.via);
+        : await replayDenial(agent, contractId, decoded.to, decoded.amount, decoded.via, replayRpc);
       if (replay?.denied) { reason = replay.denied; reasonSource = "replay"; }
     }
     denials.push({
@@ -403,19 +403,31 @@ export async function fetchDenials({ agent, owner, contractId }, checkSpend,
 }
 
 /** Replay simulation: the contract's own denial code, no signing.
- *  A refused request_spend replays as request_spend (simulation
- *  never queues or signs; it reproduces validate + queue-full). */
-async function replayDenial(agent, contractId, to, amount, via) {
+ *  The replayed entry point must match how the denial happened:
+ *  spend replays as check_spend (validate incl. the approval
+ *  threshold, read-only), a refused request_spend replays as
+ *  request_spend itself — the contract has no check_request_spend,
+ *  and check_spend would mislabel an above-threshold request
+ *  APPROVAL_REQUIRED (#15), a code request_spend never returns
+ *  (its validate() skips the threshold; queue-full is #18).
+ *  Simulating request_spend never queues or signs. Any other via
+ *  (approve_spend, unknown) is not replayed — fail closed with
+ *  diagnostic-or-unknown rather than inventing a code.
+ *  rpcImpl is injectable for tests. */
+const REPLAY_METHOD = { spend: "check_spend", request_spend: "request_spend" };
+async function replayDenial(agent, contractId, to, amount, via, rpcImpl = rpc) {
+  const method = REPLAY_METHOD[via];
+  if (!method) return null;
   try {
-    const account = await rpc.getAccount(agent);
+    const account = await rpcImpl.getAccount(agent);
     const tx = new StellarSdk.TransactionBuilder(account, {
       fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET,
     }).addOperation(new StellarSdk.Contract(contractId).call(
-      "check_spend",
+      method,
       StellarSdk.Address.fromString(to).toScVal(),
       StellarSdk.nativeToScVal(amount, { type: "i128" }),
     )).setTimeout(60).build();
-    const sim = await rpc.simulateTransaction(tx);
+    const sim = await rpcImpl.simulateTransaction(tx);
     if (StellarSdk.rpc.Api.isSimulationError(sim)) {
       const m = String(sim.error).match(/Error\(Contract, #(\d+)\)/);
       if (m && DENY_REASONS[Number(m[1])]) {
