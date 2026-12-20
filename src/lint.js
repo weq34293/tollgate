@@ -412,9 +412,14 @@ export function parseLintArgs(argv) {
     if (a === "--strict") out.strict = true;
     else if (a === "--json") out.json = true;
     else if (a === "--current-ledger") {
-      const v = Number(argv[++i]);
-      if (!Number.isInteger(v) || v < 0) throw new Error("--current-ledger needs a ledger number");
-      out.currentLedger = v;
+      // Strict decimal (as ttl-keeper's ledgerArg): Number() would
+      // silently read 0x10 as ledger 16 and 1e5 as 100000, shifting
+      // every expiry verdict. lintPolicy re-checks the u32 bound.
+      const raw = argv[++i];
+      if (!/^\d+$/.test(String(raw ?? ""))) {
+        throw new Error("--current-ledger needs a ledger number");
+      }
+      out.currentLedger = Number(raw);
     } else if (a.startsWith("--")) throw new Error(`unknown argument ${a}`);
     else if (out.file == null) out.file = a;
     else throw new Error(`unexpected argument ${a}`);

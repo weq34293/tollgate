@@ -144,7 +144,45 @@ export function resolveWebhook(vault, { webhookUrl = null, webhookByVault = {} }
   return webhookByVault?.[vault] ?? webhookUrl ?? null;
 }
 
+// Strict decimal only, as in ttl-keeper's ledgerArg: Number() would
+// also accept 1e5, 0x10, 1.5 and Infinity — an Infinity interval
+// polls once then sleeps forever (a watcher that looks alive and
+// never notifies again), an Infinity lookback clamps startLedger
+// to 1 and rescans all history every poll.
+function positiveIntArg(name, value, max = Number.MAX_SAFE_INTEGER) {
+  if (!/^\d+$/.test(String(value)) || Number(value) <= 0
+      || Number(value) > max) {
+    throw new Error(`${name} must be a positive integer, got ${value}`);
+  }
+  return Number(value);
+}
+
+// Env text config: empty means unset (the deployment default then
+// applies), but set-but-blank is a config error — a blank
+// TOLLGATE_SOURCE_ACCOUNT used to survive as "" (not nullish, so it
+// blocked the deployment default) and runOnce then skipped the
+// pending-queue check silently; a blank state path only failed
+// later with an unnamed "no state path".
+function envText(env, name) {
+  const v = env[name];
+  if (v === undefined || v === "") return null;
+  if (!String(v).trim()) {
+    throw new Error(`${name} is set but blank; fix it or unset it`);
+  }
+  return String(v).trim();
+}
+
 export function parseArgs(argv, env = process.env) {
+  // A TOLLGATE_VAULT that is set but parses to no ids (",", spaces)
+  // is a config error, not "watch the deployment demo vault":
+  // silently falling back reports the wrong vault healthy while
+  // the intended vault's approvals go unannounced (same guard as
+  // ttl-keeper). An empty string still means unset.
+  if (env.TOLLGATE_VAULT && !parseVaultList(env.TOLLGATE_VAULT).length) {
+    throw new Error(
+      "TOLLGATE_VAULT is set but names no vault contract id; " +
+      "fix it or unset it (unset watches the deployment default)");
+  }
   const opts = {
     once: false,
     notifyHistory: false,
@@ -165,23 +203,43 @@ export function parseArgs(argv, env = process.env) {
       ? parseWebhookMap(env.TOLLGATE_NOTIFY_WEBHOOKS, "TOLLGATE_NOTIFY_WEBHOOKS")
       : {},
     webhookFormat: env.TOLLGATE_NOTIFY_FORMAT ?? null,
-    statePath: env.TOLLGATE_NOTIFY_STATE ?? DEFAULT_STATE_PATH,
-    sourceAccount: env.TOLLGATE_SOURCE_ACCOUNT ?? null,
+    statePath: envText(env, "TOLLGATE_NOTIFY_STATE") ?? DEFAULT_STATE_PATH,
+    sourceAccount: envText(env, "TOLLGATE_SOURCE_ACCOUNT"),
     help: false,
   };
   let vaultFlagSeen = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    // Missing or flag-like values fail closed, named (as report.js /
+    // ttl-keeper.js do): `--vault --once` used to swallow the flag
+    // as a vault id and flip a one-shot poll into a resident watcher
+    // on a bogus vault; `--state --once` wrote state to a file
+    // literally named --once.
     const next = () => {
-      if (i + 1 >= argv.length) throw new Error(`${a} needs a value`);
+      const v = argv[i + 1];
+      if (v === undefined || v.startsWith("--")) {
+        throw new Error(`${a} needs a value (try --help)`);
+      }
       return argv[++i];
+    };
+    const nextText = () => {
+      const v = next();
+      if (!v.trim()) throw new Error(`${a} needs a non-blank value`);
+      return v.trim();
     };
     if (a === "--once") opts.once = true;
     else if (a === "--notify-history") opts.notifyHistory = true;
     else if (a === "--help" || a === "-h") opts.help = true;
     else if (a === "--vault") {
-      // First --vault replaces the env list; later ones append.
-      const ids = parseVaultList(next());
+      // First --vault replaces the env list; later ones append. A
+      // value naming no ids (",", "") must not zero the list into
+      // the deployment-default fallback in main().
+      const raw = next();
+      const ids = parseVaultList(raw);
+      if (!ids.length) {
+        throw new Error(
+          `--vault needs at least one vault contract id, got ${JSON.stringify(raw)}`);
+      }
       opts.vaults = vaultFlagSeen ? [...opts.vaults, ...ids] : ids;
       vaultFlagSeen = true;
     }
@@ -196,10 +254,14 @@ export function parseArgs(argv, env = process.env) {
       }
     }
     else if (a === "--webhook-format") opts.webhookFormat = next();
-    else if (a === "--state") opts.statePath = next();
-    else if (a === "--source-account") opts.sourceAccount = next();
-    else if (a === "--interval") opts.intervalSec = Number(next());
-    else if (a === "--lookback-ledgers") opts.lookbackLedgers = Number(next());
+    else if (a === "--state") opts.statePath = nextText();
+    else if (a === "--source-account") opts.sourceAccount = nextText();
+    else if (a === "--interval") opts.intervalSec = positiveIntArg("--interval", next());
+    else if (a === "--lookback-ledgers") {
+      // Ledger counts are u32 on-chain; beyond that the subtraction
+      // in fetchVaultEvents just clamps to genesis.
+      opts.lookbackLedgers = positiveIntArg("--lookback-ledgers", next(), 0xffffffff);
+    }
     else throw new Error(`unknown argument: ${a} (try --help)`);
   }
   opts.vaults = [...new Set(opts.vaults)]; // dedupe, keep order

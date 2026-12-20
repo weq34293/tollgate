@@ -453,9 +453,13 @@ const jsonSafe = (v) =>
   JSON.parse(JSON.stringify(v, (_, x) => (typeof x === "bigint" ? x.toString() : x)));
 
 export function vaultFromEnv(env = process.env) {
-  const contractId = env.TOLLGATE_VAULT;
-  const secret = env.TOLLGATE_AGENT_SECRET;
-  const publicKey = env.TOLLGATE_AGENT_PUBLIC;
+  // Trimmed, empty-means-unset: a copy-pasted " C… " or a
+  // comma-separated list (the notify/ttl-keeper shape) used to be
+  // accepted verbatim and only blew up deep inside the SDK on the
+  // first tool call, with nothing naming the variable.
+  const contractId = env.TOLLGATE_VAULT?.trim() || null;
+  const secret = env.TOLLGATE_AGENT_SECRET?.trim() || null;
+  const publicKey = env.TOLLGATE_AGENT_PUBLIC?.trim() || null;
   if (!contractId || (!secret && !publicKey)) {
     throw new Error(
       "set TOLLGATE_VAULT (policy-vault contract id) and " +
@@ -463,12 +467,32 @@ export function vaultFromEnv(env = process.env) {
       "TOLLGATE_AGENT_PUBLIC for read-only check/pending — " +
       "tollgate_lint, tollgate_diff, tollgate_simulate and tollgate_recommend work without them");
   }
-  const vault = new VaultClient({
-    contractId,
-    agentKeypair: secret
+  if (!/^C[A-Z2-7]{55}$/.test(contractId)) {
+    throw new Error(
+      "TOLLGATE_VAULT must be one C… contract id " +
+      "(comma-separated lists are notify/ttl-keeper syntax, not MCP)");
+  }
+  let agentKeypair;
+  try {
+    agentKeypair = secret
       ? StellarSdk.Keypair.fromSecret(secret)
-      : StellarSdk.Keypair.fromPublicKey(publicKey),
-  });
+      : StellarSdk.Keypair.fromPublicKey(publicKey);
+  } catch {
+    throw new Error(secret
+      ? "TOLLGATE_AGENT_SECRET is not a valid Stellar secret key (value not echoed)"
+      : "TOLLGATE_AGENT_PUBLIC is not a valid Stellar public key");
+  }
+  // Both set but naming different agents: the secret used to win
+  // silently, flipping an intended read-only deployment (public
+  // key configured on purpose) into write mode under a stale
+  // secret left in the environment. Refuse instead of guessing
+  // which identity the operator meant.
+  if (secret && publicKey && agentKeypair.publicKey() !== publicKey) {
+    throw new Error(
+      "TOLLGATE_AGENT_PUBLIC does not match TOLLGATE_AGENT_SECRET; " +
+      "unset one — public-only is read-only, secret is write mode");
+  }
+  const vault = new VaultClient({ contractId, agentKeypair });
   // Read-only mode: check_spend/pending only simulate, so a public
   // key suffices — judges can probe the live vault with no secret.
   vault.readOnly = !secret;

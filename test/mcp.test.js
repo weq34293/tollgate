@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { handleMessage, callTool, TOOLS, serveStdio } from "../src/mcp.js";
+import { handleMessage, callTool, TOOLS, serveStdio, vaultFromEnv } from "../src/mcp.js";
+import * as StellarSdk from "@stellar/stellar-sdk";
 import { spawn } from "node:child_process";
 import { PassThrough } from "node:stream";
 
@@ -409,4 +410,40 @@ test("stdio requests run in order: a slow spend cannot be overtaken", async () =
   await new Promise((r) => setTimeout(r, 200));
   assert.deepEqual(order, ["spend", "check"]);
   assert.deepEqual(out.trim().split("\n").map((l) => JSON.parse(l).id), [1, 2]);
+});
+
+test("vaultFromEnv: mismatched secret+public refuses instead of silently flipping read-only to write", () => {
+  const a = StellarSdk.Keypair.random();
+  const b = StellarSdk.Keypair.random();
+  const vault = "C" + "A".repeat(55);
+  // Both set, different agents: the secret used to win silently.
+  assert.throws(() => vaultFromEnv({
+    TOLLGATE_VAULT: vault,
+    TOLLGATE_AGENT_SECRET: a.secret(),
+    TOLLGATE_AGENT_PUBLIC: b.publicKey(),
+  }), /TOLLGATE_AGENT_PUBLIC does not match TOLLGATE_AGENT_SECRET/);
+  // Matching pair = write mode; public-only = read-only.
+  assert.equal(vaultFromEnv({
+    TOLLGATE_VAULT: vault,
+    TOLLGATE_AGENT_SECRET: a.secret(),
+    TOLLGATE_AGENT_PUBLIC: a.publicKey(),
+  }).readOnly, false);
+  assert.equal(vaultFromEnv({
+    TOLLGATE_VAULT: ` ${vault} `,
+    TOLLGATE_AGENT_PUBLIC: a.publicKey(),
+  }).readOnly, true);
+  // Malformed vault ids fail named at startup, not deep in the SDK
+  // on the first tool call (comma lists are notify/ttl syntax).
+  for (const bad of [",", `${vault},${vault}`, "not-a-vault"]) {
+    assert.throws(() => vaultFromEnv({
+      TOLLGATE_VAULT: bad, TOLLGATE_AGENT_PUBLIC: a.publicKey(),
+    }), /TOLLGATE_VAULT must be one C… contract id/, bad);
+  }
+  // Bad keys are named, values never echoed.
+  assert.throws(() => vaultFromEnv({
+    TOLLGATE_VAULT: vault, TOLLGATE_AGENT_SECRET: "  junk  ",
+  }), /TOLLGATE_AGENT_SECRET is not a valid Stellar secret key/);
+  assert.throws(() => vaultFromEnv({
+    TOLLGATE_VAULT: vault, TOLLGATE_AGENT_PUBLIC: "junk",
+  }), /TOLLGATE_AGENT_PUBLIC is not a valid Stellar public key/);
 });

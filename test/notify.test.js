@@ -244,6 +244,43 @@ test("parseArgs: --vault repeats and comma-separates, env list, dedupe", () => {
   assert.equal(parseArgs([], {}).vault, null);
 });
 
+test("parseArgs: flag-like/zero-target values fail closed, never fall back to the demo vault", () => {
+  // --vault --once used to swallow the flag as a vault id and flip
+  // a one-shot poll into a resident watcher on a bogus vault.
+  assert.throws(() => parseArgs(["--vault", "--once"], {}), /--vault needs a value/);
+  assert.throws(() => parseArgs(["--state", "--once"], {}), /--state needs a value/);
+  assert.throws(() => parseArgs(["--source-account", "--once"], {}),
+    /--source-account needs a value/);
+  // A --vault naming no ids must not zero the list into main()'s
+  // deployment-default fallback (watching the demo vault instead).
+  assert.throws(() => parseArgs(["--vault", ","], {}), /--vault needs at least one/);
+  assert.throws(() => parseArgs(["--vault", ""], { TOLLGATE_VAULT: VAULT }),
+    /--vault needs at least one/);
+  assert.throws(() => parseArgs(["--once"], { TOLLGATE_VAULT: " , " }),
+    /TOLLGATE_VAULT is set but names no vault/);
+  assert.deepEqual(parseArgs(["--once"], { TOLLGATE_VAULT: "" }).vaults, []); // empty = unset
+  // Strict decimal numerics: Infinity interval = watcher asleep
+  // forever; hex/exponent/fraction silently change the meaning.
+  for (const bad of ["Infinity", "0x10", "1e5", "1.5", "0", "-5"]) {
+    assert.throws(() => parseArgs(["--interval", bad], {}), /--interval must be a positive integer/, bad);
+    assert.throws(() => parseArgs(["--lookback-ledgers", bad], {}),
+      /--lookback-ledgers must be a positive integer/, bad);
+  }
+  assert.throws(() => parseArgs(["--lookback-ledgers", "4294967296"], {}),
+    /--lookback-ledgers must be a positive integer/); // beyond u32
+  assert.equal(parseArgs(["--interval", "30"], {}).intervalSec, 30);
+  // Blank source/state: env empty = unset (default applies), blank
+  // or blank flag value is a named config error — a "" source
+  // account used to block the default and skip pending checks.
+  assert.equal(parseArgs([], { TOLLGATE_SOURCE_ACCOUNT: "" }).sourceAccount, null);
+  assert.throws(() => parseArgs([], { TOLLGATE_SOURCE_ACCOUNT: "  " }),
+    /TOLLGATE_SOURCE_ACCOUNT is set but blank/);
+  assert.throws(() => parseArgs(["--source-account", ""], {}), /non-blank/);
+  assert.throws(() => parseArgs([], { TOLLGATE_NOTIFY_STATE: " " }),
+    /TOLLGATE_NOTIFY_STATE is set but blank/);
+  assert.throws(() => parseArgs(["--state", ""], {}), /non-blank/);
+});
+
 test("parseArgs: webhook format from env/flag, junk rejected", () => {
   assert.equal(parseArgs([], { TOLLGATE_NOTIFY_FORMAT: "slack" }).webhookFormat, "slack");
   assert.equal(

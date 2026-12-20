@@ -165,6 +165,10 @@ test("CLI args: a flag missing its value fails loudly, never eats the next flag"
   assert.throws(() => parseReportArgs(["--registry"]), /--registry/);
   assert.throws(() => parseReportArgs(["--out", "--format", "csv"]), /--out/);
   assert.throws(() => parseReportArgs(["--format"]), /--format/);
+  // Empty value is missing too: --out "" used to fall through to
+  // stdout, silently moving the audit export's destination.
+  assert.throws(() => parseReportArgs(["--out", ""]), /--out requires a value/);
+  assert.throws(() => parseReportArgs(["--registry", ""]), /--registry requires a value/);
 });
 
 test("report carries index coverage so partial data never exports as complete", () => {

@@ -208,7 +208,9 @@ export function parseReportArgs(argv) {
     // with no value as stdout, or eating the next flag as a
     // filename, writes the audit export somewhere unexpected.
     const value = argv[++i];
-    if (value == null || value.startsWith("--")) {
+    // Empty counts as missing too: --out "" used to fall through to
+    // stdout, silently moving the audit export's destination.
+    if (value == null || value === "" || value.startsWith("--")) {
       throw new Error(`${a} requires a value`);
     }
     if (a === "--format") {

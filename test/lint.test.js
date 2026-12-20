@@ -166,6 +166,13 @@ test("lint CLI: exit 1 on errors, 0 clean, --strict fails on warnings, --json pa
   assert.deepEqual(parseLintArgs(["p.json", "--strict", "--current-ledger", "42"]),
     { file: "p.json", strict: true, json: false, currentLedger: 42 });
   assert.throws(() => parseLintArgs(["--bogus"]), /unknown argument/);
+  // Strict decimal ledger: 0x10/1e5 used to be silently read as
+  // ledger 16/100000, shifting every expiry verdict.
+  for (const bad of ["0x10", "1e5", "1.5", "-5", "--strict"]) {
+    assert.throws(() => parseLintArgs(["--current-ledger", bad, "p.json"]),
+      /--current-ledger needs a ledger number/, bad);
+  }
+  assert.throws(() => parseLintArgs(["--current-ledger"]), /needs a ledger number/);
 });
 
 test("lint: recommendPolicy output shape lints without errors (integration)", async () => {
