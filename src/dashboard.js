@@ -250,7 +250,11 @@ function vaultCard(v) {
     ...v.events.filter((e) => e.kind === "approval").map((e) => ({
       ledger: e.ledger, html: `${e.action === "requested" ? "🙋" : e.action === "approved" ? "✅" : "🚫"} approval ${esc(e.action)} #${e.id} <b>${amt(e.amount, v.asset)}</b> → ${short(e.to)} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
     ...v.denials.map((d) => ({
-      ledger: d.ledger, html: `🚫 denied${d.via === "request_spend" ? " approval request" : ""} <b>${amt(d.amount, v.asset)}</b> → ${short(d.to)} · ${esc(d.reason?.code ?? "DENIED")} · <a href="${explorerTx(d.txHash)}">tx</a>` })),
+      ledger: d.ledger, html: d.via === "approve_spend"
+        // Refused owner approval: envelope carries only the
+        // request id, no amount/payee to render.
+        ? `🚫 denied owner approval #${esc(d.requestId ?? "?")} · ${esc(d.reason?.code ?? "DENIED")} · <a href="${explorerTx(d.txHash)}">tx</a>`
+        : `🚫 denied${d.via === "request_spend" ? " approval request" : ""} <b>${amt(d.amount, v.asset)}</b> → ${short(d.to)} · ${esc(d.reason?.code ?? "DENIED")} · <a href="${explorerTx(d.txHash)}">tx</a>` })),
   ].sort((a, b) => b.ledger - a.ledger).slice(0, 8);
   const pending = (v.state?.pending ?? []).map((r) =>
     `⏳ pending approval #${r.id}: <b>${amt(r.amount, v.asset)}</b> → ${short(r.to)} (expires ledger ${r.expiresLedger})`);

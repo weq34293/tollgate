@@ -255,11 +255,15 @@ export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000,
   return deduped;
 }
 
-/** Extract {to, amount, errorCode, via} from a failed spend or
- *  request_spend tx, or null. request_spend denies on the spot with
- *  the same typed codes (per-tx cap, queue full #18, self-dealing)
- *  and never enters the queue — decoding only "spend" made every
- *  refused approval request invisible in the owner's history. */
+/** Extract {to, amount, errorCode, via} from a failed spend,
+ *  request_spend or approve_spend tx, or null. request_spend denies
+ *  on the spot with the same typed codes (per-tx cap, queue full
+ *  #18, self-dealing) and never enters the queue; approve_spend
+ *  re-runs validate() at approval time and can refuse the owner's
+ *  own approval (window full, balance drained, request expired
+ *  #17, revoked) — decoding only "spend" made both invisible in
+ *  the owner's history. An approve envelope carries only the
+ *  request id, so to/amount stay null, never invented. */
 export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
   try {
     const tx = StellarSdk.TransactionBuilder.fromXDR(envelopeXdr, StellarSdk.Networks.TESTNET);
@@ -270,60 +274,99 @@ export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
         Buffer.from(invoke.contractAddress.contractId.value));
       if (cid !== contractId) continue;
       const via = Buffer.from(invoke.functionName.bytes).toString();
-      if (via !== "spend" && via !== "request_spend") continue;
-      const [to, amount] = invoke.args.map((a) => StellarSdk.scValToNative(a));
+      if (via !== "spend" && via !== "request_spend"
+        && via !== "approve_spend") continue;
       const m = String(resultXdr ?? "").match(/Error\(Contract, #(\d+)\)/);
+      const errorCode = m ? Number(m[1]) : null;
+      if (via === "approve_spend") {
+        const [id] = invoke.args.map((a) => StellarSdk.scValToNative(a));
+        return {
+          kind: "denied", via, contractId, to: null, amount: null,
+          requestId: Number(id), errorCode,
+        };
+      }
+      const [to, amount] = invoke.args.map((a) => StellarSdk.scValToNative(a));
       return {
         kind: "denied", via, contractId, to, amount: BigInt(amount),
-        errorCode: m ? Number(m[1]) : null,
+        errorCode,
       };
     }
   } catch { /* not a spend tx */ }
   return null;
 }
 
-/** Denied spends for one agent: failed Horizon txs to its vault,
- *  following Horizon pagination (next links, capped). Covers both
- *  spend and request_spend refusals (denial.via). The denial code
- *  is decoded exactly from the tx's diagnostic events via RPC
- *  (reasonSource "diagnostic"); only when RPC retention has dropped
- *  the tx does it fall back to replaying the same entry point in
- *  simulation (check_spend for spend, request_spend itself for a
- *  refused approval request — check_spend would mislabel it
- *  APPROVAL_REQUIRED, a code request_spend never returns) —
- *  state may have moved since, so that code is labelled "replay".
+/** Denied spends for one vault: failed Horizon txs to it, following
+ *  Horizon pagination (next links, capped). Covers spend and
+ *  request_spend refusals from the agent's history and refused
+ *  approve_spend from the owner's history (denial.via) — the
+ *  approval tx source is the owner, so scanning only the agent
+ *  missed every refused approval. The denial code is decoded
+ *  exactly from the tx's diagnostic events via RPC (reasonSource
+ *  "diagnostic"); only when RPC retention has dropped the tx does
+ *  it fall back to replaying the same entry point in simulation
+ *  (check_spend for spend, request_spend itself for a refused
+ *  approval request — check_spend would mislabel it
+ *  APPROVAL_REQUIRED, a code request_spend never returns) — state
+ *  may have moved since, so that code is labelled "replay". A
+ *  refused approve_spend is never replayed: it needs owner auth
+ *  and its validate() inputs (queued to/amount) are not in the
+ *  envelope, so diagnostic-or-unknown is the honest label.
  *
  *  Returns {denials, coverage}: coverage.complete is true only when
- *  pagination ran to the end of the agent's history. A Horizon
- *  error mid-scan or the page cap (maxPages x 200 txs) leaves
- *  complete=false with the error / truncated flag set — "0 denials
- *  found" during a Horizon outage must never read as "never
- *  denied" on the dashboard or in the audit export. */
-export async function fetchDenials({ agent, contractId }, checkSpend,
+ *  pagination ran to the end of BOTH histories; without an owner
+ *  account coverage.ownerScanned=false and complete=false — the
+ *  approval refusals were never looked for. A Horizon error
+ *  mid-scan or the page cap (maxPages x 200 txs per account)
+ *  leaves complete=false with the error / truncated flag set —
+ *  "0 denials found" during a Horizon outage must never read as
+ *  "never denied" on the dashboard or in the audit export. */
+export async function fetchDenials({ agent, owner, contractId }, checkSpend,
     { fetchImpl = fetch, getTransaction, maxPages = 5 } = {}) {
-  const records = [];
-  const coverage = { complete: false, pagesFetched: 0, truncated: false, error: null };
-  let url = `${HORIZON}/accounts/${agent}/transactions?include_failed=true&order=desc&limit=200`;
-  for (let page = 0; page < maxPages && url; page++) {
-    let res;
-    try {
-      res = await fetchImpl(url);
-    } catch (e) {
-      coverage.error = `Horizon fetch failed on page ${page + 1}: ${e?.message ?? e}`;
-      break;
+  const scanAccount = async (account) => {
+    const found = { records: [], complete: false, pagesFetched: 0,
+      truncated: false, error: null };
+    let url = `${HORIZON}/accounts/${account}/transactions?include_failed=true&order=desc&limit=200`;
+    for (let page = 0; page < maxPages && url; page++) {
+      let res;
+      try {
+        res = await fetchImpl(url);
+      } catch (e) {
+        found.error = `Horizon fetch failed on page ${page + 1}: ${e?.message ?? e}`;
+        break;
+      }
+      if (!res.ok) {
+        found.error = `Horizon HTTP ${res.status} on page ${page + 1}`;
+        break;
+      }
+      const body = await res.json();
+      const batch = body._embedded?.records ?? [];
+      found.records.push(...batch);
+      found.pagesFetched += 1;
+      url = batch.length ? (body._links?.next?.href ?? null) : null;
+      if (!url) found.complete = true;
     }
-    if (!res.ok) {
-      coverage.error = `Horizon HTTP ${res.status} on page ${page + 1}`;
-      break;
-    }
-    const body = await res.json();
-    const batch = body._embedded?.records ?? [];
-    records.push(...batch);
-    coverage.pagesFetched += 1;
-    url = batch.length ? (body._links?.next?.href ?? null) : null;
-    if (!url) coverage.complete = true;
-  }
-  if (url && !coverage.error) coverage.truncated = true;
+    if (url && !found.error) found.truncated = true;
+    return found;
+  };
+  const agentScan = await scanAccount(agent);
+  // owner === agent: the one history already covers both roles.
+  const ownerScan = owner && owner !== agent
+    ? await scanAccount(owner) : null;
+  const coverage = {
+    complete: agentScan.complete
+      && Boolean(owner) && (ownerScan?.complete ?? true),
+    pagesFetched: agentScan.pagesFetched + (ownerScan?.pagesFetched ?? 0),
+    truncated: agentScan.truncated || Boolean(ownerScan?.truncated),
+    error: [agentScan.error,
+      ownerScan?.error ? `owner history: ${ownerScan.error}` : null,
+    ].filter(Boolean).join("; ") || null,
+    ownerScanned: Boolean(owner),
+  };
+  // A tx can sit in both histories; one invoke op per Soroban tx,
+  // so hash dedupe cannot merge distinct denials.
+  const seen = new Set();
+  const records = [...agentScan.records, ...(ownerScan?.records ?? [])]
+    .filter((r) => !r.hash || (!seen.has(r.hash) && seen.add(r.hash)));
   const denials = [];
   for (const rec of records) {
     if (rec.successful) continue;
@@ -344,7 +387,7 @@ export async function fetchDenials({ agent, contractId }, checkSpend,
     }
     let reason = errorCode && DENY_REASONS[errorCode]
       ? { errorCode, ...DENY_REASONS[errorCode] } : null;
-    if (!reason) {
+    if (!reason && decoded.via !== "approve_spend") {
       const replay = checkSpend
         ? await checkSpend(decoded.to, decoded.amount, decoded.via)
         : await replayDenial(agent, contractId, decoded.to, decoded.amount, decoded.via);
@@ -504,11 +547,16 @@ export async function indexFleet(registry, {
   }
   const vaults = [];
   for (const [i, entry] of registry.entries()) {
+    // Owner from live policy (registry entry may carry it too):
+    // refused approve_spend txs live in the owner's history, and
+    // without an owner fetchDenials labels coverage incomplete.
+    const owner = stateResults[i].state?.policy?.owner ?? entry.owner ?? null;
     const { denials, coverage: denialsCoverage } =
-      await fetchDenialsImpl(entry, checkSpendFor?.(entry)).catch((e) => ({
+      await fetchDenialsImpl({ ...entry, owner },
+        checkSpendFor?.(entry)).catch((e) => ({
         denials: [],
         coverage: { complete: false, pagesFetched: 0, truncated: false,
-          error: String(e?.message ?? e) },
+          error: String(e?.message ?? e), ownerScanned: false },
       }));
     vaults.push({
       ...entry, state: stateResults[i].state,

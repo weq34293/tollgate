@@ -22,7 +22,7 @@ real limits, and an agent payments dashboard).
 
 ## Verify it in ~1-2 minutes (no keys, no Rust)
 
-**272 JS tests + 67 contract tests + 8 MCP tools**, a 5-vault fleet
+**275 JS tests + 67 contract tests + 8 MCP tools**, a 5-vault fleet
 live on Stellar testnet, and every claim below checkable from this
 repo. Requires **Node ≥ 22.12** (the Stellar SDK's floor;
 `node --version`). Only `npm ci` (npm registry) and the optional
@@ -34,7 +34,7 @@ offline, so a slow testnet can never block the proof.
 ```bash
 git clone https://github.com/weq34293/tollgate && cd tollgate
 npm ci                 # seconds (network: npm registry)
-npm test               # expect: tests 272, pass 272, fail 0 (~25 s)
+npm test               # expect: tests 275, pass 275, fail 0 (~25 s)
 npm run scenarios      # three owners replayed; final summary line
                        # starts "=> 5 allowed, 19 denied" and ends
                        # "spent 5 of 24 attempted" (~2 s)
@@ -353,7 +353,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 272 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report, submission/confirmation hardening, webhook delivery semantics, indexer partial-failure coverage, dashboard loopback bind, one shared exact amount parser (representation never changes a verdict), facilitator endpoint transport safety (https-only off loopback; apiKey + signed payload never cleartext), no-argument entry points reject unknown argv (--help never starts a server or spends), demo env config fail-closed (strict-decimal numerics, missing/malformed env named before secret/network/spend), package entry + TypeScript declarations (root/subpath exports, drift-guarded), MCP unknown-argument rejection (typo'd guards fail named with did-you-mean, schema declares every consumed field), event-scan partial-failure salvage (one failed getEvents segment cannot reject the fleet index; salvaged spends labelled incomplete), denial history covers refused request_spend approval requests (via-labelled in dashboard + audit export, replay uses request_spend semantics)
+npm test                    # 275 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report, submission/confirmation hardening, webhook delivery semantics, indexer partial-failure coverage, dashboard loopback bind, one shared exact amount parser (representation never changes a verdict), facilitator endpoint transport safety (https-only off loopback; apiKey + signed payload never cleartext), no-argument entry points reject unknown argv (--help never starts a server or spends), demo env config fail-closed (strict-decimal numerics, missing/malformed env named before secret/network/spend), package entry + TypeScript declarations (root/subpath exports, drift-guarded), MCP unknown-argument rejection (typo'd guards fail named with did-you-mean, schema declares every consumed field), event-scan partial-failure salvage (one failed getEvents segment cannot reject the fleet index; salvaged spends labelled incomplete), denial history covers refused request_spend approval requests (via-labelled in dashboard + audit export, replay uses request_spend semantics) and refused owner approve_spend (owner history scanned too, coverage.ownerScanned honest when unscanned, request-id labelled, no invented amount)
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
                             # (the $(stellar keys secret ...) lines below
                             # need the tollgate-owner/-agent identities the

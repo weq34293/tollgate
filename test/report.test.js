@@ -213,3 +213,20 @@ test("report keeps denied approval requests distinct from denied spends", () => 
   // Legacy denials indexed before via existed: unknown, not "spend".
   assert.equal(r.rows.find((x) => x.txHash === "gg").via, null);
 });
+
+test("report exports a refused owner approval with request id, no invented amount", () => {
+  const f = fleet();
+  f.vaults[0].denials.push({ kind: "denied", via: "approve_spend", requestId: 7,
+    to: null, amount: null, errorCode: 17,
+    reason: { code: "PENDING_EXPIRED" }, reasonSource: "diagnostic",
+    ledger: 116, txHash: "ll", at: null });
+  const r = buildAuditReport(f);
+  const row = r.rows.find((x) => x.txHash === "ll");
+  assert.equal(row.kind, "denied");
+  assert.equal(row.via, "approve_spend");
+  assert.equal(row.to, null);
+  assert.equal(row.amount, null);
+  assert.equal(row.amountStroops, null);
+  assert.match(row.detail, /owner approval #7 denied: PENDING_EXPIRED/);
+  assert.match(reportToCsv(r), /approve_spend/);
+});

@@ -244,8 +244,12 @@ test("fetchDenials follows Horizon pagination and labels reason source", async (
   assert.ok(denials.every((d) => d.errorCode === 14
     && d.reason.code === "MERCHANT_CAP_EXCEEDED"
     && d.reasonSource === "diagnostic"));
+  // No owner account passed: agent history ran to the end, but
+  // refused approve_spend (owner history) was never scanned, so
+  // coverage is honestly incomplete, not complete.
   assert.deepEqual(coverage,
-    { complete: true, pagesFetched: 2, truncated: false, error: null });
+    { complete: false, pagesFetched: 2, truncated: false, error: null,
+      ownerScanned: false });
 });
 
 test("buildEventFilters keeps filters <=5 ids and narrows token transfers", () => {
@@ -463,4 +467,56 @@ test("denial history covers request_spend: a refused approval request is not inv
   assert.equal(denials[0].errorCode, 18);
   assert.equal(denials[0].reason.code, "APPROVAL_QUEUE_FULL");
   assert.equal(denials[0].reasonSource, "replay");
+});
+
+test("denial history covers refused approve_spend: owner's failed approval is not invisible", async () => {
+  // approve_spend re-runs validate() at approval time: window full,
+  // balance drained, request expired (#17), revoked — the contract
+  // refuses the owner's own approval and the pending request just
+  // sits there. The tx source is the owner, not the agent, and
+  // decodeFailedSpend only knew spend/request_spend, so the refusal
+  // left no trace in denial history, dashboard or audit export.
+  const owner = StellarSdk.Keypair.random();
+  const agent = StellarSdk.Keypair.random();
+  const approveTx = new StellarSdk.TransactionBuilder(
+    new StellarSdk.Account(owner.publicKey(), "1"),
+    { fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET },
+  ).addOperation(new StellarSdk.Contract(VAULT).call(
+    "approve_spend", StellarSdk.nativeToScVal(7n, { type: "u64" }),
+  )).setTimeout(60).build().toXDR();
+  const d = decodeFailedSpend({ envelopeXdr: approveTx, resultXdr: null }, VAULT);
+  assert.equal(d.kind, "denied");
+  assert.equal(d.via, "approve_spend");
+  assert.equal(d.requestId, 7);
+  assert.equal(d.to, null);
+  assert.equal(d.amount, null);
+
+  const rec = { successful: false, hash: "dd", ledger: 50,
+    created_at: "2026-12-20T00:00:00Z", envelope_xdr: approveTx, result_xdr: null };
+  let replayCalls = 0;
+  const fetchImpl = async (u) => ({ ok: true, json: async () => (
+    { _embedded: { records: u.includes(owner.publicKey()) ? [rec] : [] },
+      _links: {} }) });
+  const { denials, coverage } = await fetchDenials(
+    { agent: agent.publicKey(), owner: owner.publicKey(), contractId: VAULT },
+    async () => { replayCalls += 1; return null; },
+    { fetchImpl, getTransaction: async () => { throw new Error("retention dropped"); } });
+  assert.equal(denials.length, 1);
+  assert.equal(denials[0].via, "approve_spend");
+  assert.equal(denials[0].requestId, 7);
+  // No replay: approve needs owner auth and its validate() inputs
+  // (the queued to/amount) are not in the envelope — a check_spend
+  // replay would invent a code. Diagnostic-or-unknown only.
+  assert.equal(replayCalls, 0);
+  assert.equal(denials[0].reason, null);
+  assert.equal(coverage.ownerScanned, true);
+  assert.equal(coverage.complete, true);
+
+  // Without the owner account the approval refusals were never
+  // scanned: coverage must say so, not read complete.
+  const unscanned = await fetchDenials(
+    { agent: agent.publicKey(), contractId: VAULT }, null,
+    { fetchImpl, getTransaction: async () => { throw new Error("retention"); } });
+  assert.equal(unscanned.coverage.ownerScanned, false);
+  assert.equal(unscanned.coverage.complete, false);
 });

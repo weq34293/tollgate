@@ -464,3 +464,15 @@ test("dashboard labels a denied approval request as such, not a plain denial", (
   assert.match(html, /denied approval request/);
   assert.match(html, /PER_TX_CAP_EXCEEDED/);
 });
+
+test("dashboard labels a refused owner approval, null amount/to do not crash", () => {
+  const v = vault();
+  v.denials = [{ kind: "denied", via: "approve_spend", requestId: 7,
+    to: null, amount: null, errorCode: 17,
+    reason: { code: "PENDING_EXPIRED" },
+    ledger: 43, txHash: "cd".repeat(32) }];
+  v.denialCount = 1;
+  const html = renderFleetPage(fleetOf(v));
+  assert.match(html, /denied owner approval #7/);
+  assert.match(html, /PENDING_EXPIRED/);
+});
