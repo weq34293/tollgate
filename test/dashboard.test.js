@@ -477,6 +477,18 @@ test("dashboard labels a refused owner approval, null amount/to do not crash", (
   assert.match(html, /PENDING_EXPIRED/);
 });
 
+test("dashboard labels a refused owner rejection, null amount/to do not crash", () => {
+  const v = vault();
+  v.denials = [{ kind: "denied", via: "reject_spend", requestId: 9,
+    to: null, amount: null, errorCode: 16,
+    reason: { code: "PENDING_NOT_FOUND" },
+    ledger: 44, txHash: "ef".repeat(32) }];
+  v.denialCount = 1;
+  const html = renderFleetPage(fleetOf(v));
+  assert.match(html, /denied owner rejection #9/);
+  assert.match(html, /PENDING_NOT_FOUND/);
+});
+
 test("dashboard: fleet header shows spent per asset, never summed", () => {
   const data = fleetOf(vault());
   data.totals.spentByAsset = { USDC: 5000000n, XLM: 20000000n };

@@ -230,3 +230,20 @@ test("report exports a refused owner approval with request id, no invented amoun
   assert.match(row.detail, /owner approval #7 denied: PENDING_EXPIRED/);
   assert.match(reportToCsv(r), /approve_spend/);
 });
+
+test("report exports a refused owner rejection with request id, no invented amount", () => {
+  const f = fleet();
+  f.vaults[0].denials.push({ kind: "denied", via: "reject_spend", requestId: 9,
+    to: null, amount: null, errorCode: 16,
+    reason: { code: "PENDING_NOT_FOUND" }, reasonSource: "diagnostic",
+    ledger: 117, txHash: "mm", at: null });
+  const r = buildAuditReport(f);
+  const row = r.rows.find((x) => x.txHash === "mm");
+  assert.equal(row.kind, "denied");
+  assert.equal(row.via, "reject_spend");
+  assert.equal(row.to, null);
+  assert.equal(row.amount, null);
+  assert.equal(row.amountStroops, null);
+  assert.match(row.detail, /owner rejection #9 denied: PENDING_NOT_FOUND/);
+  assert.match(reportToCsv(r), /reject_spend/);
+});

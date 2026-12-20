@@ -130,10 +130,11 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
         { count: 0, reasonCode: d.reason?.code ?? null };
       bucket.count += 1;
       rows.push({ ...base, ledger: d.ledger, at: d.at ?? null, kind: "denied",
-        // via: "spend" | "request_spend" | "approve_spend"; null =
-        // indexed before the distinction existed, never silently a
-        // plain spend. A refused approve_spend carries only the
-        // request id: to/amount export null, never invented.
+        // via: "spend" | "request_spend" | "approve_spend" |
+        // "reject_spend"; null = indexed before the distinction
+        // existed, never silently a plain spend. A refused
+        // approve/reject carries only the request id: to/amount
+        // export null, never invented.
         via: d.via ?? null, to: d.to ?? null, ...amountFields(d.amount),
         errorCode: d.errorCode ?? null,
         reasonCode: d.reason?.code ?? null,
@@ -142,6 +143,8 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
           ? `approval request denied: ${d.reason?.code ?? "denied"}`
           : d.via === "approve_spend"
             ? `owner approval #${d.requestId ?? "?"} denied: ${d.reason?.code ?? "denied"}`
+            : d.via === "reject_spend"
+              ? `owner rejection #${d.requestId ?? "?"} denied: ${d.reason?.code ?? "denied"}`
             : (d.reason?.code ?? "denied"),
         txHash: d.txHash, explorer: explorerTx(d.txHash) });
     }

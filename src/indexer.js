@@ -256,14 +256,17 @@ export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000,
 }
 
 /** Extract {to, amount, errorCode, via} from a failed spend,
- *  request_spend or approve_spend tx, or null. request_spend denies
- *  on the spot with the same typed codes (per-tx cap, queue full
- *  #18, self-dealing) and never enters the queue; approve_spend
- *  re-runs validate() at approval time and can refuse the owner's
- *  own approval (window full, balance drained, request expired
- *  #17, revoked) — decoding only "spend" made both invisible in
- *  the owner's history. An approve envelope carries only the
- *  request id, so to/amount stay null, never invented. */
+ *  request_spend, approve_spend or reject_spend tx, or null.
+ *  request_spend denies on the spot with the same typed codes
+ *  (per-tx cap, queue full #18, self-dealing) and never enters the
+ *  queue; approve_spend re-runs validate() at approval time and
+ *  can refuse the owner's own approval (window full, balance
+ *  drained, request expired #17, revoked); reject_spend refuses
+ *  only PENDING_NOT_FOUND (#16, id already gone from the queue) —
+ *  decoding only "spend" made all three invisible in the owner's
+ *  history. Approve/reject envelopes carry only the request id,
+ *  so to/amount stay null, never invented. All four spend entry
+ *  points are covered; there is no fifth. */
 export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
   try {
     const tx = StellarSdk.TransactionBuilder.fromXDR(envelopeXdr, StellarSdk.Networks.TESTNET);
@@ -275,10 +278,10 @@ export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
       if (cid !== contractId) continue;
       const via = Buffer.from(invoke.functionName.bytes).toString();
       if (via !== "spend" && via !== "request_spend"
-        && via !== "approve_spend") continue;
+        && via !== "approve_spend" && via !== "reject_spend") continue;
       const m = String(resultXdr ?? "").match(/Error\(Contract, #(\d+)\)/);
       const errorCode = m ? Number(m[1]) : null;
-      if (via === "approve_spend") {
+      if (via === "approve_spend" || via === "reject_spend") {
         const [id] = invoke.args.map((a) => StellarSdk.scValToNative(a));
         return {
           kind: "denied", via, contractId, to: null, amount: null,
@@ -298,9 +301,9 @@ export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
 /** Denied spends for one vault: failed Horizon txs to it, following
  *  Horizon pagination (next links, capped). Covers spend and
  *  request_spend refusals from the agent's history and refused
- *  approve_spend from the owner's history (denial.via) — the
- *  approval tx source is the owner, so scanning only the agent
- *  missed every refused approval. The denial code is decoded
+ *  approve_spend/reject_spend from the owner's history
+ *  (denial.via) — those tx sources are the owner, so scanning
+ *  only the agent missed every refused approval and rejection. The denial code is decoded
  *  exactly from the tx's diagnostic events via RPC (reasonSource
  *  "diagnostic"); only when RPC retention has dropped the tx does
  *  it fall back to replaying the same entry point in simulation
@@ -308,9 +311,10 @@ export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
  *  approval request — check_spend would mislabel it
  *  APPROVAL_REQUIRED, a code request_spend never returns) — state
  *  may have moved since, so that code is labelled "replay". A
- *  refused approve_spend is never replayed: it needs owner auth
- *  and its validate() inputs (queued to/amount) are not in the
- *  envelope, so diagnostic-or-unknown is the honest label.
+ *  refused approve_spend/reject_spend is never replayed: both
+ *  need owner auth and their inputs (queued to/amount, or whether
+ *  the id was ever queued) are not in the envelope, so
+ *  diagnostic-or-unknown is the honest label.
  *
  *  Returns {denials, coverage}: coverage.complete is true only when
  *  pagination ran to the end of BOTH histories; without an owner
@@ -387,7 +391,8 @@ export async function fetchDenials({ agent, owner, contractId }, checkSpend,
     }
     let reason = errorCode && DENY_REASONS[errorCode]
       ? { errorCode, ...DENY_REASONS[errorCode] } : null;
-    if (!reason && decoded.via !== "approve_spend") {
+    if (!reason && decoded.via !== "approve_spend"
+        && decoded.via !== "reject_spend") {
       const replay = checkSpend
         ? await checkSpend(decoded.to, decoded.amount, decoded.via)
         : await replayDenial(agent, contractId, decoded.to, decoded.amount, decoded.via, replayRpc);
@@ -411,7 +416,7 @@ export async function fetchDenials({ agent, owner, contractId }, checkSpend,
  *  APPROVAL_REQUIRED (#15), a code request_spend never returns
  *  (its validate() skips the threshold; queue-full is #18).
  *  Simulating request_spend never queues or signs. Any other via
- *  (approve_spend, unknown) is not replayed — fail closed with
+ *  (approve_spend, reject_spend, unknown) is not replayed — fail
  *  diagnostic-or-unknown rather than inventing a code.
  *  rpcImpl is injectable for tests. */
 const REPLAY_METHOD = { spend: "check_spend", request_spend: "request_spend" };

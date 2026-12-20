@@ -521,6 +521,53 @@ test("denial history covers refused approve_spend: owner's failed approval is no
   assert.equal(unscanned.coverage.complete, false);
 });
 
+test("denial history covers refused reject_spend: owner's failed rejection is not invisible", async () => {
+  // reject_spend's only typed refusal is PENDING_NOT_FOUND (#16):
+  // the owner rejects an id already approved/rejected/expired out
+  // of the queue and nothing happens — but decodeFailedSpend only
+  // knew spend/request_spend/approve_spend, so the failed cleanup
+  // left no trace and the owner could not tell whether the queue
+  // was actually cleared. Fourth and last spend entry point.
+  const owner = StellarSdk.Keypair.random();
+  const agent = StellarSdk.Keypair.random();
+  const rejectTx = new StellarSdk.TransactionBuilder(
+    new StellarSdk.Account(owner.publicKey(), "1"),
+    { fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET },
+  ).addOperation(new StellarSdk.Contract(VAULT).call(
+    "reject_spend", StellarSdk.nativeToScVal(9n, { type: "u64" }),
+  )).setTimeout(60).build().toXDR();
+  const d = decodeFailedSpend({ envelopeXdr: rejectTx, resultXdr: null }, VAULT);
+  assert.equal(d.kind, "denied");
+  assert.equal(d.via, "reject_spend");
+  assert.equal(d.requestId, 9);
+  assert.equal(d.to, null);
+  assert.equal(d.amount, null);
+
+  const rec = { successful: false, hash: "ee", ledger: 51,
+    created_at: "2026-12-20T00:00:00Z", envelope_xdr: rejectTx,
+    result_xdr: "Error(Contract, #16)" };
+  let replayCalls = 0;
+  const fetchImpl = async (u) => ({ ok: true, json: async () => (
+    { _embedded: { records: u.includes(owner.publicKey()) ? [rec] : [] },
+      _links: {} }) });
+  const { denials, coverage } = await fetchDenials(
+    { agent: agent.publicKey(), owner: owner.publicKey(), contractId: VAULT },
+    async () => { replayCalls += 1; return null; },
+    { fetchImpl, getTransaction: async () => { throw new Error("retention dropped"); } });
+  assert.equal(denials.length, 1);
+  assert.equal(denials[0].via, "reject_spend");
+  assert.equal(denials[0].requestId, 9);
+  assert.equal(denials[0].errorCode, 16);
+  assert.equal(denials[0].reason.code, "PENDING_NOT_FOUND");
+  assert.equal(denials[0].reasonSource, "diagnostic");
+  // No replay, ever: reject needs owner auth and the envelope holds
+  // only the id — a check_spend replay on null to/amount would
+  // invent a code. Diagnostic-or-unknown, like approve_spend.
+  assert.equal(replayCalls, 0);
+  assert.equal(coverage.ownerScanned, true);
+  assert.equal(coverage.complete, true);
+});
+
 test("default replay path replays the same entry point, not always check_spend", async () => {
   // The checkSpend-callback path already received via, but the
   // default RPC replay hardcoded check_spend: a refused
