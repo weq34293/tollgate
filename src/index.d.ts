@@ -318,3 +318,25 @@ export declare function payViaFacilitator(opts: {
   verify?: unknown;
   settle?: unknown;
 }>;
+
+/** Policy JSON -> exact stellar CLI deploy sequence (lint-gated,
+ *  fail-closed on missing owner/agent/token/source and on
+ *  simulate-only fields). Dry-run rendering + injectable runner. */
+export declare function buildDeployPlan(
+  policy: Policy,
+  opts: {
+    token?: string; source: string; network?: string; wasm?: string;
+    fund?: string | number; currentLedger?: number | null;
+  }): {
+  commands: Array<{ label: string; argv: string[] }>;
+  warnings: LintFinding[];
+  network: string;
+};
+export declare function renderDeployScript(plan: {
+  commands: Array<{ label: string; argv: string[] }>;
+  warnings: LintFinding[];
+}): string;
+export declare function runDeployPlan(
+  plan: { commands: Array<{ label: string; argv: string[] }> },
+  runner: (argv: string[]) => Promise<string>):
+  Promise<{ vaultId: string }>;

@@ -24,3 +24,4 @@ export {
   buildFacilitatorPayment, validateFacilitatorUrl, facilitatorPost,
   payViaFacilitator, ESTIMATED_LEDGER_SECONDS,
 } from "./facilitator.js";
+export { buildDeployPlan, renderDeployScript, runDeployPlan } from "./deploy-vault.js";

@@ -14,6 +14,7 @@
     "./diff": "./src/diff.js",
     "./recommend": "./src/recommend.js",
     "./facilitator": "./src/facilitator.js",
+    "./deploy-vault": "./src/deploy-vault.js",
     "./x402-auth": "./src/x402-auth.js",
     "./src/*": "./src/*",
     "./package.json": "./package.json"
@@ -35,7 +36,8 @@
     "mcp": "node src/mcp.js",
     "report": "node src/report.js",
     "lint": "node src/lint.js",
-    "diff": "node src/diff.js"
+    "diff": "node src/diff.js",
+    "deploy-vault": "node src/deploy-vault.js"
   },
   "keywords": [],
   "author": "",

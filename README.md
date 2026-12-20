@@ -22,7 +22,7 @@ real limits, and an agent payments dashboard).
 
 ## Verify it in ~1-2 minutes (no keys, no Rust)
 
-**284 JS tests + 67 contract tests + 8 MCP tools**, a 5-vault fleet
+**288 JS tests + 67 contract tests + 8 MCP tools**, a 5-vault fleet
 live on Stellar testnet, and every claim below checkable from this
 repo. Requires **Node ≥ 22.12** (the Stellar SDK's floor;
 `node --version`). Only `npm ci` (npm registry) and the optional
@@ -34,7 +34,7 @@ offline, so a slow testnet can never block the proof.
 ```bash
 git clone https://github.com/weq34293/tollgate && cd tollgate
 npm ci                 # seconds (network: npm registry)
-npm test               # expect: tests 284, pass 284, fail 0 (~25 s)
+npm test               # expect: tests 288, pass 288, fail 0 (~25 s)
 npm run scenarios      # three owners replayed; final summary line
                        # starts "=> 5 allowed, 19 denied" and ends
                        # "spent 5 of 24 attempted" (~2 s)
@@ -156,6 +156,31 @@ report (exact stroops, totals split by asset, never summed across
 XLM/USDC; owner deposit/withdraw amounts, limits tuples, allowlist
 counts and agent rotations keep their values, CSV cells are
 spreadsheet-formula-neutralized).
+
+### Deploy your own vault (your policy, not the demo's)
+
+The offline tooling speaks one policy JSON — `lint` checks it,
+`diff` previews changes, `recommend` searches for a good one,
+`simulate` backtests it — and `deploy-vault` deploys that same JSON
+as your vault. (The `deploy-*.sh` scripts are demos: hardcoded
+policies, generated identities, demo spends.) Dry-run is the
+default — it lints first, fails closed on any lint error or missing
+owner/agent/token/source, and prints the exact stellar CLI sequence
+(deploy → `set_allowlist` → `set_merchant_cap` per sub-budget →
+optional deposit; caps after allowlist, since an allowlist
+replacement clears dropped merchants' caps) without executing
+anything:
+
+```bash
+npm run deploy-vault -- examples/policy.json \
+  --token CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC \
+  --source my-owner --fund 20
+# prints the script; add --execute to run it (needs the stellar CLI
+# + built wasm; --source must be the owner's identity — the
+# constructor requires owner auth). A mid-sequence failure stops
+# and names the step and vault id: a deployed-but-unconfigured
+# vault never reads as success.
+```
 
 ### Or as MCP tools (agent-native)
 
@@ -353,7 +378,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 284 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report, submission/confirmation hardening, webhook delivery semantics, indexer partial-failure coverage, dashboard loopback bind, one shared exact amount parser (representation never changes a verdict), facilitator endpoint transport safety (https-only off loopback; apiKey + signed payload never cleartext), no-argument entry points reject unknown argv (--help never starts a server or spends), demo env config fail-closed (strict-decimal numerics, missing/malformed env named before secret/network/spend), package entry + TypeScript declarations (root/subpath exports, drift-guarded), MCP unknown-argument rejection (typo'd guards fail named with did-you-mean, schema declares every consumed field), event-scan partial-failure salvage (one failed getEvents segment cannot reject the fleet index; salvaged spends labelled incomplete), denial history covers refused request_spend approval requests (via-labelled in dashboard + audit export, default RPC replay replays the same entry point (request_spend itself, never check_spend-mislabelled APPROVAL_REQUIRED)) and refused owner approve_spend/reject_spend (owner history scanned too, coverage.ownerScanned honest when unscanned, request-id labelled, no invented amount; all four spend entry points covered, owner refusals never replay-labelled) and refused owner admin txs (pause/revoke/set_merchant_cap/update_limits/…: typed code where the contract has one, "no typed contract error" where it does not — a failed pause is the kill switch not taking; envelope fields only, fleet header counts them apart from agent denials), fleet spent totalled per asset (XLM and USDC never summed into one number; dashboard header + /api/fleet spentByAsset, unlabeled vaults bucketed unknown)
+npm test                    # 288 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report, submission/confirmation hardening, webhook delivery semantics, indexer partial-failure coverage, dashboard loopback bind, one shared exact amount parser (representation never changes a verdict), facilitator endpoint transport safety (https-only off loopback; apiKey + signed payload never cleartext), no-argument entry points reject unknown argv (--help never starts a server or spends), demo env config fail-closed (strict-decimal numerics, missing/malformed env named before secret/network/spend), package entry + TypeScript declarations (root/subpath exports, drift-guarded), MCP unknown-argument rejection (typo'd guards fail named with did-you-mean, schema declares every consumed field), event-scan partial-failure salvage (one failed getEvents segment cannot reject the fleet index; salvaged spends labelled incomplete), denial history covers refused request_spend approval requests (via-labelled in dashboard + audit export, default RPC replay replays the same entry point (request_spend itself, never check_spend-mislabelled APPROVAL_REQUIRED)) and refused owner approve_spend/reject_spend (owner history scanned too, coverage.ownerScanned honest when unscanned, request-id labelled, no invented amount; all four spend entry points covered, owner refusals never replay-labelled) and refused owner admin txs (pause/revoke/set_merchant_cap/update_limits/…: typed code where the contract has one, "no typed contract error" where it does not — a failed pause is the kill switch not taking; envelope fields only, fleet header counts them apart from agent denials), fleet spent totalled per asset (XLM and USDC never summed into one number; dashboard header + /api/fleet spentByAsset, unlabeled vaults bucketed unknown), deploy-your-own-policy (policy JSON -> lint-gated stellar CLI sequence, dry-run by default, --execute stops naming step+vault on mid-sequence failure)
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
                             # (the $(stellar keys secret ...) lines below
                             # need the tollgate-owner/-agent identities the
@@ -411,6 +436,12 @@ npm run diff -- examples/policy.json examples/policy-proposed.json
                             # policy diff: guard moves labelled weakening/
                             # tightening (example verdict: 1 weakening,
                             # perTxCap 2 -> 2.5; --strict gates CI on it)
+npm run deploy-vault -- examples/policy.json --token C… --source my-owner --fund 20
+                            # deploy YOUR linted policy JSON as a vault:
+                            # dry-run by default (prints the exact stellar
+                            # CLI script, executes nothing), --execute runs
+                            # it; lint errors / missing owner/agent/token/
+                            # source / simulate-only fields fail closed
 npm run mcp                 # MCP stdio server, 8 tools (lint/diff/simulate/recommend/check/spend/request/pending)
 npm run notify -- --once    # approval notifier: one poll of the live vault
                             # (first run seeds a baseline and notifies 0;

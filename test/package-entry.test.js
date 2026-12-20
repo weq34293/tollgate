@@ -26,6 +26,8 @@ const ROOT_EXPORTS = [
   "buildNativeX402AuthEntry", "buildFacilitatorPayment",
   "validateFacilitatorUrl", "facilitatorPost", "payViaFacilitator",
   "ESTIMATED_LEDGER_SECONDS",
+  // deploy your own policy
+  "buildDeployPlan", "renderDeployScript", "runDeployPlan",
 ];
 
 test("package root import exposes the curated public API and it works", async () => {
