@@ -24,6 +24,7 @@ import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { simulate } from "../src/simulate.js";
 import { DENY_REASONS, fromStroops } from "../src/vault.js";
+import { guardNoArgs } from "../src/no-args.js";
 
 const DENIAL_BY_CODE = Object.fromEntries(
   Object.entries(DENY_REASONS).map(([n, d]) => [d.code, { errorCode: Number(n), ...d }]));
@@ -159,6 +160,8 @@ export async function runQuickstart({ log = console.log } = {}) {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
+  guardNoArgs("usage: npm run quickstart  (no arguments; offline " +
+    "buyer loop, no keys, localhost only)");
   const { server } = await runQuickstart();
   server.close();
 }

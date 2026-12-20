@@ -13,6 +13,9 @@ import { createServer } from "node:http";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { readFileSync } from "node:fs";
 import { VaultClient, rpc, explorerTx } from "../src/vault.js";
+import { guardNoArgs } from "../src/no-args.js";
+
+guardNoArgs("usage: node demo/x402-merchant.js  (no arguments; env: TOLLGATE_AGENT_SECRET — running it pays 0.25 XLM testnet from the vault)");
 
 const dep = JSON.parse(readFileSync(new URL("./vault-deployment.json", import.meta.url)));
 const PRICE_XLM = "0.25";

@@ -7,6 +7,7 @@
 // worries them — including the attack traffic.
 import { simulate } from "../src/simulate.js";
 import { fromStroops } from "../src/vault.js";
+import { guardNoArgs } from "../src/no-args.js";
 
 const DAY = 17_280; // ledgers/day at ~5s/ledger
 
@@ -102,6 +103,8 @@ export function runScenario(s) {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
+  guardNoArgs("usage: npm run scenarios  (no arguments; offline " +
+    "policy backtest, no keys, no network)");
   for (const s of SCENARIOS) {
     const r = runScenario(s);
     console.log(`\n## ${s.title}\n${s.owner}`);

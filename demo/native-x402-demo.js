@@ -31,6 +31,9 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { rpc, DENY_REASONS, fromStroops } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { extractContractErrorCode } from "../src/indexer.js";
+import { guardNoArgs } from "../src/no-args.js";
+
+guardNoArgs("usage: node demo/native-x402-demo.js  (no arguments; env: TOLLGATE_VAULT/TOKEN/MERCHANT/OWNER/STRANGER/AGENT_SECRET/SETTLER_SECRET — running it settles and force-denies testnet payments)");
 
 const { xdr } = StellarSdk;
 const need = (name) => {

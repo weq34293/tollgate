@@ -9,6 +9,9 @@
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { readFileSync } from "node:fs";
 import { rpc } from "../src/vault.js";
+import { guardNoArgs } from "../src/no-args.js";
+
+guardNoArgs("usage: node demo/force-denials.js  (no arguments; env: TOLLGATE_SECRET_<NAME> per fleet entry — running it submits denied spends on-chain, fees apply)");
 
 const STRANGER = "GBWNYY5C6Y3ZD46TOOBLF7ZL2KUPGPTD63KRYIEH3YIHN3TEZHMDA4B6";
 // Denied attempts per fleet agent (amounts in base units). Each probe is

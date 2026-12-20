@@ -24,6 +24,9 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { VaultClient, explorerContract, rpc, fromStroops } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { extractContractErrorCode, HORIZON } from "../src/indexer.js";
+import { guardNoArgs } from "../src/no-args.js";
+
+guardNoArgs("usage: npm run verify-live  (no arguments; no keys, read-only live testnet checks, nothing is signed)");
 
 // Friendly failure: network/RPC problems should read as "cannot reach
 // testnet, run the offline suite", not a stack trace.

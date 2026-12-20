@@ -28,6 +28,9 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { rpc } from "../src/vault.js";
 import { buildFacilitatorPayment, facilitatorPost } from "../src/facilitator.js";
+import { guardNoArgs } from "../src/no-args.js";
+
+guardNoArgs("usage: node demo/facilitator-demo.js  (no arguments; env: TOLLGATE_AGENT_SECRET, FACILITATOR_URL — running it settles a real testnet payment via the facilitator)");
 
 const deployment = JSON.parse(
   readFileSync(new URL("./native-x402-deployment.json", import.meta.url), "utf8"),

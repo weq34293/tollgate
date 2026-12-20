@@ -12,6 +12,9 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { VaultClient, approveSpend, rejectSpend, getPending, rpc } from "../src/vault.js";
+import { guardNoArgs } from "../src/no-args.js";
+
+guardNoArgs("usage: node demo/approval-demo.js  (no arguments; env: TOLLGATE_CONTRACT/MERCHANT/TOKEN/OWNER_SECRET/AGENT_SECRET — running it spends testnet funds and rewrites demo evidence JSON)");
 
 const contractId = process.env.TOLLGATE_CONTRACT;
 const merchant = process.env.TOLLGATE_MERCHANT;

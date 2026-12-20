@@ -29,6 +29,9 @@ import { rpc, DENY_REASONS, fromStroops } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { buildFacilitatorPayment, facilitatorPost } from "../src/facilitator.js";
 import { extractContractErrorCode } from "../src/indexer.js";
+import { guardNoArgs } from "../src/no-args.js";
+
+guardNoArgs("usage: node demo/fleet-native-demo.js  (no arguments; env: TOLLGATE_AGENT_SECRET — running it settles a real testnet payment from a fleet vault)");
 
 const { xdr } = StellarSdk;
 const need = (name) => {

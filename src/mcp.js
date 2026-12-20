@@ -28,6 +28,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { VaultClient } from "./vault.js";
 import { simulate } from "./simulate.js";
 import { recommendPolicy } from "./recommend.js";
+import { guardNoArgs } from "./no-args.js";
 import { lintPolicy } from "./lint.js";
 import { diffPolicies } from "./diff.js";
 
@@ -643,5 +644,8 @@ export function serveStdio(deps = {}, input = process.stdin,
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  guardNoArgs("usage: npm run mcp  (no arguments; MCP stdio server, " +
+    "env: TOLLGATE_VAULT + TOLLGATE_AGENT_SECRET or " +
+    "TOLLGATE_AGENT_PUBLIC for read-only)");
   serveStdio();
 }

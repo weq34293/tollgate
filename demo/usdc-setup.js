@@ -4,6 +4,9 @@
 // Circle's USDC SAC on mainnet is a config change, not a code change.
 // Secrets arrive via env (stellar keys secret ...), never written to disk.
 import * as StellarSdk from "@stellar/stellar-sdk";
+import { guardNoArgs } from "../src/no-args.js";
+
+guardNoArgs("usage: node demo/usdc-setup.js  (no arguments; env: TOLLGATE_USDC_ISSUER_SECRET/OWNER_SECRET/MERCHANT — running it submits trustline + mint transactions)");
 
 const horizon = new StellarSdk.Horizon.Server("https://horizon-testnet.stellar.org");
 const issuer = StellarSdk.Keypair.fromSecret(process.env.TOLLGATE_USDC_ISSUER_SECRET);

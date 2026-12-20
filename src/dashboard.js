@@ -17,6 +17,7 @@ import { indexFleet } from "./indexer.js";
 import { fromStroops, explorerTx, explorerContract } from "./vault.js";
 import { lintPolicy, fmtStroops } from "./lint.js";
 import { diffPolicies } from "./diff.js";
+import { guardNoArgs } from "./no-args.js";
 
 const registryPath = new URL("../demo/vaults.json", import.meta.url);
 const registry = existsSync(registryPath)
@@ -396,6 +397,8 @@ export function listenConfig(env = process.env) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  guardNoArgs("usage: npm run dashboard  (no arguments; env: PORT " +
+    "default 4020, HOST default 127.0.0.1 loopback-only)");
   const { host, port } = listenConfig();
   createServer(async (req, res) => {
     try {
