@@ -142,6 +142,7 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
       ...base, agent: v.agent,
       stateError: v.stateError ?? null,
       denialsCoverage: v.denialsCoverage ?? null,
+      eventsError: v.eventsError ?? null,
       spentStroops: spent.toString(), spent: fromStroops(spent),
       depositedStroops: deposited.toString(), deposited: fromStroops(deposited),
       withdrawnStroops: withdrawn.toString(), withdrawn: fromStroops(withdrawn),

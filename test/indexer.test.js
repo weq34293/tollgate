@@ -361,7 +361,8 @@ test("indexFleet keeps partial-failure evidence instead of silent null/empty", a
   assert.match(dark.stateError, /RPC timeout/);
   assert.equal(dark.denialsCoverage.complete, false);
   assert.deepEqual(fleet.coverage,
-    { complete: false, stateUnavailable: 1, denialsIncomplete: 1 });
+    { complete: false, stateUnavailable: 1, denialsIncomplete: 1,
+      eventsError: null });
   assert.equal(fleet.totals.stateUnavailable, 1);
   assert.equal(fleet.totals.denialsIncomplete, 1);
   const okFleet = await indexFleet([registry[0]], {
@@ -371,5 +372,51 @@ test("indexFleet keeps partial-failure evidence instead of silent null/empty", a
       complete: true, pagesFetched: 1, truncated: false, error: null } }),
   });
   assert.deepEqual(okFleet.coverage,
-    { complete: true, stateUnavailable: 0, denialsIncomplete: 0 });
+    { complete: true, stateUnavailable: 0, denialsIncomplete: 0,
+      eventsError: null });
+});
+
+test("indexFleet salvages partial events instead of rejecting the whole fleet", async () => {
+  const registry = [{ name: "ok", contractId: VAULT, agent: "GOK", asset: "XLM" }];
+  const state = {
+    policy: { window_limit: 100n, revoked: false, token: null },
+    window: { spent: 0n, effective_spent: 0n }, balance: 0n,
+    allowlist: [], merchantCaps: {}, merchantWindows: {}, pending: [],
+  };
+  const salvaged = [{ kind: "spend", contractId: VAULT, to: MERCHANT,
+    amount: 5000000n, ledger: 10, txHash: "aa", at: null }];
+  // One getEvents segment died after others succeeded: the scan
+  // throws, but the events already fetched ride along as
+  // partialEvents. State and denials read fine, so the fleet must
+  // resolve with the salvaged spend labelled incomplete — never
+  // reject everything (dashboard boot / report CLI) over one
+  // segment, and never present the partial spend total as complete.
+  const fleet = await indexFleet(registry, {
+    fetchState: async () => state,
+    fetchEvents: async () => {
+      const e = new Error("getEvents failed for 1 of 24 segments: RPC 503");
+      e.partialEvents = salvaged;
+      throw e;
+    },
+    fetchDenialsImpl: async () => ({ denials: [], coverage: {
+      complete: true, pagesFetched: 1, truncated: false, error: null } }),
+  });
+  assert.equal(fleet.vaults[0].events.length, 1);
+  assert.equal(fleet.totals.spends, 1);
+  assert.equal(fleet.totals.spent, 5000000n);
+  assert.match(fleet.coverage.eventsError, /RPC 503/);
+  assert.equal(fleet.coverage.complete, false);
+  assert.match(fleet.vaults[0].eventsError, /RPC 503/);
+  // A scan that fails before fetching anything (RPC down at
+  // getLatestLedger) has no partialEvents: still resolves, with
+  // zero events labelled unknown-incomplete, not "never spent".
+  const dark = await indexFleet(registry, {
+    fetchState: async () => state,
+    fetchEvents: async () => { throw new Error("RPC unreachable"); },
+    fetchDenialsImpl: async () => ({ denials: [], coverage: {
+      complete: true, pagesFetched: 1, truncated: false, error: null } }),
+  });
+  assert.equal(dark.vaults[0].events.length, 0);
+  assert.match(dark.coverage.eventsError, /RPC unreachable/);
+  assert.equal(dark.coverage.complete, false);
 });

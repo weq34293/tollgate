@@ -22,7 +22,7 @@ real limits, and an agent payments dashboard).
 
 ## Verify it in ~1-2 minutes (no keys, no Rust)
 
-**266 JS tests + 67 contract tests + 8 MCP tools**, a 5-vault fleet
+**269 JS tests + 67 contract tests + 8 MCP tools**, a 5-vault fleet
 live on Stellar testnet, and every claim below checkable from this
 repo. Requires **Node ≥ 22.12** (the Stellar SDK's floor;
 `node --version`). Only `npm ci` (npm registry) and the optional
@@ -34,7 +34,7 @@ offline, so a slow testnet can never block the proof.
 ```bash
 git clone https://github.com/weq34293/tollgate && cd tollgate
 npm ci                 # seconds (network: npm registry)
-npm test               # expect: tests 266, pass 266, fail 0 (~25 s)
+npm test               # expect: tests 269, pass 269, fail 0 (~25 s)
 npm run scenarios      # three owners replayed; final summary line
                        # starts "=> 5 allowed, 19 denied" and ends
                        # "spent 5 of 24 attempted" (~2 s)
@@ -351,7 +351,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 266 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report, submission/confirmation hardening, webhook delivery semantics, indexer partial-failure coverage, dashboard loopback bind, one shared exact amount parser (representation never changes a verdict), facilitator endpoint transport safety (https-only off loopback; apiKey + signed payload never cleartext), no-argument entry points reject unknown argv (--help never starts a server or spends), demo env config fail-closed (strict-decimal numerics, missing/malformed env named before secret/network/spend), package entry + TypeScript declarations (root/subpath exports, drift-guarded), MCP unknown-argument rejection (typo'd guards fail named with did-you-mean, schema declares every consumed field)
+npm test                    # 269 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report, submission/confirmation hardening, webhook delivery semantics, indexer partial-failure coverage, dashboard loopback bind, one shared exact amount parser (representation never changes a verdict), facilitator endpoint transport safety (https-only off loopback; apiKey + signed payload never cleartext), no-argument entry points reject unknown argv (--help never starts a server or spends), demo env config fail-closed (strict-decimal numerics, missing/malformed env named before secret/network/spend), package entry + TypeScript declarations (root/subpath exports, drift-guarded), MCP unknown-argument rejection (typo'd guards fail named with did-you-mean, schema declares every consumed field), event-scan partial-failure salvage (one failed getEvents segment cannot reject the fleet index; salvaged spends labelled incomplete)
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
                             # (the $(stellar keys secret ...) lines below
                             # need the tollgate-owner/-agent identities the
@@ -391,8 +391,9 @@ npm run dashboard           # http://127.0.0.1:4020 (loopback only; HOST=0.0.0.0
                             # (fleet, live-indexed; per-vault
                             # policy lint + read-only diff preview of a proposed
                             # policy change, weakening highlighted; /api/preview JSON;
-                            # a partial index — dark vault state or incomplete
-                            # denial history — is banner-labelled and fleet
+                            # a partial index — dark vault state, incomplete
+                            # denial history, or a failed event scan (salvaged
+                            # segments kept) — is banner-labelled and fleet
                             # totals read as lower bounds, never as complete)
 npm run report -- --format csv --out audit.csv  # owner audit export (~30-60 s live indexing, no keys; use --out — bare stdout CSV gets npm's banner lines mixed in): spends/denials/approvals/owner actions, exact stroops, per-asset totals, index coverage (partial data never exports as complete)
 npm run lint -- examples/policy.json # policy linter: contract-rejected configs (#10/#12/#13)

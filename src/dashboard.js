@@ -271,7 +271,7 @@ function vaultCard(v) {
   ${pending.length ? `<p>${pending.join("<br>")}</p>` : ""}
   ${subBudgets.length ? `<p>${subBudgets.join(" · ")}</p>` : ""}` : `<p>state unavailable${v.stateError ? ` (${esc(v.stateError)})` : ""}</p>`}
   ${lintSection(v)}
-  <p>${v.spendCount} spends (${amt(v.spentTotal, v.asset)} total) · ${v.denialCount} denials indexed${v.denialsCoverage && !v.denialsCoverage.complete ? " (denial history incomplete — lower bound)" : ""} · ${v.ownerActionCount ?? 0} owner actions · approvals ${v.approvalCounts?.requested ?? 0} requested / ${v.approvalCounts?.approved ?? 0} approved / ${v.approvalCounts?.rejected ?? 0} rejected · ${v.pendingCount ?? 0} pending</p>
+  <p>${v.spendCount} spends (${amt(v.spentTotal, v.asset)} total)${v.eventsError ? " (event history incomplete — lower bound)" : ""} · ${v.denialCount} denials indexed${v.denialsCoverage && !v.denialsCoverage.complete ? " (denial history incomplete — lower bound)" : ""} · ${v.ownerActionCount ?? 0} owner actions · approvals ${v.approvalCounts?.requested ?? 0} requested / ${v.approvalCounts?.approved ?? 0} approved / ${v.approvalCounts?.rejected ?? 0} rejected · ${v.pendingCount ?? 0} pending</p>
   ${rows.map((r) => `<p class=row>${r.html}</p>`).join("") || "<p class=row>no activity indexed yet</p>"}
   </div>`;
 }
@@ -296,11 +296,21 @@ button{background:#1e3a5f;color:#e8ecf8;border:1px solid #334155;border-radius:6
 .verdict.neutral{background:#422006;color:#fde68a}</style>`;
 
 export function renderFleetPage({ vaults, totals, indexedAt, coverage }) {
-  // A partial index (dark vault state / incomplete denial history)
-  // makes every fleet total a lower bound; say so above the numbers
-  // instead of presenting them as complete.
-  const partial = coverage && !coverage.complete ? `
-<p class="verdict mixed">⚠️ partial index: ${coverage.stateUnavailable} vault state(s) unavailable, ${coverage.denialsIncomplete} vault(s) with denial history incomplete — fleet totals below are lower bounds, not complete counts.</p>` : "";
+  // A partial index (dark vault state / incomplete denial or event
+  // history) makes every fleet total a lower bound; say so above
+  // the numbers instead of presenting them as complete. Only the
+  // gaps that actually happened are listed, and the RPC error text
+  // is escaped — it is untrusted input on an unauthenticated page.
+  const gaps = coverage && !coverage.complete ? [
+    coverage.stateUnavailable
+      ? `${coverage.stateUnavailable} vault state(s) unavailable` : null,
+    coverage.denialsIncomplete
+      ? `${coverage.denialsIncomplete} vault(s) with denial history incomplete` : null,
+    coverage.eventsError
+      ? `event history incomplete (${esc(coverage.eventsError)})` : null,
+  ].filter(Boolean) : [];
+  const partial = gaps.length ? `
+<p class="verdict mixed">⚠️ partial index: ${gaps.join(", ")} — fleet totals below are lower bounds, not complete counts.</p>` : "";
   return `<!doctype html><meta charset=utf-8><title>Tollgate fleet — agent spend guard</title>
 ${STYLE}
 <h1>🛂 Tollgate fleet — policy-bound wallets for AI agents</h1>

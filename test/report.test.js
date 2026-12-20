@@ -186,3 +186,15 @@ test("report carries index coverage so partial data never exports as complete", 
   assert.equal(r.vaults[1].denialsCoverage, null);
   assert.equal(buildAuditReport(fleet()).coverage, null);
 });
+
+test("report exports eventsError so salvaged spends never read as complete", () => {
+  const f = fleet();
+  f.coverage = { complete: false, stateUnavailable: 0,
+    denialsIncomplete: 0, eventsError: "getEvents RPC 503" };
+  f.vaults[0].eventsError = "getEvents RPC 503";
+  const r = buildAuditReport(f);
+  assert.deepEqual(r.coverage, f.coverage);
+  assert.equal(r.vaults[0].eventsError, "getEvents RPC 503");
+  // Indexed before events coverage existed: unknown, not complete.
+  assert.equal(r.vaults[1].eventsError, null);
+});

@@ -200,7 +200,15 @@ export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000,
       }
     } catch (e) {
       if (!/processing limit/.test(String(e?.message ?? e))
-          || segEnd - segStart < 1250) throw e;
+          || segEnd - segStart < 1250) {
+        // Salvage the pages already fetched: they are real events,
+        // and discarding them would understate spend history even
+        // further. (The split path below discards `found` instead:
+        // the halves rescan the same range, so keeping it would
+        // double-count.)
+        events.push(...found);
+        throw e;
+      }
       const mid = segStart + Math.floor((segEnd - segStart) / 2);
       await scanSegment(group, segStart, mid);
       await scanSegment(group, mid + 1, segEnd);
@@ -214,17 +222,37 @@ export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000,
       jobs.push([filters.slice(g, g + 5), segStart, segEnd]);
     }
   }
+  // A failed segment must not discard every other segment's events
+  // (one RPC 503 in 24 segments used to reject the whole fleet
+  // index). Workers record failures and keep scanning; the throw
+  // at the end carries the salvaged events as `partialEvents` so
+  // read-only consumers (indexFleet) can label them incomplete,
+  // while the notifier still sees a throw and marks nothing seen.
+  const failures = [];
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(3, jobs.length) }, async () => {
-    while (next < jobs.length) await scanSegment(...jobs[next++]);
+    while (next < jobs.length) {
+      try { await scanSegment(...jobs[next++]); }
+      catch (e) { failures.push(e); }
+    }
   }));
   const covered = new Set(events
     .filter((e) => e.via !== "transfer"
       && (e.kind === "spend" || (e.kind === "owner" && e.action === "withdraw")))
     .map((e) => `${e.txHash}:${e.contractId}`));
-  return events
+  const deduped = events
     .filter((e) => e.via !== "transfer" || !covered.has(`${e.txHash}:${e.contractId}`))
     .sort((a, b) => a.ledger - b.ledger);
+  if (failures.length) {
+    const err = new Error(
+      `getEvents failed for ${failures.length} of ${jobs.length} segments: `
+      + `${failures[0]?.message ?? failures[0]}`);
+    err.partialEvents = deduped;
+    err.failedSegments = failures.length;
+    err.totalSegments = jobs.length;
+    throw err;
+  }
+  return deduped;
 }
 
 /** Extract {to, amount, errorCode} from a failed spend tx, or null. */
@@ -435,6 +463,12 @@ export function summarizeFleet(vaults) {
  *  if any vault is dark or its denial history is incomplete, so
  *  dashboard totals and the audit export can label themselves
  *  lower bounds instead of presenting partial data as complete.
+ *  The event scan is the third source and gets the same treatment:
+ *  a getEvents failure salvages whatever segments succeeded
+ *  (error.partialEvents, possibly empty) and records eventsError
+ *  on the coverage and every vault, instead of rejecting the
+ *  whole fleet — state and denials already read fine, and "0
+ *  spends" during an RPC outage must never read as "never spent".
  *  fetchState/fetchEvents/fetchDenialsImpl are injectable for
  *  offline tests. */
 export async function indexFleet(registry, {
@@ -449,8 +483,14 @@ export async function indexFleet(registry, {
       (e) => ({ state: null, stateError: String(e?.message ?? e) }))));
   const tokenContractIds = [...new Set(
     stateResults.map((r) => r.state?.policy?.token).filter(Boolean))];
-  const events = await fetchEvents(
-    registry.map((v) => v.contractId), { tokenContractIds });
+  let events = [], eventsError = null;
+  try {
+    events = await fetchEvents(
+      registry.map((v) => v.contractId), { tokenContractIds });
+  } catch (e) {
+    events = Array.isArray(e?.partialEvents) ? e.partialEvents : [];
+    eventsError = String(e?.message ?? e);
+  }
   const vaults = [];
   for (const [i, entry] of registry.entries()) {
     const { denials, coverage: denialsCoverage } =
@@ -462,15 +502,17 @@ export async function indexFleet(registry, {
     vaults.push({
       ...entry, state: stateResults[i].state,
       stateError: stateResults[i].stateError,
-      denials, denialsCoverage,
+      denials, denialsCoverage, eventsError,
       events: events.filter((e) => e.contractId === entry.contractId),
     });
   }
   const totals = summarizeFleet(vaults);
   const coverage = {
-    complete: totals.stateUnavailable === 0 && totals.denialsIncomplete === 0,
+    complete: totals.stateUnavailable === 0
+      && totals.denialsIncomplete === 0 && !eventsError,
     stateUnavailable: totals.stateUnavailable,
     denialsIncomplete: totals.denialsIncomplete,
+    eventsError,
   };
   return { vaults, totals, coverage, indexedAt: new Date().toISOString() };
 }

@@ -438,3 +438,18 @@ test("dashboard listen: loopback by default, HOST opts in, bad PORT is loud", ()
     assert.throws(() => listenConfig({ PORT: bad }), /PORT/, bad);
   assert.throws(() => listenConfig({ HOST: "  " }), /HOST/);
 });
+
+test("dashboard: failed event scan is banner-labelled, error escaped", () => {
+  const data = fleetOf(vault());
+  data.vaults[0].eventsError = "getEvents <script>alert(1)</script> 503";
+  data.coverage = { complete: false, stateUnavailable: 0,
+    denialsIncomplete: 0,
+    eventsError: "getEvents <script>alert(1)</script> 503" };
+  const html = renderFleetPage(data);
+  assert.match(html, /partial index/i);
+  assert.match(html, /event history incomplete/i);
+  assert.match(html, /lower bound/i);
+  // The RPC error is untrusted text on an unauthenticated page.
+  assert.doesNotMatch(html, /<script>alert/);
+  assert.match(html, /&lt;script&gt;/);
+});
