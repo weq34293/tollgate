@@ -269,7 +269,7 @@ test("tools/call structural errors are -32602; domain errors stay isError", asyn
     name: "tollgate_simulate", arguments: {} }), { env: {} });
   assert.equal(domain.error, undefined);
   assert.equal(domain.result.isError, true);
-  assert.match(domain.result.content[0].text, /policy must be an object/);
+  assert.match(domain.result.content[0].text, /policy is required for tollgate_simulate/);
 });
 
 test("batch requests answer per-item, notifications omitted", async () => {
@@ -446,4 +446,92 @@ test("vaultFromEnv: mismatched secret+public refuses instead of silently flippin
   assert.throws(() => vaultFromEnv({
     TOLLGATE_VAULT: vault, TOLLGATE_AGENT_PUBLIC: "junk",
   }), /TOLLGATE_AGENT_PUBLIC is not a valid Stellar public key/);
+});
+
+// Unknown fields fail closed: a typo'd guard must never silently
+// not apply. approvalThreshld/maxTxsPerWindo used to be dropped by
+// simulate (two 9-XLM spends allowed under a policy the agent
+// believed queued >1 XLM and capped velocity at 1), maxAttackLos
+// dropped the recommender's hard loss cap, currentLedgr dropped
+// lint's expiry checks, and pending {vault} pretended to query a
+// different vault. Every rejection names the field and suggests
+// the likely intended spelling.
+test("unknown MCP arguments are rejected named, with did-you-mean", async () => {
+  const G = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
+  const pol = { perTxCap: "10", windowLimit: "20", windowLedgers: 17280,
+    allowlist: [G] };
+  const cases = [
+    ["tollgate_simulate",
+      { policy: { ...pol, approvalThreshld: "1" },
+        traffic: [{ to: G, amount: "9", ledger: 1 }] },
+      /unknown field "approvalThreshld".*did you mean "approvalThreshold"/s],
+    ["tollgate_simulate",
+      { policy: pol, traffic: [{ to: G, amout: "9", ledger: 1 }] },
+      /unknown field "amout".*did you mean "amount"/s],
+    ["tollgate_recommend",
+      { traffic: [{ to: G, amount: "1", ledger: 1 }],
+        options: { maxAttackLos: "0" } },
+      /unknown field "maxAttackLos".*did you mean "maxAttackLoss"/s],
+    ["tollgate_lint", { policy: pol, currentLedgr: 5 },
+      /unknown argument "currentLedgr".*did you mean "currentLedger"/s],
+    ["tollgate_pending", { vault: "CXXX" },
+      /unknown argument "vault"/],
+    ["tollgate_diff",
+      { oldPolicy: pol, newPolicy: { ...pol, windowLimt: "99" } },
+      /unknown field "windowLimt".*did you mean "windowLimit"/s],
+  ];
+  for (const [name, args, re] of cases) {
+    const r = await callTool(name, args, { env: {} });
+    assert.equal(r.isError, true, `${name} ${JSON.stringify(args)}`);
+    assert.match(JSON.parse(r.content[0].text).error, re, name);
+  }
+  // The correctly-spelled pipeline still works, incl. a recommend
+  // policy (carries startLedger) fed to lint and simulate.
+  const rec = await callTool("tollgate_recommend",
+    { traffic: [{ to: G, amount: "1", ledger: 1 }] }, { env: {} });
+  assert.equal(rec.isError, undefined);
+  const policy = JSON.parse(rec.content[0].text).policy;
+  for (const [name, args] of [
+    ["tollgate_lint", { policy }],
+    ["tollgate_simulate",
+      { policy, traffic: [{ to: G, amount: "1", ledger: 2 }] }],
+    ["tollgate_diff", { oldPolicy: policy, newPolicy: policy }],
+  ]) {
+    const r = await callTool(name, args, { env: {} });
+    assert.equal(r.isError, undefined, `${name}: ${r.content[0].text}`);
+  }
+});
+
+// Missing spend arguments are named before env/vault config, so an
+// agent with no env set learns what to fix in its call first
+// instead of chasing server config for a malformed call.
+test("missing spend arguments are named before vault config", async () => {
+  for (const name of ["tollgate_check_spend", "tollgate_spend",
+                      "tollgate_request_spend"]) {
+    const r = await callTool(name, { to: "GM" }, { env: {} });
+    assert.equal(r.isError, true, name);
+    assert.match(JSON.parse(r.content[0].text).error,
+      /amountXlm is required/, name);
+  }
+});
+
+// The advertised schema is the contract agents code against: every
+// input object forbids additional properties, and every field the
+// implementation consumes is declared (simulate's balance/revoked/
+// paused/startLedger were implemented but undiscoverable).
+test("input schemas forbid unknown fields and declare consumed ones", () => {
+  const walk = (schema, path) => {
+    if (!schema || typeof schema !== "object") return;
+    if (schema.type === "object" && schema.properties)
+      assert.equal(schema.additionalProperties, false,
+        `${path} must set additionalProperties:false`);
+    for (const [k, v] of Object.entries(schema.properties ?? {}))
+      walk(v, `${path}.${k}`);
+    if (schema.items) walk(schema.items, `${path}[]`);
+  };
+  for (const t of TOOLS) walk(t.inputSchema, t.name);
+  const sim = TOOLS.find((t) => t.name === "tollgate_simulate");
+  for (const f of ["balance", "revoked", "paused", "startLedger"])
+    assert.ok(sim.inputSchema.properties.policy.properties[f],
+      `simulate policy must declare ${f}`);
 });

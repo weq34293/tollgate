@@ -90,6 +90,44 @@ const METRICS_SCHEMA = {
 const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const writes = { readOnlyHint: false, destructiveHint: true, openWorldHint: false };
 
+// One policy input shape for simulate/lint/diff/baselinePolicy,
+// declaring every field any of them consumes (simulate's
+// balance/revoked/paused/startLedger were implemented but
+// undiscoverable from the schema agents code against).
+// additionalProperties:false everywhere below + the callTool
+// validator: an unknown field is rejected named, never ignored —
+// a typo'd approvalThreshold/maxAttackLoss/currentLedger used to
+// silently not apply while the tool answered as if it had.
+const POLICY_INPUT_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["perTxCap", "windowLimit", "windowLedgers", "allowlist"],
+  properties: {
+    perTxCap: { type: "string", description: "max per payment, XLM decimal" },
+    windowLimit: { type: "string", description: "rolling-window budget, XLM decimal" },
+    windowLedgers: { type: "number", description: "window length in ledgers (~17280/day)" },
+    maxTxsPerWindow: { type: "number", description: "velocity limit; 0 = none" },
+    allowlist: { type: "array", items: { type: "string" } },
+    merchantCaps: { type: "object", description: "address -> sub-budget XLM" },
+    approvalThreshold: { type: "string", description: "above this, APPROVAL_REQUIRED" },
+    startLedger: { type: "number", description: "window anchor (vault-creation ledger)" },
+    expiresLedger: { type: "number" },
+    balance: { type: "string", description: "vault balance, XLM decimal" },
+    revoked: { type: "boolean" }, paused: { type: "boolean" },
+    agent: { type: "string" }, owner: { type: "string" },
+    vault: { type: "string" }, token: { type: "string" },
+  },
+};
+const SPEND_INPUT_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["to", "amountXlm"],
+  properties: {
+    to: { type: "string", description: "merchant address (G…)" },
+    amountXlm: { type: "string", description: "XLM decimal, max 7 decimals" },
+  },
+};
+
 export const TOOLS = [
   {
     name: "tollgate_simulate",
@@ -113,33 +151,22 @@ export const TOOLS = [
     },
     inputSchema: {
       type: "object",
+      additionalProperties: false,
       required: ["policy", "traffic"],
       properties: {
-        policy: {
-          type: "object",
-          required: ["perTxCap", "windowLimit", "windowLedgers", "allowlist"],
-          properties: {
-            perTxCap: { type: "string", description: "max per payment, XLM decimal" },
-            windowLimit: { type: "string", description: "rolling-window budget, XLM decimal" },
-            windowLedgers: { type: "number", description: "window length in ledgers (~17280/day)" },
-            maxTxsPerWindow: { type: "number" },
-            allowlist: { type: "array", items: { type: "string" } },
-            merchantCaps: { type: "object", description: "address -> sub-budget XLM" },
-            approvalThreshold: { type: "string", description: "above this, APPROVAL_REQUIRED" },
-            expiresLedger: { type: "number" },
-            agent: { type: "string" }, owner: { type: "string" },
-            vault: { type: "string" }, token: { type: "string" },
-          },
-        },
+        policy: POLICY_INPUT_SCHEMA,
         traffic: {
           type: "array",
           items: {
             type: "object",
+            additionalProperties: false,
             required: ["to", "amount", "ledger"],
             properties: {
               to: { type: "string" },
               amount: { type: "string", description: "XLM decimal" },
               ledger: { type: "number" },
+              kind: { type: "string", enum: ["legit", "attack"],
+                description: "label only; ignored by simulate" },
               label: { type: "string" },
             },
           },
@@ -156,14 +183,7 @@ export const TOOLS = [
       "unsure the policy allows it.",
     annotations: readOnly,
     outputSchema: SPEND_RESULT_SCHEMA,
-    inputSchema: {
-      type: "object",
-      required: ["to", "amountXlm"],
-      properties: {
-        to: { type: "string", description: "merchant address (G…)" },
-        amountXlm: { type: "string", description: "XLM decimal, max 7 decimals" },
-      },
-    },
+    inputSchema: SPEND_INPUT_SCHEMA,
   },
   {
     name: "tollgate_spend",
@@ -174,14 +194,7 @@ export const TOOLS = [
       "an exception. APPROVAL_REQUIRED means: call tollgate_request_spend.",
     annotations: writes,
     outputSchema: SPEND_RESULT_SCHEMA,
-    inputSchema: {
-      type: "object",
-      required: ["to", "amountXlm"],
-      properties: {
-        to: { type: "string", description: "merchant address (G…)" },
-        amountXlm: { type: "string", description: "XLM decimal, max 7 decimals" },
-      },
-    },
+    inputSchema: SPEND_INPUT_SCHEMA,
   },
   {
     name: "tollgate_request_spend",
@@ -192,14 +205,7 @@ export const TOOLS = [
       "re-validates at decision time. Returns requestId on success.",
     annotations: writes,
     outputSchema: SPEND_RESULT_SCHEMA,
-    inputSchema: {
-      type: "object",
-      required: ["to", "amountXlm"],
-      properties: {
-        to: { type: "string", description: "merchant address (G…)" },
-        amountXlm: { type: "string", description: "XLM decimal, max 7 decimals" },
-      },
-    },
+    inputSchema: SPEND_INPUT_SCHEMA,
   },
   {
     name: "tollgate_pending",
@@ -226,7 +232,7 @@ export const TOOLS = [
         },
       },
     },
-    inputSchema: { type: "object", properties: {} },
+    inputSchema: { type: "object", additionalProperties: false, properties: {} },
   },
   {
     name: "tollgate_recommend",
@@ -284,6 +290,7 @@ export const TOOLS = [
     },
     inputSchema: {
       type: "object",
+      additionalProperties: false,
       required: ["traffic"],
       properties: {
         traffic: {
@@ -291,6 +298,7 @@ export const TOOLS = [
           description: "labelled payments; kind omitted = legit",
           items: {
             type: "object",
+            additionalProperties: false,
             required: ["to", "amount", "ledger"],
             properties: {
               to: { type: "string" },
@@ -303,6 +311,7 @@ export const TOOLS = [
         },
         options: {
           type: "object",
+          additionalProperties: false,
           properties: {
             windowLedgers: { type: "number",
               description: "rolling-window length in ledgers (default 17280)" },
@@ -316,25 +325,9 @@ export const TOOLS = [
               description: "bonus per legit payment allowed (default 0.01)" },
             maxTxsPerWindow: { type: "number",
               description: "velocity limit; 0 disables (default: max legit count per window)" },
-            baselinePolicy: {
-              type: "object",
-              description: "hand-tuned policy to beat / compare against",
+            baselinePolicy: { ...POLICY_INPUT_SCHEMA,
               required: ["perTxCap", "windowLimit"],
-              properties: {
-                perTxCap: { type: "string", description: "XLM decimal" },
-                windowLimit: { type: "string", description: "XLM decimal" },
-                windowLedgers: { type: "number" },
-                maxTxsPerWindow: { type: "number" },
-                approvalThreshold: { type: "string", description: "XLM decimal" },
-                allowlist: { type: "array", items: { type: "string" } },
-                merchantCaps: { type: "object",
-                  description: "address -> sub-budget XLM" },
-                startLedger: { type: "number" },
-                expiresLedger: { type: "number" },
-                agent: { type: "string" }, owner: { type: "string" },
-                vault: { type: "string" }, token: { type: "string" },
-              },
-            },
+              description: "hand-tuned policy to beat / compare against" },
             startLedger: { type: "number" },
             expiresLedger: { type: "number" },
             owner: { type: "string" }, agent: { type: "string" },
@@ -367,25 +360,10 @@ export const TOOLS = [
     },
     inputSchema: {
       type: "object",
+      additionalProperties: false,
       required: ["policy"],
       properties: {
-        policy: {
-          type: "object",
-          required: ["perTxCap", "windowLimit", "windowLedgers", "allowlist"],
-          properties: {
-            perTxCap: { type: "string", description: "XLM decimal" },
-            windowLimit: { type: "string", description: "XLM decimal" },
-            windowLedgers: { type: "number" },
-            maxTxsPerWindow: { type: "number" },
-            allowlist: { type: "array", items: { type: "string" } },
-            merchantCaps: { type: "object", description: "address -> sub-budget XLM" },
-            approvalThreshold: { type: "string", description: "XLM decimal" },
-            expiresLedger: { type: "number" },
-            balance: { type: "string", description: "XLM decimal" },
-            agent: { type: "string" }, owner: { type: "string" },
-            vault: { type: "string" }, token: { type: "string" },
-          },
-        },
+        policy: POLICY_INPUT_SCHEMA,
         currentLedger: { type: "number",
           description: "enables already-expired / expiry-soon checks" },
       },
@@ -417,10 +395,13 @@ export const TOOLS = [
     },
     inputSchema: {
       type: "object",
+      additionalProperties: false,
       required: ["oldPolicy", "newPolicy"],
       properties: {
-        oldPolicy: { type: "object", description: "current policy, same shape as tollgate_lint policy" },
-        newPolicy: { type: "object", description: "proposed policy, same shape as tollgate_lint policy" },
+        oldPolicy: { ...POLICY_INPUT_SCHEMA,
+          description: "current policy, same shape as tollgate_lint policy" },
+        newPolicy: { ...POLICY_INPUT_SCHEMA,
+          description: "proposed policy, same shape as tollgate_lint policy" },
       },
     },
   },
@@ -500,9 +481,68 @@ export function vaultFromEnv(env = process.env) {
   return vault;
 }
 
+
+// Schema-driven argument check, run before env/vault access so a
+// malformed call is named as such instead of being masked by
+// server config. Unknown keys anywhere the schema forbids them
+// (top level, policy, traffic item, options, baselinePolicy) are
+// rejected with a did-you-mean: silently ignoring one is how a
+// typo'd guard (approvalThreshold, maxAttackLoss, currentLedger)
+// answered as if it had applied. Map-shaped objects (merchantCaps)
+// carry no properties and are left to the domain validators.
+const editDistance = (a, b) => {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++)
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1,
+        d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+};
+function checkKnownFields(schema, value, path, toolName) {
+  if (!schema || value === null || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    value.forEach((v, i) =>
+      checkKnownFields(schema.items, v, `${path}[${i}]`, toolName));
+    return;
+  }
+  if (schema.additionalProperties === false && schema.properties) {
+    for (const key of Object.keys(value)) {
+      if (key in schema.properties) continue;
+      const near = Object.keys(schema.properties)
+        .map((k) => [editDistance(key, k), k])
+        .filter(([dist]) => dist <= 3)
+        .sort((a, b) => a[0] - b[0])[0]?.[1];
+      throw new Error(
+        `unknown ${path ? "field" : "argument"} "${key}"` +
+        (path ? ` in ${path}` : ` for ${toolName}`) +
+        (near ? ` — did you mean "${near}"?` : "") +
+        " Unknown fields are rejected, never ignored: a typo'd" +
+        " guard would silently not apply.");
+    }
+  }
+  for (const [key, sub] of Object.entries(schema.properties ?? {}))
+    if (key in value)
+      checkKnownFields(sub, value[key],
+        path ? `${path}.${key}` : key, toolName);
+}
+function validateArgs(name, args) {
+  const tool = TOOLS.find((t) => t.name === name);
+  if (!tool) return; // unknown tool: handled by the switch default
+  checkKnownFields(tool.inputSchema, args, "", name);
+  // Required top-level arguments, named before any env/vault
+  // access. tollgate_diff is exempt: its contract is a structured
+  // ok:false result for malformed sides, not a thrown error.
+  if (name !== "tollgate_diff")
+    for (const key of tool.inputSchema.required ?? [])
+      if (args[key] == null)
+        throw new Error(`${key} is required for ${name}`);
+}
+
 export async function callTool(name, args = {}, deps = {}) {
   const getVault = deps.getVault ?? (() => vaultFromEnv(deps.env));
   try {
+    validateArgs(name, args);
     switch (name) {
       case "tollgate_diff":
         return text(jsonSafe(diffPolicies(args.oldPolicy, args.newPolicy)));

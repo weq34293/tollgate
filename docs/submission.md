@@ -114,7 +114,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   https://github.com/weq34293/tollgate && cd tollgate`):
   `npm ci && npm test` (Node ≥ 22.12, no keys or toolchain; only
   `npm ci` needs internet for the npm registry — expect
-  `tests 263, pass 263, fail 0`, ~25 s, fully offline after
+  `tests 266, pass 266, fail 0`, ~25 s, fully offline after
   install), then `npm run verify-live` (network, ~10-30 s:
   dry-runs spends against the live fleet and shows
   the over-cap/stranger denials on every XLM vault plus #13
@@ -243,7 +243,7 @@ parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
 key rotation, native x402 `__check_auth` payer), 67 contract
-tests + 263 JS tests (incl. MCP server + protocol-consistency audit, policy linter + policy diff + dashboard lint/diff preview + seeded policy-layer adversarial fuzz, owner audit report export, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder + facilitator buyer path, owner
+tests + 266 JS tests (incl. MCP server + protocol-consistency audit + unknown-argument rejection (typo'd guards fail named), policy linter + policy diff + dashboard lint/diff preview + seeded policy-layer adversarial fuzz, owner audit report export, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder + facilitator buyer path, owner
 write-path fail-closed: dead approval tier refused client-side,
 no-argument entry points reject unknown argv so --help/--dry-run
 never starts a server or spends, demo env config fail-closed:
@@ -295,7 +295,7 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
   re-rendered 2026-12-20 with policy-layer fuzz scene,
   MCP protocol-audit line (notifications never execute),
   facilitator transport-safety line (https-only off loopback) and
-  263 JS / 67 contract tests / 8 MCP tools close; script
+  266 JS / 67 contract tests / 8 MCP tools close; script
   docs/demo-script.md)
 
 ## Submission checklist (submitted 2026-12-16, BUIDL https://dorahacks.io/build/54881, under review; deadline 2026-12-30 04:00 CST)
@@ -317,4 +317,4 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
       facilitator settles, facilitator endpoint transport safety
       (https-only off loopback), policy-layer adversarial fuzz fixes,
       MCP protocol audit (notifications never execute),
-      263 JS / 67 contract tests / 8 MCP tools close.
+      266 JS / 67 contract tests / 8 MCP tools close.

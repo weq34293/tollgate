@@ -22,7 +22,7 @@ real limits, and an agent payments dashboard).
 
 ## Verify it in ~1-2 minutes (no keys, no Rust)
 
-**263 JS tests + 67 contract tests + 8 MCP tools**, a 5-vault fleet
+**266 JS tests + 67 contract tests + 8 MCP tools**, a 5-vault fleet
 live on Stellar testnet, and every claim below checkable from this
 repo. Requires **Node ≥ 22.12** (the Stellar SDK's floor;
 `node --version`). Only `npm ci` (npm registry) and the optional
@@ -34,7 +34,7 @@ offline, so a slow testnet can never block the proof.
 ```bash
 git clone https://github.com/weq34293/tollgate && cd tollgate
 npm ci                 # seconds (network: npm registry)
-npm test               # expect: tests 263, pass 263, fail 0 (~25 s)
+npm test               # expect: tests 266, pass 266, fail 0 (~25 s)
 npm run scenarios      # three owners replayed; final summary line
                        # starts "=> 5 allowed, 19 denied" and ends
                        # "spent 5 of 24 attempted" (~2 s)
@@ -166,7 +166,11 @@ MCP client: `tollgate_simulate` (offline policy backtest, no keys),
 legit/attack traffic in, grid-searched policy + report out, no keys),
 `tollgate_lint` (offline policy validity + dead-guard check) and
 `tollgate_diff` (offline weakening/tightening preview of a policy
-change) — eight tools in all.
+change) — eight tools in all. Arguments are strict: every input
+schema sets `additionalProperties: false` and the server rejects an
+unknown field by name with a did-you-mean (`approvalThreshld` →
+`approvalThreshold`) instead of silently ignoring it — a typo'd guard
+must never answer as if it had applied.
 Config is two env vars — `TOLLGATE_VAULT` +
 `TOLLGATE_AGENT_SECRET`, or `TOLLGATE_AGENT_PUBLIC` for read-only
 check/pending against the live vault with no secret anywhere:
@@ -347,7 +351,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 263 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report, submission/confirmation hardening, webhook delivery semantics, indexer partial-failure coverage, dashboard loopback bind, one shared exact amount parser (representation never changes a verdict), facilitator endpoint transport safety (https-only off loopback; apiKey + signed payload never cleartext), no-argument entry points reject unknown argv (--help never starts a server or spends), demo env config fail-closed (strict-decimal numerics, missing/malformed env named before secret/network/spend), package entry + TypeScript declarations (root/subpath exports, drift-guarded)
+npm test                    # 266 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report, submission/confirmation hardening, webhook delivery semantics, indexer partial-failure coverage, dashboard loopback bind, one shared exact amount parser (representation never changes a verdict), facilitator endpoint transport safety (https-only off loopback; apiKey + signed payload never cleartext), no-argument entry points reject unknown argv (--help never starts a server or spends), demo env config fail-closed (strict-decimal numerics, missing/malformed env named before secret/network/spend), package entry + TypeScript declarations (root/subpath exports, drift-guarded), MCP unknown-argument rejection (typo'd guards fail named with did-you-mean, schema declares every consumed field)
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
                             # (the $(stellar keys secret ...) lines below
                             # need the tollgate-owner/-agent identities the
@@ -518,7 +522,7 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   #5 beats #15, so it could never fire), and a caller baseline the
   contract constructor would reject (e.g. windowLimit < perTxCap) is
   reported for comparison but never recommended.
-- `src/mcp.js` — MCP stdio server, 8 tools (lint/diff/simulate/recommend/check/spend/request/pending; read-only public-key mode; outputSchema + structuredContent, denials as isError).
+- `src/mcp.js` — MCP stdio server, 8 tools (lint/diff/simulate/recommend/check/spend/request/pending; read-only public-key mode; outputSchema + structuredContent, denials as isError; unknown arguments rejected named, never ignored).
 - `demo/x402-merchant.js` — 402 paid API settled through the vault:
   quote → policy-checked on-chain spend → retry with tx proof → resource.
 - `src/indexer.js` — event indexer: Soroban spend + owner audit events
