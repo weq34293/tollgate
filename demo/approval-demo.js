@@ -13,14 +13,19 @@ import { readFileSync, writeFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { VaultClient, approveSpend, rejectSpend, getPending, rpc } from "../src/vault.js";
 import { guardNoArgs } from "../src/no-args.js";
+import { assertEnvPresent, needSecret } from "../src/demo-env.js";
 
 guardNoArgs("usage: node demo/approval-demo.js  (no arguments; env: TOLLGATE_CONTRACT/MERCHANT/TOKEN/OWNER_SECRET/AGENT_SECRET — running it spends testnet funds and rewrites demo evidence JSON)");
 
+assertEnvPresent(
+  ["TOLLGATE_CONTRACT", "TOLLGATE_MERCHANT", "TOLLGATE_TOKEN",
+   "TOLLGATE_OWNER_SECRET", "TOLLGATE_AGENT_SECRET"],
+  process.env, "see scripts/deploy-approval.sh");
 const contractId = process.env.TOLLGATE_CONTRACT;
 const merchant = process.env.TOLLGATE_MERCHANT;
 const token = process.env.TOLLGATE_TOKEN;
-const owner = StellarSdk.Keypair.fromSecret(process.env.TOLLGATE_OWNER_SECRET);
-const agent = StellarSdk.Keypair.fromSecret(process.env.TOLLGATE_AGENT_SECRET);
+const owner = needSecret("TOLLGATE_OWNER_SECRET");
+const agent = needSecret("TOLLGATE_AGENT_SECRET");
 const client = new VaultClient({ contractId, agentKeypair: agent });
 
 function must(label, cond, detail = "") {

@@ -32,22 +32,22 @@ import { rpc, DENY_REASONS, fromStroops } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { extractContractErrorCode } from "../src/indexer.js";
 import { guardNoArgs } from "../src/no-args.js";
+import { assertEnvPresent, needSecret } from "../src/demo-env.js";
 
 guardNoArgs("usage: node demo/native-x402-demo.js  (no arguments; env: TOLLGATE_VAULT/TOKEN/MERCHANT/OWNER/STRANGER/AGENT_SECRET/SETTLER_SECRET — running it settles and force-denies testnet payments)");
 
 const { xdr } = StellarSdk;
-const need = (name) => {
-  const v = process.env[name];
-  if (!v) throw new Error(`set ${name} (see scripts/deploy-native-x402.sh)`);
-  return v;
-};
-const VAULT = need("TOLLGATE_VAULT");
-const TOKEN = need("TOLLGATE_TOKEN");
-const OWNER = need("TOLLGATE_OWNER");
-const MERCHANT = need("TOLLGATE_MERCHANT");
-const STRANGER = need("TOLLGATE_STRANGER");
-const agentKeypair = StellarSdk.Keypair.fromSecret(need("TOLLGATE_AGENT_SECRET"));
-const settlerKeypair = StellarSdk.Keypair.fromSecret(need("TOLLGATE_SETTLER_SECRET"));
+assertEnvPresent(
+  ["TOLLGATE_VAULT", "TOLLGATE_TOKEN", "TOLLGATE_OWNER", "TOLLGATE_MERCHANT",
+   "TOLLGATE_STRANGER", "TOLLGATE_AGENT_SECRET", "TOLLGATE_SETTLER_SECRET"],
+  process.env, "see scripts/deploy-native-x402.sh");
+const VAULT = process.env.TOLLGATE_VAULT;
+const TOKEN = process.env.TOLLGATE_TOKEN;
+const OWNER = process.env.TOLLGATE_OWNER;
+const MERCHANT = process.env.TOLLGATE_MERCHANT;
+const STRANGER = process.env.TOLLGATE_STRANGER;
+const agentKeypair = needSecret("TOLLGATE_AGENT_SECRET");
+const settlerKeypair = needSecret("TOLLGATE_SETTLER_SECRET");
 
 const evidence = {
   network: "testnet",

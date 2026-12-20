@@ -25,30 +25,29 @@
 // Evidence (ids, responses, tx hashes — no secrets) is appended to
 // demo/facilitator-evidence.json after every step.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import * as StellarSdk from "@stellar/stellar-sdk";
 import { rpc } from "../src/vault.js";
 import { buildFacilitatorPayment, facilitatorPost } from "../src/facilitator.js";
 import { guardNoArgs } from "../src/no-args.js";
+import { envBigInt, envInt, needEnv, needSecret } from "../src/demo-env.js";
 
 guardNoArgs("usage: node demo/facilitator-demo.js  (no arguments; env: TOLLGATE_AGENT_SECRET, FACILITATOR_URL — running it settles a real testnet payment via the facilitator)");
 
 const deployment = JSON.parse(
   readFileSync(new URL("./native-x402-deployment.json", import.meta.url), "utf8"),
 );
-const need = (name) => {
-  const v = process.env[name];
-  if (!v) throw new Error(`set ${name} (see header of demo/facilitator-demo.js)`);
-  return v;
-};
-const agentKeypair = StellarSdk.Keypair.fromSecret(need("TOLLGATE_AGENT_SECRET"));
+// Validate numerics before touching the secret: a bad AMOUNT_STROOPS
+// must not be masked by (or settle as) the wrong amount.
+const amountStroops = envBigInt("AMOUNT_STROOPS", 5000000n);
+const timeoutMs = envInt("TIMEOUT_MS", 120000);
+const maxTimeoutSeconds = envInt("MAX_TIMEOUT_SECONDS", 600);
+const agentKeypair = needSecret("TOLLGATE_AGENT_SECRET", process.env,
+  "see header of demo/facilitator-demo.js");
 if (agentKeypair.publicKey() !== deployment.agent) {
   throw new Error("agent key does not match the native-x402 deployment agent");
 }
-const facilitatorUrl = need("FACILITATOR_URL");
+const facilitatorUrl = needEnv("FACILITATOR_URL", process.env,
+  "see header of demo/facilitator-demo.js");
 const apiKey = process.env.FACILITATOR_API_KEY || undefined;
-const amountStroops = BigInt(process.env.AMOUNT_STROOPS ?? "5000000");
-const timeoutMs = Number(process.env.TIMEOUT_MS ?? "120000");
-const maxTimeoutSeconds = Number(process.env.MAX_TIMEOUT_SECONDS ?? "600");
 
 const evidenceUrl = new URL("./facilitator-evidence.json", import.meta.url);
 const evidence = existsSync(evidenceUrl)

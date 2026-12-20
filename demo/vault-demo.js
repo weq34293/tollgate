@@ -2,17 +2,16 @@
 // can act on, then a compliant spend that lands on-chain.
 // Usage: TOLLGATE_KEEP_LIVE=1 bash scripts/deploy-testnet.sh
 //        TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) node demo/vault-demo.js
-import * as StellarSdk from "@stellar/stellar-sdk";
 import { readFileSync } from "node:fs";
 import { VaultClient, explorerTx, explorerContract } from "../src/vault.js";
 import { guardNoArgs } from "../src/no-args.js";
+import { needSecret } from "../src/demo-env.js";
 
 guardNoArgs("usage: node demo/vault-demo.js  (no arguments; env: TOLLGATE_AGENT_SECRET — running it spends 0.5 XLM testnet from the vault)");
 
 const dep = JSON.parse(readFileSync(new URL("./vault-deployment.json", import.meta.url)));
-const secret = process.env.TOLLGATE_AGENT_SECRET;
-if (!secret) throw new Error("set TOLLGATE_AGENT_SECRET (stellar keys secret tollgate-agent)");
-const agent = StellarSdk.Keypair.fromSecret(secret);
+const agent = needSecret("TOLLGATE_AGENT_SECRET", process.env,
+  "stellar keys secret tollgate-agent");
 const vault = new VaultClient({ contractId: dep.contractId, agentKeypair: agent });
 
 console.log("vault", dep.contractId, explorerContract(dep.contractId));

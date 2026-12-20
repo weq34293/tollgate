@@ -5,12 +5,19 @@
 // Secrets arrive via env (stellar keys secret ...), never written to disk.
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { guardNoArgs } from "../src/no-args.js";
+import { assertEnvPresent, needSecret, optionalSecret } from "../src/demo-env.js";
 
 guardNoArgs("usage: node demo/usdc-setup.js  (no arguments; env: TOLLGATE_USDC_ISSUER_SECRET/OWNER_SECRET/MERCHANT — running it submits trustline + mint transactions)");
 
+assertEnvPresent(
+  ["TOLLGATE_USDC_ISSUER_SECRET", "TOLLGATE_OWNER_SECRET", "TOLLGATE_MERCHANT"],
+  process.env, "see scripts/deploy-fleet.sh");
+// Validate the optional merchant secret up front too: malformed must
+// fail named before the owner trustline tx, not after it.
+const merchantKeypair = optionalSecret("TOLLGATE_MERCHANT_SECRET");
 const horizon = new StellarSdk.Horizon.Server("https://horizon-testnet.stellar.org");
-const issuer = StellarSdk.Keypair.fromSecret(process.env.TOLLGATE_USDC_ISSUER_SECRET);
-const owner = StellarSdk.Keypair.fromSecret(process.env.TOLLGATE_OWNER_SECRET);
+const issuer = needSecret("TOLLGATE_USDC_ISSUER_SECRET");
+const owner = needSecret("TOLLGATE_OWNER_SECRET");
 const merchantPub = process.env.TOLLGATE_MERCHANT;
 export const usdcAsset = new StellarSdk.Asset("USDC", issuer.publicKey());
 
@@ -37,8 +44,8 @@ async function trustline(kp) {
 
 await trustline(owner);
 // Merchant trustline needs the merchant key; passed in for the demo fleet.
-if (process.env.TOLLGATE_MERCHANT_SECRET) {
-  await trustline(StellarSdk.Keypair.fromSecret(process.env.TOLLGATE_MERCHANT_SECRET));
+if (merchantKeypair) {
+  await trustline(merchantKeypair);
 }
 const mint = await submit(issuer, (tx) => tx.addOperation(StellarSdk.Operation.payment({
   destination: owner.publicKey(), asset: usdcAsset, amount: "100",

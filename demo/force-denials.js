@@ -10,6 +10,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { readFileSync } from "node:fs";
 import { rpc } from "../src/vault.js";
 import { guardNoArgs } from "../src/no-args.js";
+import { assertEnvPresent, needSecret } from "../src/demo-env.js";
 
 guardNoArgs("usage: node demo/force-denials.js  (no arguments; env: TOLLGATE_SECRET_<NAME> per fleet entry — running it submits denied spends on-chain, fees apply)");
 
@@ -79,16 +80,21 @@ async function forceSpend({ contractId, signer, merchant, to, amount, probe }) {
 }
 
 const registry = JSON.parse(readFileSync(new URL("./vaults.json", import.meta.url), "utf8"));
-for (const entry of registry) {
+const secretEnvFor = (entry) =>
+  "TOLLGATE_SECRET_" + entry.name.replace(/-/g, "_").toUpperCase();
+const planned = registry
+  .map((entry) => ({ entry, attempts: entry.merchant ? attemptsFor(entry.merchant)[entry.name] : null }))
+  .filter(({ attempts }) => attempts);
+// Preflight every secret before the first fee-spending submission:
+// discovering a missing secret mid-loop would leave half the fleet
+// forced and half not, with fees already spent.
+assertEnvPresent(planned.map(({ entry }) => secretEnvFor(entry)),
+  process.env, "one secret per fleet entry; see header of demo/force-denials.js");
+const signers = new Map(planned.map(({ entry }) =>
+  [entry.name, needSecret(secretEnvFor(entry))]));
+for (const { entry, attempts } of planned) {
   const merchant = entry.merchant;
-  const attempts = merchant ? attemptsFor(merchant)[entry.name] : null;
-  if (!attempts) continue;
-  const secret = process.env["TOLLGATE_SECRET_" + entry.name.replace(/-/g, "_").toUpperCase()];
-  if (!secret) {
-    console.error(entry.name, "no secret env — cannot force its denials");
-    process.exit(1);
-  }
-  const signer = StellarSdk.Keypair.fromSecret(secret);
+  const signer = signers.get(entry.name);
   for (const attempt of attempts) {
     const r = await forceSpend({ contractId: entry.contractId, signer, merchant, ...attempt });
     console.log(entry.name, attempt.label, "denied spend submitted:", r.status,

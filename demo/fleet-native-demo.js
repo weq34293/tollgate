@@ -30,15 +30,23 @@ import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { buildFacilitatorPayment, facilitatorPost } from "../src/facilitator.js";
 import { extractContractErrorCode } from "../src/indexer.js";
 import { guardNoArgs } from "../src/no-args.js";
+import { envBigInt, envInt, needSecret } from "../src/demo-env.js";
 
 guardNoArgs("usage: node demo/fleet-native-demo.js  (no arguments; env: TOLLGATE_AGENT_SECRET — running it settles a real testnet payment from a fleet vault)");
 
 const { xdr } = StellarSdk;
-const need = (name) => {
-  const v = process.env[name];
-  if (!v) throw new Error(`set ${name} (see header of demo/fleet-native-demo.js)`);
-  return v;
-};
+// Validate numerics before touching the secret (see src/demo-env.js).
+const amountStroops = envBigInt("AMOUNT_STROOPS", 5000000n);
+const timeoutMs = envInt("TIMEOUT_MS", 120000);
+const maxTimeoutSeconds = envInt("MAX_TIMEOUT_SECONDS", 600);
+if (process.env.FLEET_AGENT_NAME === "") {
+  throw new Error("FLEET_AGENT_NAME is set but empty; " +
+    "name a fleet vault from demo/vaults.json or unset it (default research-agent)");
+}
+if (process.env.FACILITATOR_URL === "") {
+  throw new Error("FACILITATOR_URL is set but empty; " +
+    "set a facilitator base URL or unset it (default https://x402.org/facilitator)");
+}
 const fleet = JSON.parse(readFileSync(new URL("./vaults.json", import.meta.url), "utf8"));
 const name = process.env.FLEET_AGENT_NAME ?? "research-agent";
 const entry = fleet.find((f) => f.name === name);
@@ -46,14 +54,12 @@ if (!entry) throw new Error(`no fleet vault named ${name} in demo/vaults.json`);
 if (entry.asset !== "XLM") throw new Error(`${name} is ${entry.asset}, this demo pays native XLM`);
 const VAULT = entry.contractId;
 const MERCHANT = entry.merchant;
-const agentKeypair = StellarSdk.Keypair.fromSecret(need("TOLLGATE_AGENT_SECRET"));
+const agentKeypair = needSecret("TOLLGATE_AGENT_SECRET", process.env,
+  "see header of demo/fleet-native-demo.js");
 if (agentKeypair.publicKey() !== entry.agent) {
   throw new Error(`agent key does not match ${name} agent ${entry.agent}`);
 }
-const amountStroops = BigInt(process.env.AMOUNT_STROOPS ?? "5000000");
 const facilitatorUrl = process.env.FACILITATOR_URL ?? "https://x402.org/facilitator";
-const timeoutMs = Number(process.env.TIMEOUT_MS ?? "120000");
-const maxTimeoutSeconds = Number(process.env.MAX_TIMEOUT_SECONDS ?? "600");
 
 const evidence = {
   network: "testnet",
@@ -233,7 +239,8 @@ let settledTx = null;
 //    settlement role), exactly as demo/native-x402-demo.js does.
 if (!settledTx) {
   failures--; // facilitator miss is recorded, not fatal if fallback settles
-  const merchantKeypair = StellarSdk.Keypair.fromSecret(need("TOLLGATE_MERCHANT_SECRET"));
+  const merchantKeypair = needSecret("TOLLGATE_MERCHANT_SECRET", process.env,
+    "direct-settle fallback; see header of demo/fleet-native-demo.js");
   if (merchantKeypair.publicKey() !== MERCHANT) throw new Error("merchant key mismatch");
   const latest = await rpc.getLatestLedger();
   const { entry: authEntry } = buildNativeX402AuthEntry({

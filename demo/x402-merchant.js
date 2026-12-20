@@ -14,9 +14,14 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { readFileSync } from "node:fs";
 import { VaultClient, rpc, explorerTx } from "../src/vault.js";
 import { guardNoArgs } from "../src/no-args.js";
+import { needSecret } from "../src/demo-env.js";
 
 guardNoArgs("usage: node demo/x402-merchant.js  (no arguments; env: TOLLGATE_AGENT_SECRET — running it pays 0.25 XLM testnet from the vault)");
 
+// Refuse before binding a port or fetching the merchant balance:
+// missing/malformed secret is a config error, not a network result.
+const agentKeypair = needSecret("TOLLGATE_AGENT_SECRET", process.env,
+  "stellar keys secret tollgate-agent");
 const dep = JSON.parse(readFileSync(new URL("./vault-deployment.json", import.meta.url)));
 const PRICE_XLM = "0.25";
 const horizon = new StellarSdk.Horizon.Server("https://horizon-testnet.stellar.org");
@@ -59,11 +64,9 @@ const server = createServer(async (req, res) => {
 await new Promise((r) => server.listen(0, r));
 const base = `http://localhost:${server.address().port}`;
 
-const secret = process.env.TOLLGATE_AGENT_SECRET;
-if (!secret) throw new Error("set TOLLGATE_AGENT_SECRET (stellar keys secret tollgate-agent)");
 const vault = new VaultClient({
   contractId: dep.contractId,
-  agentKeypair: StellarSdk.Keypair.fromSecret(secret),
+  agentKeypair,
 });
 
 console.log("1) agent requests /data");
