@@ -114,7 +114,8 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   https://github.com/weq34293/tollgate && cd tollgate`):
   `npm ci && npm test` (Node ≥ 22.12, no keys or toolchain; only
   `npm ci` needs internet for the npm registry — expect
-  `tests 288, pass 288, fail 0`, ~25 s, fully offline after
+  `tests 288, pass 288, fail 0`, ~25-60 s depending on
+  machine, fully offline after
   install), then `npm run verify-live` (network, ~10-30 s:
   dry-runs spends against the live fleet and shows
   the over-cap/stranger denials on every XLM vault plus #13

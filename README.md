@@ -29,12 +29,12 @@ repo. Requires **Node ≥ 22.12** (the Stellar SDK's floor;
 step 2 (Stellar testnet RPC/Horizon) need internet; step 1 is fully
 offline, so a slow testnet can never block the proof.
 
-**Step 1 — offline proof (~30 s after install):**
+**Step 1 — offline proof (~1 min after install):**
 
 ```bash
 git clone https://github.com/weq34293/tollgate && cd tollgate
 npm ci                 # seconds (network: npm registry)
-npm test               # expect: tests 288, pass 288, fail 0 (~25 s)
+npm test               # expect: tests 288, pass 288, fail 0 (~25-60 s)
 npm run scenarios      # three owners replayed; final summary line
                        # starts "=> 5 allowed, 19 denied" and ends
                        # "spent 5 of 24 attempted" (~2 s)
