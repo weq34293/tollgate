@@ -476,3 +476,14 @@ test("dashboard labels a refused owner approval, null amount/to do not crash", (
   assert.match(html, /denied owner approval #7/);
   assert.match(html, /PENDING_EXPIRED/);
 });
+
+test("dashboard: fleet header shows spent per asset, never summed", () => {
+  const data = fleetOf(vault());
+  data.totals.spentByAsset = { USDC: 5000000n, XLM: 20000000n };
+  const html = renderFleetPage(data);
+  assert.match(html, /spent <b>0\.5 USDC<\/b> \+ <b>2 XLM<\/b>/);
+  assert.doesNotMatch(html, /2\.5 (XLM|USDC)/);
+  // Legacy totals without spentByAsset render no spent segment
+  // rather than inventing a zero in some asset.
+  assert.doesNotMatch(renderFleetPage(fleetOf(vault())), /spent <b>/);
+});

@@ -82,7 +82,7 @@ test("summarizeFleet aggregates spends, denials, budget left", () => {
   const totals = summarizeFleet(vaults);
   assert.equal(totals.agents, 1);
   assert.equal(totals.spends, 2);
-  assert.equal(totals.spent, 20000000n);
+  assert.deepEqual(totals.spentByAsset, { XLM: 20000000n });
   assert.equal(totals.denials, 2);
   assert.equal(vaults[0].budgetRemaining, 30000000n);
 });
@@ -407,7 +407,7 @@ test("indexFleet salvages partial events instead of rejecting the whole fleet", 
   });
   assert.equal(fleet.vaults[0].events.length, 1);
   assert.equal(fleet.totals.spends, 1);
-  assert.equal(fleet.totals.spent, 5000000n);
+  assert.deepEqual(fleet.totals.spentByAsset, { XLM: 5000000n });
   assert.match(fleet.coverage.eventsError, /RPC 503/);
   assert.equal(fleet.coverage.complete, false);
   assert.match(fleet.vaults[0].eventsError, /RPC 503/);
@@ -584,4 +584,27 @@ test("default replay path replays the same entry point, not always check_spend",
   assert.equal(byVia.spend.reason.code, "APPROVAL_REQUIRED");
   assert.equal(byVia.approve_spend.reason, null);
   assert.equal(byVia.approve_spend.reasonSource, null);
+});
+
+test("summarizeFleet never sums spent across assets", () => {
+  // report.js states the principle ("XLM and USDC are never summed
+  // into one number"); the indexer totals violated it: a mixed
+  // fleet's totals.spent added XLM stroops to USDC stroops, a
+  // number in no currency, exported via indexFleet and /api/fleet.
+  const mk = (asset, amounts) => ({
+    name: asset ?? "unlabeled", asset,
+    events: amounts.map((amount) => ({ kind: "spend", amount })),
+    denials: [], state: null,
+  });
+  const totals = summarizeFleet([
+    mk("XLM", [15000000n, 5000000n]),
+    mk("USDC", [5000000n]),
+    mk("XLM", [10000000n]),
+    mk(undefined, [1000000n]),
+  ]);
+  assert.deepEqual(totals.spentByAsset,
+    { XLM: 30000000n, USDC: 5000000n, unknown: 1000000n });
+  assert.equal("spent" in totals, false,
+    "no cross-asset spent total may exist to be misread");
+  assert.equal(totals.spends, 5); // counts are unitless, still summed
 });

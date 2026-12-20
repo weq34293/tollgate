@@ -488,7 +488,11 @@ export async function fetchVaultState({ contractId, agent }) {
 
 /** Pure aggregation: one screen of fleet truth from indexed records. */
 export function summarizeFleet(vaults) {
-  const totals = { agents: vaults.length, spent: 0n, spends: 0, denials: 0, revoked: 0, ownerActions: 0, approvalsRequested: 0, approvalsApproved: 0, approvalsRejected: 0, pending: 0, stateUnavailable: 0, denialsIncomplete: 0 };
+  // Spent is per-asset, never one cross-asset sum: XLM stroops +
+  // USDC stroops is a number in no currency (report.js states the
+  // same principle for the audit export). Unlabeled vaults bucket
+  // under "unknown", never merged into a named asset.
+  const totals = { agents: vaults.length, spentByAsset: {}, spends: 0, denials: 0, revoked: 0, ownerActions: 0, approvalsRequested: 0, approvalsApproved: 0, approvalsRejected: 0, pending: 0, stateUnavailable: 0, denialsIncomplete: 0 };
   for (const v of vaults) {
     v.spentTotal = v.events.filter((e) => e.kind === "spend")
       .reduce((s, e) => s + e.amount, 0n);
@@ -503,7 +507,8 @@ export function summarizeFleet(vaults) {
     v.pendingCount = v.state?.pending?.length ?? 0;
     v.budgetRemaining = v.state
       ? BigInt(v.state.policy.window_limit) - BigInt(v.state.window.effective_spent ?? v.state.window.spent) : null;
-    totals.spent += v.spentTotal;
+    const asset = v.asset || "unknown";
+    totals.spentByAsset[asset] = (totals.spentByAsset[asset] ?? 0n) + v.spentTotal;
     totals.spends += v.spendCount;
     totals.denials += v.denialCount;
     totals.ownerActions += v.ownerActionCount;

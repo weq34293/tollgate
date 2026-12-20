@@ -313,6 +313,16 @@ export function renderFleetPage({ vaults, totals, indexedAt, coverage }) {
     coverage.eventsError
       ? `event history incomplete (${esc(coverage.eventsError)})` : null,
   ].filter(Boolean) : [];
+  // Fleet spent per asset (sorted for determinism), never summed
+  // across assets; legacy totals without spentByAsset show nothing
+  // rather than an invented zero.
+  const spentEntries = Object.entries(totals.spentByAsset ?? {})
+    .sort(([a], [b]) => a.localeCompare(b));
+  const spentSegment = spentEntries.length
+    ? " · spent " + spentEntries
+      .map(([asset, v]) => `<b>${fromStroops(v)} ${esc(asset)}</b>`)
+      .join(" + ")
+    : "";
   const partial = gaps.length ? `
 <p class="verdict mixed">⚠️ partial index: ${gaps.join(", ")} — fleet totals below are lower bounds, not complete counts.</p>` : "";
   return `<!doctype html><meta charset=utf-8><title>Tollgate fleet — agent spend guard</title>
@@ -323,7 +333,7 @@ Every spend and denial below is indexed live from Stellar testnet
 (Soroban events + failed transactions), indexed at ${esc(indexedAt)}.
 Each card lints the vault's live policy and previews policy changes
 as a weakening/tightening diff before the owner applies anything.</p>${partial}
-<p><b>${totals.agents} agents</b> · ${totals.spends} spends · ${totals.denials} denials stopped by contract · ${totals.revoked} revoked · ${totals.approvalsApproved ?? 0} owner-approved large spends · ${totals.pending ?? 0} pending approval · policy lint: ${totals.lintErrors ?? 0} error(s) / ${totals.lintWarnings ?? 0} warning(s) across the fleet</p>
+<p><b>${totals.agents} agents</b> · ${totals.spends} spends${spentSegment} · ${totals.denials} denials stopped by contract · ${totals.revoked} revoked · ${totals.approvalsApproved ?? 0} owner-approved large spends · ${totals.pending ?? 0} pending approval · policy lint: ${totals.lintErrors ?? 0} error(s) / ${totals.lintWarnings ?? 0} warning(s) across the fleet</p>
 ${vaults.map(vaultCard).join("")}`;
 }
 
