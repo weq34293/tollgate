@@ -36,7 +36,7 @@
 // keys, no signing.
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { fromStroops, explorerTx } from "./vault.js";
+import { fromStroops, explorerTx, OWNER_ADMIN_METHODS } from "./vault.js";
 
 const amountFields = (amount) => amount == null
   ? { amountStroops: null, amount: null }
@@ -129,23 +129,45 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
       const bucket = denialsByCode[key] ??=
         { count: 0, reasonCode: d.reason?.code ?? null };
       bucket.count += 1;
+      // Refused owner admin tx: detail names the method, the
+      // typed code (or its honest absence — pause/unpause/revoke/
+      // remove_merchant have none) and the envelope fields
+      // attempted (cap/count/limits tuple), mirroring owner rows.
+      let adminDetail = null;
+      if (OWNER_ADMIN_METHODS.has(d.via)) {
+        adminDetail = `owner ${d.via} denied: `
+          + (d.reason?.code ?? "no typed contract error");
+        if (d.cap != null) adminDetail += ` capStroops=${BigInt(d.cap)}`;
+        if (d.merchantCount != null) {
+          adminDetail += ` count=${d.merchantCount}`;
+        }
+        if (d.limits) adminDetail += ` perTxCapStroops=${BigInt(d.limits.perTxCap)}`
+          + ` windowLimitStroops=${BigInt(d.limits.windowLimit)}`
+          + ` maxTxsPerWindow=${d.limits.maxTxsPerWindow}`
+          + ` expiresLedger=${d.limits.expiresLedger}`
+          + ` approvalThresholdStroops=${BigInt(d.limits.approvalThreshold)}`;
+      }
       rows.push({ ...base, ledger: d.ledger, at: d.at ?? null, kind: "denied",
         // via: "spend" | "request_spend" | "approve_spend" |
-        // "reject_spend"; null = indexed before the distinction
-        // existed, never silently a plain spend. A refused
-        // approve/reject carries only the request id: to/amount
-        // export null, never invented.
-        via: d.via ?? null, to: d.to ?? null, ...amountFields(d.amount),
+        // "reject_spend" | an owner admin method; null = indexed
+        // before the distinction existed, never silently a plain
+        // spend. A refused approve/reject carries only the request
+        // id: to/amount export null, never invented. Admin rows
+        // put the merchant/new agent in `to` like owner rows do;
+        // amount is the attempted deposit/withdraw only.
+        via: d.via ?? null,
+        to: d.to ?? d.merchant ?? d.newAgent ?? null,
+        ...amountFields(d.amount),
         errorCode: d.errorCode ?? null,
         reasonCode: d.reason?.code ?? null,
         reasonSource: d.reasonSource ?? null,
-        detail: d.via === "request_spend"
+        detail: adminDetail ?? (d.via === "request_spend"
           ? `approval request denied: ${d.reason?.code ?? "denied"}`
           : d.via === "approve_spend"
             ? `owner approval #${d.requestId ?? "?"} denied: ${d.reason?.code ?? "denied"}`
             : d.via === "reject_spend"
               ? `owner rejection #${d.requestId ?? "?"} denied: ${d.reason?.code ?? "denied"}`
-            : (d.reason?.code ?? "denied"),
+            : (d.reason?.code ?? "denied")),
         txHash: d.txHash, explorer: explorerTx(d.txHash) });
     }
 

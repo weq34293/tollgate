@@ -247,3 +247,30 @@ test("report exports a refused owner rejection with request id, no invented amou
   assert.match(row.detail, /owner rejection #9 denied: PENDING_NOT_FOUND/);
   assert.match(reportToCsv(r), /reject_spend/);
 });
+
+test("report exports refused owner admin txs with envelope fields only", () => {
+  const f = fleet();
+  f.vaults[0].denials.push(
+    { kind: "denied", via: "set_merchant_cap", merchant: "G".padEnd(56, "A"),
+      cap: 15_000_000n, to: null, amount: null, errorCode: 13,
+      reason: { code: "SELF_DEALING" }, reasonSource: "diagnostic",
+      ledger: 118, txHash: "nn", at: null },
+    { kind: "denied", via: "pause", to: null, amount: null,
+      errorCode: null, reason: null, reasonSource: null,
+      ledger: 119, txHash: "oo", at: null });
+  const r = buildAuditReport(f);
+  const capRow = r.rows.find((x) => x.txHash === "nn");
+  assert.equal(capRow.kind, "denied");
+  assert.equal(capRow.via, "set_merchant_cap");
+  assert.equal(capRow.to, "G".padEnd(56, "A")); // merchant, as owner rows do
+  assert.equal(capRow.amount, null); // a refused cap moved no money
+  assert.match(capRow.detail,
+    /owner set_merchant_cap denied: SELF_DEALING capStroops=15000000/);
+  const pauseRow = r.rows.find((x) => x.txHash === "oo");
+  assert.equal(pauseRow.via, "pause");
+  assert.equal(pauseRow.errorCode, null);
+  assert.equal(pauseRow.reasonCode, null);
+  assert.match(pauseRow.detail,
+    /owner pause denied: no typed contract error/);
+  assert.match(reportToCsv(r), /set_merchant_cap/);
+});

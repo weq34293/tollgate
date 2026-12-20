@@ -34,6 +34,22 @@ export const DENY_REASONS = {
   20: { code: "UNSUPPORTED_AGENT_KEY", message: "agent is not a plain ed25519 (G) account, so the native x402 signature cannot be verified", fix: "rotate the agent to a G account for native x402 payments, or keep using spend" },
 };
 
+/** Owner admin entry points (lib.rs): every state-changing method
+ *  that is not a spend path. Typed refusals: deposit/withdraw #4
+ *  (withdraw also #9), set_allowlist/add_merchant #13/#12,
+ *  update_limits #10, rotate_agent #1/#10, set_merchant_cap
+ *  #13/#10. pause/unpause/revoke/remove_merchant return no
+ *  Result — their only failures are auth/resource traps with no
+ *  typed code, which is exactly the kill-switch-did-not-take case
+ *  denial history must still surface (diagnostic-or-unknown,
+ *  never an invented code). Internal: not part of the package
+ *  entry surface. */
+export const OWNER_ADMIN_METHODS = new Set([
+  "deposit", "withdraw", "set_allowlist", "add_merchant",
+  "remove_merchant", "update_limits", "rotate_agent", "revoke",
+  "pause", "unpause", "set_merchant_cap",
+]);
+
 function parseContractError(text) {
   const m = String(text).match(/Error\(Contract, #(\d+)\)/);
   if (!m) return null;

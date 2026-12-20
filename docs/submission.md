@@ -114,7 +114,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   https://github.com/weq34293/tollgate && cd tollgate`):
   `npm ci && npm test` (Node ≥ 22.12, no keys or toolchain; only
   `npm ci` needs internet for the npm registry — expect
-  `tests 281, pass 281, fail 0`, ~25 s, fully offline after
+  `tests 284, pass 284, fail 0`, ~25 s, fully offline after
   install), then `npm run verify-live` (network, ~10-30 s:
   dry-runs spends against the live fleet and shows
   the over-cap/stranger denials on every XLM vault plus #13
@@ -243,7 +243,7 @@ parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
 key rotation, native x402 `__check_auth` payer), 67 contract
-tests + 281 JS tests (incl. MCP server + protocol-consistency audit + unknown-argument rejection (typo'd guards fail named), policy linter + policy diff + dashboard lint/diff preview + seeded policy-layer adversarial fuzz, owner audit report export, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder + facilitator buyer path, owner
+tests + 284 JS tests (incl. MCP server + protocol-consistency audit + unknown-argument rejection (typo'd guards fail named), policy linter + policy diff + dashboard lint/diff preview + seeded policy-layer adversarial fuzz, owner audit report export, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder + facilitator buyer path, owner
 write-path fail-closed: dead approval tier refused client-side,
 no-argument entry points reject unknown argv so --help/--dry-run
 never starts a server or spends, demo env config fail-closed:
@@ -258,7 +258,11 @@ request_spend approval requests, via-labelled, replayed with
 request_spend semantics, and refused owner approve_spend/
 reject_spend from the owner's own history, request-id labelled
 with no invented amount and never replay-labelled — all four
-spend entry points covered;
+spend entry points covered — plus refused owner admin txs
+(pause/revoke/set_merchant_cap/update_limits/…): typed code
+where the contract has one, "no typed contract error" where it
+does not (a failed pause is the kill switch not taking),
+envelope fields only, counted apart from agent denials;
 coverage.ownerScanned=false when the owner was never scanned),
 exact stroops
 conversion, zero-dependency dashboard/MCP server, reproducible
@@ -305,7 +309,7 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
   re-rendered 2026-12-20 with policy-layer fuzz scene,
   MCP protocol-audit line (notifications never execute),
   facilitator transport-safety line (https-only off loopback) and
-  281 JS / 67 contract tests / 8 MCP tools close; script
+  284 JS / 67 contract tests / 8 MCP tools close; script
   docs/demo-script.md)
 
 ## Submission checklist (submitted 2026-12-16, BUIDL https://dorahacks.io/build/54881, under review; deadline 2026-12-30 04:00 CST)
@@ -327,4 +331,4 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
       facilitator settles, facilitator endpoint transport safety
       (https-only off loopback), policy-layer adversarial fuzz fixes,
       MCP protocol audit (notifications never execute),
-      281 JS / 67 contract tests / 8 MCP tools close.
+      284 JS / 67 contract tests / 8 MCP tools close.

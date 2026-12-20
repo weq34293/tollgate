@@ -499,3 +499,25 @@ test("dashboard: fleet header shows spent per asset, never summed", () => {
   // rather than inventing a zero in some asset.
   assert.doesNotMatch(renderFleetPage(fleetOf(vault())), /spent <b>/);
 });
+
+test("dashboard labels refused owner admin txs, codeless pause included", () => {
+  const v = vault();
+  v.denials = [
+    { kind: "denied", via: "set_merchant_cap", merchant: M,
+      cap: 15_000_000n, to: null, amount: null, errorCode: 13,
+      reason: { code: "SELF_DEALING" }, ledger: 45, txHash: "12".repeat(32) },
+    { kind: "denied", via: "pause", to: null, amount: null,
+      errorCode: null, reason: null, ledger: 46, txHash: "34".repeat(32) },
+  ];
+  v.denialCount = 2;
+  const data = fleetOf(v);
+  data.totals.denials = 2;
+  data.totals.adminDenials = 2;
+  const html = renderFleetPage(data);
+  assert.match(html, /incl\. 2 refused owner admin/);
+  assert.match(html, /denied owner set_merchant_cap/);
+  assert.match(html, /SELF_DEALING/);
+  // pause has no typed contract error: say so, never invent a code
+  // and never render it as a denied spend with a payee.
+  assert.match(html, /denied owner pause · no typed contract error/);
+});

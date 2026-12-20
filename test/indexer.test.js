@@ -566,6 +566,7 @@ test("denial history covers refused reject_spend: owner's failed rejection is no
   assert.equal(replayCalls, 0);
   assert.equal(coverage.ownerScanned, true);
   assert.equal(coverage.complete, true);
+
 });
 
 test("default replay path replays the same entry point, not always check_spend", async () => {
@@ -654,4 +655,120 @@ test("summarizeFleet never sums spent across assets", () => {
   assert.equal("spent" in totals, false,
     "no cross-asset spent total may exist to be misread");
   assert.equal(totals.spends, 5); // counts are unitless, still summed
+});
+
+test("denial history covers refused owner admin txs: failed pause/cap/limits are not invisible", async () => {
+  // Denial history covered the four spend entry points only. The
+  // owner admin surface also refuses with typed codes — deposit/
+  // withdraw NON_POSITIVE_AMOUNT #4 (+ withdraw
+  // INSUFFICIENT_VAULT_BALANCE #9), set_allowlist/add_merchant
+  // SELF_DEALING #13 / ALLOWLIST_TOO_LARGE #12, update_limits
+  // INVALID_POLICY #10, rotate_agent REVOKED #1 / #10,
+  // set_merchant_cap #13 / #10 — and pause/unpause/revoke/
+  // remove_merchant have no typed error at all, so their failure
+  // (auth/resource) is exactly the kill-switch-did-not-take case.
+  // All of it left no trace: the owner could not tell from the
+  // dashboard or audit export whether a cap, limit change or
+  // pause actually landed. Fields come from the envelope only.
+  const owner = StellarSdk.Keypair.random();
+  const agent = StellarSdk.Keypair.random();
+  const merchant = StellarSdk.Keypair.random().publicKey();
+  const adminTx = (method, ...args) => new StellarSdk.TransactionBuilder(
+    new StellarSdk.Account(owner.publicKey(), "1"),
+    { fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET },
+  ).addOperation(new StellarSdk.Contract(VAULT).call(method, ...args))
+    .setTimeout(60).build().toXDR();
+  const addr = (a) => StellarSdk.Address.fromString(a).toScVal();
+  const i128 = (n) => StellarSdk.nativeToScVal(n, { type: "i128" });
+
+  const cap = decodeFailedSpend({ envelopeXdr: adminTx(
+    "set_merchant_cap", addr(merchant), i128(15_000_000n)),
+    resultXdr: "Error(Contract, #13)" }, VAULT);
+  assert.equal(cap.kind, "denied");
+  assert.equal(cap.via, "set_merchant_cap");
+  assert.equal(cap.merchant, merchant);
+  assert.equal(cap.cap, 15_000_000n);
+  assert.equal(cap.to, null); // a cap is not a payment
+  assert.equal(cap.amount, null);
+  assert.equal(cap.errorCode, 13);
+
+  const pause = decodeFailedSpend(
+    { envelopeXdr: adminTx("pause"), resultXdr: null }, VAULT);
+  assert.equal(pause.via, "pause");
+  assert.equal(pause.to, null);
+  assert.equal(pause.amount, null);
+  assert.equal(pause.errorCode, null); // no typed error exists
+
+  const limits = decodeFailedSpend({ envelopeXdr: adminTx(
+    "update_limits", i128(0n), i128(50_000_000n),
+    StellarSdk.nativeToScVal(20, { type: "u32" }),
+    StellarSdk.nativeToScVal(0, { type: "u32" }), i128(0n)),
+    resultXdr: "Error(Contract, #10)" }, VAULT);
+  assert.equal(limits.via, "update_limits");
+  assert.equal(limits.limits.perTxCap, 0n);
+  assert.equal(limits.limits.windowLimit, 50_000_000n);
+  assert.equal(limits.limits.maxTxsPerWindow, 20);
+  assert.equal(limits.errorCode, 10);
+
+  const withdraw = decodeFailedSpend({ envelopeXdr: adminTx(
+    "withdraw", i128(999_000_000n)),
+    resultXdr: "Error(Contract, #9)" }, VAULT);
+  assert.equal(withdraw.via, "withdraw");
+  assert.equal(withdraw.amount, 999_000_000n); // attempted, from envelope
+  assert.equal(withdraw.to, null);
+  assert.equal(withdraw.errorCode, 9);
+
+  const rotate = decodeFailedSpend({ envelopeXdr: adminTx(
+    "rotate_agent", addr(agent.publicKey())),
+    resultXdr: "Error(Contract, #1)" }, VAULT);
+  assert.equal(rotate.via, "rotate_agent");
+  assert.equal(rotate.newAgent, agent.publicKey());
+  assert.equal(rotate.errorCode, 1);
+
+  const allowlist = decodeFailedSpend({ envelopeXdr: adminTx(
+    "set_allowlist", StellarSdk.nativeToScVal([merchant],
+      { type: ["address"] })),
+    resultXdr: "Error(Contract, #13)" }, VAULT);
+  assert.equal(allowlist.via, "set_allowlist");
+  assert.equal(allowlist.merchantCount, 1);
+  assert.equal(allowlist.errorCode, 13);
+
+  // Through fetchDenials: diagnostic code labelled, never replayed
+  // (owner auth; check_spend on null to/amount would invent a
+  // code), and a codeless pause stays reason-null, not invented.
+  const recs = [
+    { successful: false, hash: "f1", ledger: 60,
+      created_at: "2026-12-20T00:00:00Z",
+      envelope_xdr: adminTx("set_merchant_cap", addr(merchant), i128(1n)),
+      result_xdr: "Error(Contract, #13)" },
+    { successful: false, hash: "f2", ledger: 61,
+      created_at: "2026-12-20T00:01:00Z",
+      envelope_xdr: adminTx("pause"), result_xdr: null },
+  ];
+  let replayCalls = 0;
+  const fetchImpl = async (u) => ({ ok: true, json: async () => (
+    { _embedded: { records: u.includes(owner.publicKey()) ? recs : [] },
+      _links: {} }) });
+  const { denials, coverage } = await fetchDenials(
+    { agent: agent.publicKey(), owner: owner.publicKey(), contractId: VAULT },
+    async () => { replayCalls += 1; return null; },
+    { fetchImpl, getTransaction: async () => { throw new Error("retention dropped"); } });
+  assert.equal(denials.length, 2);
+  assert.equal(denials[0].via, "set_merchant_cap");
+  assert.equal(denials[0].reason.code, "SELF_DEALING");
+  assert.equal(denials[0].reasonSource, "diagnostic");
+  assert.equal(denials[1].via, "pause");
+  assert.equal(denials[1].errorCode, null);
+  assert.equal(denials[1].reason, null);
+  assert.equal(denials[1].reasonSource, null);
+  assert.equal(replayCalls, 0);
+  assert.equal(coverage.ownerScanned, true);
+  assert.equal(coverage.complete, true);
+
+  // Fleet totals count admin refusals apart: they ride in
+  // denials but must not inflate the brake metric.
+  const totals = summarizeFleet([{ asset: "XLM", events: [],
+    denials, state: null }]);
+  assert.equal(totals.denials, 2);
+  assert.equal(totals.adminDenials, 2);
 });

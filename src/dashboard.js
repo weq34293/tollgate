@@ -14,7 +14,7 @@ import { createServer } from "node:http";
 import { readFileSync, existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { indexFleet } from "./indexer.js";
-import { fromStroops, explorerTx, explorerContract } from "./vault.js";
+import { fromStroops, explorerTx, explorerContract, OWNER_ADMIN_METHODS } from "./vault.js";
 import { lintPolicy, fmtStroops } from "./lint.js";
 import { diffPolicies } from "./diff.js";
 import { guardNoArgs } from "./no-args.js";
@@ -254,7 +254,14 @@ function vaultCard(v) {
         // Refused owner approval/rejection: envelope carries only
         // the request id, no amount/payee to render.
         ? `🚫 denied owner ${d.via === "approve_spend" ? "approval" : "rejection"} #${esc(d.requestId ?? "?")} · ${esc(d.reason?.code ?? "DENIED")} · <a href="${explorerTx(d.txHash)}">tx</a>`
-        : `🚫 denied${d.via === "request_spend" ? " approval request" : ""} <b>${amt(d.amount, v.asset)}</b> → ${short(d.to)} · ${esc(d.reason?.code ?? "DENIED")} · <a href="${explorerTx(d.txHash)}">tx</a>` })),
+        : OWNER_ADMIN_METHODS.has(d.via)
+          // Refused owner admin tx: show only envelope fields
+          // (merchant/cap/attempted amount/count/new agent).
+          // pause/unpause/revoke/remove_merchant have no typed
+          // contract error — say so instead of inventing a code
+          // or rendering a payee that never existed.
+          ? `🚫 denied owner ${esc(d.via)}${d.merchant ? ` ${short(d.merchant)}` : ""}${d.cap != null ? ` cap ${amt(d.cap, v.asset)}` : ""}${d.amount != null ? ` <b>${amt(d.amount, v.asset)}</b>` : ""}${d.merchantCount != null ? ` count ${d.merchantCount}` : ""}${d.newAgent ? ` → ${short(d.newAgent)}` : ""} · ${esc(d.reason?.code ?? "no typed contract error")} · <a href="${explorerTx(d.txHash)}">tx</a>`
+          : `🚫 denied${d.via === "request_spend" ? " approval request" : ""} <b>${amt(d.amount, v.asset)}</b> → ${short(d.to)} · ${esc(d.reason?.code ?? "DENIED")} · <a href="${explorerTx(d.txHash)}">tx</a>` })),
   ].sort((a, b) => b.ledger - a.ledger).slice(0, 8);
   const pending = (v.state?.pending ?? []).map((r) =>
     `⏳ pending approval #${r.id}: <b>${amt(r.amount, v.asset)}</b> → ${short(r.to)} (expires ledger ${r.expiresLedger})`);
@@ -333,7 +340,7 @@ Every spend and denial below is indexed live from Stellar testnet
 (Soroban events + failed transactions), indexed at ${esc(indexedAt)}.
 Each card lints the vault's live policy and previews policy changes
 as a weakening/tightening diff before the owner applies anything.</p>${partial}
-<p><b>${totals.agents} agents</b> · ${totals.spends} spends${spentSegment} · ${totals.denials} denials stopped by contract · ${totals.revoked} revoked · ${totals.approvalsApproved ?? 0} owner-approved large spends · ${totals.pending ?? 0} pending approval · policy lint: ${totals.lintErrors ?? 0} error(s) / ${totals.lintWarnings ?? 0} warning(s) across the fleet</p>
+<p><b>${totals.agents} agents</b> · ${totals.spends} spends${spentSegment} · ${totals.denials} denials stopped by contract${totals.adminDenials ? ` (incl. ${totals.adminDenials} refused owner admin)` : ""} · ${totals.revoked} revoked · ${totals.approvalsApproved ?? 0} owner-approved large spends · ${totals.pending ?? 0} pending approval · policy lint: ${totals.lintErrors ?? 0} error(s) / ${totals.lintWarnings ?? 0} warning(s) across the fleet</p>
 ${vaults.map(vaultCard).join("")}`;
 }
 

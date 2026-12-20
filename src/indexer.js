@@ -12,7 +12,7 @@
 // Plus live reads (policy / window / balance / allowlist) via simulation,
 // so the dashboard shows budget remaining as the contract itself sees it.
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { DENY_REASONS, SOROBAN_RPC, extractContractErrorCode } from "./vault.js";
+import { DENY_REASONS, OWNER_ADMIN_METHODS, SOROBAN_RPC, extractContractErrorCode } from "./vault.js";
 
 export { extractContractErrorCode };
 
@@ -256,17 +256,27 @@ export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000,
 }
 
 /** Extract {to, amount, errorCode, via} from a failed spend,
- *  request_spend, approve_spend or reject_spend tx, or null.
- *  request_spend denies on the spot with the same typed codes
- *  (per-tx cap, queue full #18, self-dealing) and never enters the
- *  queue; approve_spend re-runs validate() at approval time and
- *  can refuse the owner's own approval (window full, balance
- *  drained, request expired #17, revoked); reject_spend refuses
- *  only PENDING_NOT_FOUND (#16, id already gone from the queue) —
- *  decoding only "spend" made all three invisible in the owner's
- *  history. Approve/reject envelopes carry only the request id,
- *  so to/amount stay null, never invented. All four spend entry
- *  points are covered; there is no fifth. */
+ *  request_spend, approve_spend, reject_spend or owner admin tx,
+ *  or null. request_spend denies on the spot with the same typed
+ *  codes (per-tx cap, queue full #18, self-dealing) and never
+ *  enters the queue; approve_spend re-runs validate() at approval
+ *  time and can refuse the owner's own approval (window full,
+ *  balance drained, request expired #17, revoked); reject_spend
+ *  refuses only PENDING_NOT_FOUND (#16, id already gone from the
+ *  queue) — decoding only "spend" made all three invisible in the
+ *  owner's history. Approve/reject envelopes carry only the
+ *  request id, so to/amount stay null, never invented. All four
+ *  spend entry points are covered; there is no fifth.
+ *
+ *  Owner admin methods (OWNER_ADMIN_METHODS) refuse too: typed
+ *  codes for deposit/withdraw/set_allowlist/add_merchant/
+ *  update_limits/rotate_agent/set_merchant_cap, and no typed
+ *  error at all for pause/unpause/revoke/remove_merchant — a
+ *  failed pause is the kill switch not taking, and it left no
+ *  trace either. Admin fields come from the envelope only
+ *  (attempted deposit/withdraw amount, merchant, cap, allowlist
+ *  count, attempted limits tuple, new agent); to stays null —
+ *  none of these is a payment to a payee. */
 export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
   try {
     const tx = StellarSdk.TransactionBuilder.fromXDR(envelopeXdr, StellarSdk.Networks.TESTNET);
@@ -277,18 +287,48 @@ export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
         Buffer.from(invoke.contractAddress.contractId.value));
       if (cid !== contractId) continue;
       const via = Buffer.from(invoke.functionName.bytes).toString();
-      if (via !== "spend" && via !== "request_spend"
+      const isAdmin = OWNER_ADMIN_METHODS.has(via);
+      if (!isAdmin && via !== "spend" && via !== "request_spend"
         && via !== "approve_spend" && via !== "reject_spend") continue;
       const m = String(resultXdr ?? "").match(/Error\(Contract, #(\d+)\)/);
       const errorCode = m ? Number(m[1]) : null;
+      const args = invoke.args.map((a) => StellarSdk.scValToNative(a));
       if (via === "approve_spend" || via === "reject_spend") {
-        const [id] = invoke.args.map((a) => StellarSdk.scValToNative(a));
         return {
           kind: "denied", via, contractId, to: null, amount: null,
-          requestId: Number(id), errorCode,
+          requestId: Number(args[0]), errorCode,
         };
       }
-      const [to, amount] = invoke.args.map((a) => StellarSdk.scValToNative(a));
+      if (isAdmin) {
+        const base = { kind: "denied", via, contractId, to: null,
+          amount: null, errorCode };
+        if (via === "deposit" || via === "withdraw") {
+          return { ...base, amount: BigInt(args[0]) };
+        }
+        if (via === "add_merchant" || via === "remove_merchant") {
+          return { ...base, merchant: args[0] };
+        }
+        if (via === "set_merchant_cap") {
+          return { ...base, merchant: args[0], cap: BigInt(args[1]) };
+        }
+        if (via === "set_allowlist") {
+          return { ...base,
+            merchantCount: Array.isArray(args[0]) ? args[0].length : null };
+        }
+        if (via === "update_limits") {
+          return { ...base, limits: {
+            perTxCap: BigInt(args[0]), windowLimit: BigInt(args[1]),
+            maxTxsPerWindow: Number(args[2]),
+            expiresLedger: Number(args[3]),
+            approvalThreshold: BigInt(args[4]),
+          } };
+        }
+        if (via === "rotate_agent") {
+          return { ...base, newAgent: args[0] };
+        }
+        return base; // pause / unpause / revoke: no args to show
+      }
+      const [to, amount] = args;
       return {
         kind: "denied", via, contractId, to, amount: BigInt(amount),
         errorCode,
@@ -301,9 +341,10 @@ export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
 /** Denied spends for one vault: failed Horizon txs to it, following
  *  Horizon pagination (next links, capped). Covers spend and
  *  request_spend refusals from the agent's history and refused
- *  approve_spend/reject_spend from the owner's history
- *  (denial.via) — those tx sources are the owner, so scanning
- *  only the agent missed every refused approval and rejection. The denial code is decoded
+ *  approve_spend/reject_spend plus owner admin txs (pause, caps,
+ *  limits, …) from the owner's history (denial.via) — those tx
+ *  sources are the owner, so scanning only the agent missed every
+ *  refused approval, rejection and admin change. The denial code is decoded
  *  exactly from the tx's diagnostic events via RPC (reasonSource
  *  "diagnostic"); only when RPC retention has dropped the tx does
  *  it fall back to replaying the same entry point in simulation
@@ -311,10 +352,12 @@ export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
  *  approval request — check_spend would mislabel it
  *  APPROVAL_REQUIRED, a code request_spend never returns) — state
  *  may have moved since, so that code is labelled "replay". A
- *  refused approve_spend/reject_spend is never replayed: both
- *  need owner auth and their inputs (queued to/amount, or whether
- *  the id was ever queued) are not in the envelope, so
- *  diagnostic-or-unknown is the honest label.
+ *  refused approve_spend/reject_spend or owner admin tx
+ *  (pause/set_merchant_cap/update_limits/…) is never replayed:
+ *  all need owner auth and their inputs (queued to/amount,
+ *  whether the id was ever queued, the attempted policy) are not
+ *  a spend pair, so diagnostic-or-unknown is the honest label —
+ *  a codeless pause failure stays reason-null.
  *
  *  Returns {denials, coverage}: coverage.complete is true only when
  *  pagination ran to the end of BOTH histories; without an owner
@@ -391,8 +434,12 @@ export async function fetchDenials({ agent, owner, contractId }, checkSpend,
     }
     let reason = errorCode && DENY_REASONS[errorCode]
       ? { errorCode, ...DENY_REASONS[errorCode] } : null;
-    if (!reason && decoded.via !== "approve_spend"
-        && decoded.via !== "reject_spend") {
+    // Replay is allowlisted to the two agent spend paths only:
+    // approve/reject/admin need owner auth and their inputs are
+    // not a (to, amount) pair, so a check_spend replay would
+    // invent a code. Everything else is diagnostic-or-unknown.
+    if (!reason && (decoded.via === "spend"
+        || decoded.via === "request_spend")) {
       const replay = checkSpend
         ? await checkSpend(decoded.to, decoded.amount, decoded.via)
         : await replayDenial(agent, contractId, decoded.to, decoded.amount, decoded.via, replayRpc);
@@ -416,7 +463,7 @@ export async function fetchDenials({ agent, owner, contractId }, checkSpend,
  *  APPROVAL_REQUIRED (#15), a code request_spend never returns
  *  (its validate() skips the threshold; queue-full is #18).
  *  Simulating request_spend never queues or signs. Any other via
- *  (approve_spend, reject_spend, unknown) is not replayed — fail
+ *  (approve_spend, reject_spend, owner admin, unknown) is not replayed — fail
  *  diagnostic-or-unknown rather than inventing a code.
  *  rpcImpl is injectable for tests. */
 const REPLAY_METHOD = { spend: "check_spend", request_spend: "request_spend" };
@@ -497,7 +544,7 @@ export function summarizeFleet(vaults) {
   // USDC stroops is a number in no currency (report.js states the
   // same principle for the audit export). Unlabeled vaults bucket
   // under "unknown", never merged into a named asset.
-  const totals = { agents: vaults.length, spentByAsset: {}, spends: 0, denials: 0, revoked: 0, ownerActions: 0, approvalsRequested: 0, approvalsApproved: 0, approvalsRejected: 0, pending: 0, stateUnavailable: 0, denialsIncomplete: 0 };
+  const totals = { agents: vaults.length, spentByAsset: {}, spends: 0, denials: 0, adminDenials: 0, revoked: 0, ownerActions: 0, approvalsRequested: 0, approvalsApproved: 0, approvalsRejected: 0, pending: 0, stateUnavailable: 0, denialsIncomplete: 0 };
   for (const v of vaults) {
     v.spentTotal = v.events.filter((e) => e.kind === "spend")
       .reduce((s, e) => s + e.amount, 0n);
@@ -516,6 +563,12 @@ export function summarizeFleet(vaults) {
     totals.spentByAsset[asset] = (totals.spentByAsset[asset] ?? 0n) + v.spentTotal;
     totals.spends += v.spendCount;
     totals.denials += v.denialCount;
+    // Refused owner admin txs ride in denials (same recovery
+    // path) but are not agent spends stopped by the brakes;
+    // count them apart so the fleet header cannot inflate the
+    // brake metric with the owner's own failed pause.
+    totals.adminDenials += v.denials
+      .filter((d) => OWNER_ADMIN_METHODS.has(d.via)).length;
     totals.ownerActions += v.ownerActionCount;
     totals.approvalsRequested += v.approvalCounts.requested;
     totals.approvalsApproved += v.approvalCounts.approved;
