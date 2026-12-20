@@ -173,6 +173,37 @@ const invoke = invokeContract;
 const addr = (a) => StellarSdk.Address.fromString(a).toScVal();
 const i128 = (v) => StellarSdk.nativeToScVal(BigInt(v), { type: "i128" });
 
+const U32_MAX = 4294967295;
+const U64_MAX = 2n ** 64n - 1n;
+const show = (v) => typeof v === "string" ? JSON.stringify(v) : String(v);
+
+/** u32 contract argument with the field named: the SDK's raw
+ *  "invalid value (-1) for type u32" / BigInt conversion errors do
+ *  not say which owner-supplied field was wrong. */
+function u32Arg(name, v) {
+  if (!Number.isInteger(v) || v < 0 || v > U32_MAX) {
+    throw new Error(
+      `${name} must be an integer in [0, ${U32_MAX}] (u32 on-chain), got ${show(v)}`);
+  }
+  return StellarSdk.nativeToScVal(v, { type: "u32" });
+}
+
+/** Approval-queue request id (u64 on-chain). Accepts the shapes
+ *  getPending returns and callers naturally pass (number, bigint,
+ *  digit string); everything else fails named instead of a raw
+ *  BigInt/SDK conversion error. */
+function requestIdArg(id) {
+  let v = null;
+  if (typeof id === "bigint") v = id;
+  else if (typeof id === "number" && Number.isInteger(id)) v = BigInt(id);
+  else if (typeof id === "string" && /^\d+$/.test(id)) v = BigInt(id);
+  if (v === null || v < 0n || v > U64_MAX) {
+    throw new Error(
+      `id must be a non-negative integer request id (u64 on-chain), got ${show(id)}`);
+  }
+  return StellarSdk.nativeToScVal(v, { type: "u64" });
+}
+
 /** Owner rotates the agent key (compromised or routine rotation)
  *  without redeploying or resetting the window budget: the new agent
  *  inherits the old agent's spent/tx counts, and a revoked vault
@@ -233,7 +264,7 @@ export async function getMerchantCap({ contractId, merchant, sourceAccount }) {
 export async function approveSpend({ contractId, ownerKeypair, id }) {
   return invoke({
     contractId, method: "approve_spend",
-    args: [StellarSdk.nativeToScVal(BigInt(id), { type: "u64" })],
+    args: [requestIdArg(id)],
     signer: ownerKeypair,
   });
 }
@@ -243,7 +274,7 @@ export async function approveSpend({ contractId, ownerKeypair, id }) {
 export async function rejectSpend({ contractId, ownerKeypair, id }) {
   return invoke({
     contractId, method: "reject_spend",
-    args: [StellarSdk.nativeToScVal(BigInt(id), { type: "u64" })],
+    args: [requestIdArg(id)],
     signer: ownerKeypair,
   });
 }
@@ -374,14 +405,48 @@ export class OwnerClient {
   removeMerchant(merchant) { return this.#call("remove_merchant", [addr(merchant)]); }
 
   /** Update caps/threshold/expiry atomically. approvalThresholdXlm
-   *  "0" disables the approval tier. Invalid combos deny #10. */
+   *  "0" disables the approval tier. The contract's #10 rules
+   *  (per_tx_cap > 0, window_limit >= per_tx_cap) are mirrored
+   *  client-side so an invalid combo fails named before a tx is
+   *  built, and a dead approval tier is refused outright: the
+   *  contract accepts approval_threshold >= per_tx_cap silently,
+   *  but validate() denies amount > per_tx_cap (#5) long before
+   *  the approval check (#15), so no spend would ever queue — the
+   *  owner would believe large spends need approval when they do
+   *  not (lint APPROVAL_TIER_DEAD; the recommender never emits
+   *  one either). Unlike the recommender this does not silently
+   *  rewrite the owner's number to "0": it refuses and says why. */
   updateLimits({ perTxCapXlm, windowLimitXlm, maxTxsPerWindow,
                  expiresLedger, approvalThresholdXlm }) {
-    const u32 = (v) => StellarSdk.nativeToScVal(v, { type: "u32" });
+    const cap = toStroops(perTxCapXlm);
+    const limit = toStroops(windowLimitXlm);
+    const threshold = toStroops(approvalThresholdXlm);
+    if (cap <= 0n) {
+      throw new Error(
+        `perTxCapXlm must be positive (the contract rejects ` +
+        `per_tx_cap <= 0 with #10 INVALID_POLICY), got ${show(perTxCapXlm)}`);
+    }
+    if (limit < cap) {
+      throw new Error(
+        `windowLimitXlm (${fromStroops(limit)}) < perTxCapXlm ` +
+        `(${fromStroops(cap)}): the contract rejects ` +
+        `window_limit < per_tx_cap with #10 INVALID_POLICY`);
+    }
+    if (threshold > 0n && threshold >= cap) {
+      throw new Error(
+        `approvalThresholdXlm (${fromStroops(threshold)}) >= ` +
+        `perTxCapXlm (${fromStroops(cap)}): dead approval tier — ` +
+        `amounts above the threshold already deny #5 ` +
+        `PER_TX_CAP_EXCEEDED, so #15 APPROVAL_REQUIRED can never ` +
+        `fire and no spend will ever queue for approval; lower ` +
+        `approvalThresholdXlm below perTxCapXlm for a live tier, ` +
+        `or pass "0" to disable it explicitly`);
+    }
     return this.#call("update_limits", [
-      i128(toStroops(perTxCapXlm)), i128(toStroops(windowLimitXlm)),
-      u32(maxTxsPerWindow), u32(expiresLedger),
-      i128(toStroops(approvalThresholdXlm)),
+      i128(cap), i128(limit),
+      u32Arg("maxTxsPerWindow", maxTxsPerWindow),
+      u32Arg("expiresLedger", expiresLedger),
+      i128(threshold),
     ]);
   }
 
@@ -396,10 +461,10 @@ export class OwnerClient {
     return this.#call("set_merchant_cap", [addr(merchant), i128(toStroops(capXlm))]);
   }
   approveSpend(id) {
-    return this.#call("approve_spend", [StellarSdk.nativeToScVal(BigInt(id), { type: "u64" })]);
+    return this.#call("approve_spend", [requestIdArg(id)]);
   }
   rejectSpend(id) {
-    return this.#call("reject_spend", [StellarSdk.nativeToScVal(BigInt(id), { type: "u64" })]);
+    return this.#call("reject_spend", [requestIdArg(id)]);
   }
 
   /** Pending approval queue via simulation (no signing). */

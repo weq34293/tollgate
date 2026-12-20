@@ -90,6 +90,93 @@ test("OwnerClient maps every owner method to its contract call", async () => {
   await assert.rejects(async () => client.deposit("1.00000001"), /7 decimals/);
 });
 
+test("OwnerClient.updateLimits refuses a dead approval tier before sending", async () => {
+  // The contract accepts approval_threshold >= per_tx_cap silently
+  // (update_limits only rejects cap<=0 / window<cap / threshold<0),
+  // but validate() denies amount>cap (#5) long before the approval
+  // check (#15), so no spend ever queues: the owner believes large
+  // spends need approval and they do not. Lint warns
+  // (APPROVAL_TIER_DEAD) and the recommender never emits it; the
+  // owner write path must not put it on-chain either.
+  const calls = [];
+  const client = new OwnerClient({
+    contractId: "CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL",
+    ownerKeypair: StellarSdk.Keypair.random(),
+    invokeImpl: async (c) => { calls.push(c); return { ok: true, hash: "h" }; },
+  });
+  const base = { perTxCapXlm: "2", windowLimitXlm: "5",
+    maxTxsPerWindow: 20, expiresLedger: 999999 };
+  for (const approvalThresholdXlm of ["2", "3", "2.0000001"]) {
+    await assert.rejects(
+      async () => client.updateLimits({ ...base, approvalThresholdXlm }),
+      /approvalThresholdXlm.*never|dead/i,
+      `threshold ${approvalThresholdXlm} >= cap 2 must refuse`);
+  }
+  assert.equal(calls.length, 0, "nothing was sent");
+  // A live tier (below cap) and an explicitly disabled tier ("0")
+  // still go through unchanged.
+  await client.updateLimits({ ...base, approvalThresholdXlm: "1.9999999" });
+  await client.updateLimits({ ...base, approvalThresholdXlm: "0" });
+  assert.equal(calls.length, 2);
+  assert.equal(StellarSdk.scValToNative(calls[0].args[4]), 19999999n);
+  assert.equal(StellarSdk.scValToNative(calls[1].args[4]), 0n);
+});
+
+test("OwnerClient.updateLimits mirrors the #10 rules client-side with named errors", async () => {
+  const calls = [];
+  const client = new OwnerClient({
+    contractId: "CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL",
+    ownerKeypair: StellarSdk.Keypair.random(),
+    invokeImpl: async (c) => { calls.push(c); return { ok: true, hash: "h" }; },
+  });
+  const base = { perTxCapXlm: "2", windowLimitXlm: "5", maxTxsPerWindow: 20,
+    expiresLedger: 999999, approvalThresholdXlm: "1" };
+  await assert.rejects(async () => client.updateLimits(
+    { ...base, perTxCapXlm: "0" }), /perTxCapXlm/);
+  await assert.rejects(async () => client.updateLimits(
+    { ...base, windowLimitXlm: "1.9999999" }), /windowLimitXlm/);
+  // u32 fields: named field errors, not raw SDK/BigInt messages.
+  for (const [patch, field] of [
+    [{ maxTxsPerWindow: -1 }, /maxTxsPerWindow/],
+    [{ maxTxsPerWindow: 1.5 }, /maxTxsPerWindow/],
+    [{ maxTxsPerWindow: 4294967296 }, /maxTxsPerWindow/],
+    [{ expiresLedger: -5 }, /expiresLedger/],
+    [{ expiresLedger: "soon" }, /expiresLedger/],
+    [{ expiresLedger: 4294967296 }, /expiresLedger/],
+  ]) {
+    await assert.rejects(async () => client.updateLimits({ ...base, ...patch }),
+      field, JSON.stringify(patch));
+  }
+  assert.equal(calls.length, 0, "nothing was sent");
+  // Boundary values the contract accepts still pass: maxTxs 0 =
+  // unlimited, expiresLedger 0 = never expires, u32 max.
+  await client.updateLimits({ ...base, maxTxsPerWindow: 0, expiresLedger: 0 });
+  await client.updateLimits({ ...base, maxTxsPerWindow: 4294967295,
+    expiresLedger: 4294967295 });
+  assert.equal(calls.length, 2);
+});
+
+test("approve/reject spend id is validated as u64 with a named error", async () => {
+  const calls = [];
+  const client = new OwnerClient({
+    contractId: "CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL",
+    ownerKeypair: StellarSdk.Keypair.random(),
+    invokeImpl: async (c) => { calls.push(c); return { ok: true, hash: "h" }; },
+  });
+  for (const id of [1.5, -1, "abc", "", null, undefined, 2n ** 64n]) {
+    await assert.rejects(async () => client.approveSpend(id), /id/,
+      `approveSpend(${String(id)})`);
+    await assert.rejects(async () => client.rejectSpend(id), /id/,
+      `rejectSpend(${String(id)})`);
+  }
+  assert.equal(calls.length, 0, "nothing was sent");
+  await client.approveSpend(0);
+  await client.rejectSpend("7");
+  await client.approveSpend(2n ** 64n - 1n);
+  assert.equal(calls.length, 3);
+  assert.equal(StellarSdk.scValToNative(calls[2].args[0]), 2n ** 64n - 1n);
+});
+
 // ---- invokeContract submission/confirmation hardening ---------------------
 // Real diagnostic event from testnet (vault CCQMGGGO… denied #14 on-chain),
 // same fixture as test/indexer.test.js.

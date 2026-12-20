@@ -22,7 +22,7 @@ real limits, and an agent payments dashboard).
 
 ## Verify it in ~1-2 minutes (no keys, no Rust)
 
-**248 JS tests + 67 contract tests + 8 MCP tools**, a 5-vault fleet
+**251 JS tests + 67 contract tests + 8 MCP tools**, a 5-vault fleet
 live on Stellar testnet, and every claim below checkable from this
 repo. Requires **Node ≥ 22.12** (the Stellar SDK's floor;
 `node --version`). Only `npm ci` (npm registry) and the optional
@@ -34,7 +34,7 @@ offline, so a slow testnet can never block the proof.
 ```bash
 git clone https://github.com/weq34293/tollgate && cd tollgate
 npm ci                 # seconds (network: npm registry)
-npm test               # expect: tests 248, pass 248, fail 0 (~25 s)
+npm test               # expect: tests 251, pass 251, fail 0 (~25 s)
 npm run scenarios      # three owners replayed; final summary line
                        # starts "=> 5 allowed, 19 denied" and ends
                        # "spent 5 of 24 attempted" (~2 s)
@@ -342,7 +342,7 @@ npm run verify-live         # no keys/toolchain (Node >= 22.12): live fleet
                             # evidence txs + bogus-signer __check_auth
                             # probe when the evidence file exists. SKIP,
                             # never fake PASS
-npm test                    # 248 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report, submission/confirmation hardening, webhook delivery semantics, indexer partial-failure coverage, dashboard loopback bind, one shared exact amount parser (representation never changes a verdict), facilitator endpoint transport safety (https-only off loopback; apiKey + signed payload never cleartext)
+npm test                    # 251 JS tests: stroops, policy linter, policy diff, dashboard lint+diff preview, policy-layer adversarial fuzz, simulator+fuzz+contract-parity, recommender, indexer, notifier, TTL keeper, scenarios, buyer quickstart, MCP, native x402 auth entries + facilitator buyer path, audit report, submission/confirmation hardening, webhook delivery semantics, indexer partial-failure coverage, dashboard loopback bind, one shared exact amount parser (representation never changes a verdict), facilitator endpoint transport safety (https-only off loopback; apiKey + signed payload never cleartext)
 npm run ttl-keeper -- --check   # read-only storage-TTL report for the fleet
                             # (the $(stellar keys secret ...) lines below
                             # need the tollgate-owner/-agent identities the
@@ -471,7 +471,12 @@ TOLLGATE_NOTIFY_WEBHOOK=https://hooks.slack.com/… npm run notify -- --interval
   helpers, and `OwnerClient` — every owner method (deposit/withdraw,
   allowlist, limits, pause/revoke, rotation, caps, approve/reject)
   behind one object with the same typed-denial return shape, plus
-  `checkTtl` / `maintainTtl` storage-lifecycle methods.
+  `checkTtl` / `maintainTtl` storage-lifecycle methods. Owner writes
+  fail closed client-side: `updateLimits` mirrors the contract's #10
+  rules and refuses a dead approval tier (threshold >= perTxCap —
+  the contract accepts it silently, but #5 beats #15 so no spend
+  would ever queue) instead of putting a guard that cannot fire
+  on-chain.
 - `src/ttl.js` + `src/ttl-keeper.js` — storage-TTL lifecycle. The
   contract bumps TTLs on writes (~30 days, only once <1 day remains),
   so an idle vault still archives fail-closed. The keeper reads
