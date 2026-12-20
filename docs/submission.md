@@ -231,6 +231,17 @@ typed denial as `spend`, facilitator refusals a stage + reason, and
 an unknowable settle outcome is flagged `outcomeUnknown` instead of
 reading as a clean failure (blind retry could double-pay; the path
 is adversarially fuzzed against malformed facilitator responses).
+Adoption, cost, and mainnet gates are written down in
+docs/ADOPTION.md: the five-step path (offline quickstart/scenarios →
+lint/recommend/simulate the policy → deploy-vault → VaultClient/MCP/
+payViaFacilitator → dashboard/notify/report/ttl-keeper), what it costs
+today (vault funding is the budget, not a fee; Stellar tx fees by the
+submitter or a sponsoring facilitator; Tollgate charges nothing — no
+hosted service, no fee switch in the contract), the pricing hypothesis
+(open self-hostable core, chargeable hosted console/notifier/keeper
+per vault — explicitly unvalidated, zero willingness-to-pay evidence),
+and the mainnet gates in order (external audit, mainnet facilitator
+behavior, Circle USDC config, owner-key custody, ops burden).
 The same policy JSON then deploys as the buyer's own vault
 (`npm run deploy-vault -- policy.json --token C… --source
 my-owner --fund 20`): lint-gated, dry-run by default printing the

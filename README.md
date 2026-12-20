@@ -95,6 +95,12 @@ in `test/scenarios.test.js`):
    it controls to the same traffic; an agent-side JS guard loses
    everything the moment the agent (or its key) stops cooperating.
 
+Who adopts this, in what order, what it costs today (vault funding is
+the budget, not a fee; Tollgate charges nothing — no hosted service, no
+fee switch), the unvalidated hosted-console pricing hypothesis, and the
+mainnet readiness gates (external audit first): [docs/ADOPTION.md](docs/ADOPTION.md).
+Zero external users today; that page says so in its first paragraph.
+
 ## Integrate in an agent (10 lines)
 
 Try the buyer loop first with no keys and no chain:
