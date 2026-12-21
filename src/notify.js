@@ -77,11 +77,23 @@ export function parseVaultList(value) {
 // carry secret tokens.
 export const VAULT_ID_RE = /^C[A-Z2-7]{55}$/;
 
+const LOOPBACK_HOST = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
+
 function assertWebhookUrl(url, label) {
   let parsed;
   try { parsed = new URL(url); } catch { parsed = null; }
   if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
     throw new Error(`${label} must be an http(s) URL (value not echoed: webhook URLs are secret)`);
+  }
+  // The URL itself is the credential (Slack/Discord tokens ride in
+  // the path) and the payload names vault/merchant/amount, so the
+  // facilitator endpoint's transport rule applies here too: https
+  // required, plaintext http only to a loopback receiver/mock.
+  if (parsed.protocol === "http:" && !LOOPBACK_HOST.test(parsed.hostname)) {
+    throw new Error(
+      `${label} must be https (http is only allowed for a loopback webhook): ` +
+      `the secret webhook URL and approval payload must never travel in cleartext ` +
+      `(value not echoed)`);
   }
   return url;
 }
@@ -584,6 +596,7 @@ export async function deliverWebhook(url, notification, {
   fetchFn = fetch, retries = 3, delayMs = 500, timeoutMs = 10_000,
   webhookFormat = null, sleepFn = sleep,
 } = {}) {
+  assertWebhookUrl(url, "webhookUrl");
   const format = detectWebhookFormat(url, webhookFormat);
   const payload = formatWebhookPayload(notification, format);
   const eventId = notificationEventId(notification);

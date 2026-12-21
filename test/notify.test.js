@@ -801,3 +801,33 @@ test("deliverWebhook: stable idempotency/event id across retries, per event", as
   });
   assert.equal(r2.eventId, `tollgate:${VAULT}:requested:8`);
 });
+
+test("webhook transport safety: plaintext http off loopback is refused everywhere, loopback http stays legal", async () => {
+  // Webhook URLs carry secret tokens (Slack/Discord) and the payload
+  // names vault/merchant/amount — the same cleartext rule the
+  // facilitator endpoint already enforces. Every config path and the
+  // delivery entry itself must refuse http to a non-loopback host,
+  // without echoing the secret URL in the error.
+  const secret = "http://hooks.example.com/services/T000/B000/secret-token";
+  for (const fn of [
+    () => parseWebhookMap(`${VAULT}=${secret}`),
+    () => normalizeWebhookByVault({ [VAULT]: secret }),
+    () => parseArgs(["--webhook", secret]),
+  ]) {
+    assert.throws(fn, (e) => /https/.test(e.message) && !e.message.includes("secret-token"));
+  }
+  let fetched = 0;
+  await assert.rejects(
+    deliverWebhook(secret, sampleNotification(), {
+      fetchFn: async () => { fetched++; return { ok: true, status: 200, text: async () => "" }; },
+    }),
+    (e) => /https/.test(e.message) && !e.message.includes("secret-token"));
+  assert.equal(fetched, 0, "refused before any POST");
+  // Loopback http (local receiver/mock) and https anywhere stay legal.
+  assert.equal(parseWebhookMap(`${VAULT}=http://127.0.0.1:9999/hook`)[VAULT],
+    "http://127.0.0.1:9999/hook");
+  assert.equal(parseWebhookMap(`${VAULT}=http://localhost:9999/hook`)[VAULT],
+    "http://localhost:9999/hook");
+  assert.equal(parseWebhookMap(`${VAULT}=https://hooks.slack.com/services/T/B/x`)[VAULT],
+    "https://hooks.slack.com/services/T/B/x");
+});
