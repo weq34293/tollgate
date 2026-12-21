@@ -90,8 +90,11 @@ export declare function extractContractErrorCode(
 
 /** Simulate, sign, submit and confirm one contract call. Policy
  *  denials return {ok:false, denied}; submission ambiguity throws
- *  an Error carrying code/hash (TRY_AGAIN_LATER retryable,
- *  TX_UNCONFIRMED check-before-retrying). */
+ *  an Error carrying code/hash (TRY_AGAIN_LATER and TX_BAD_SEQ
+ *  retryable, TX_UNCONFIRMED check-before-retrying). Same-signer
+ *  invokes serialize in-process so parallel spends cannot build
+ *  txs on the same account sequence; different signers run in
+ *  parallel. */
 export declare function invokeContract(opts: {
   contractId: string;
   method: string;

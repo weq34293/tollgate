@@ -275,3 +275,81 @@ test("unconfirmed tx throws TX_UNCONFIRMED with hash and a do-not-blind-retry wa
     && /before retrying/.test(e.message) && /RPC 503/.test(e.message));
   assert.equal(rpcImpl.calls.get.length, 5);
 });
+
+test("parallel invokes from one signer serialize on sequence; another signer is not blocked", async () => {
+  // Chain truth the mock encodes: the account sequence only moves
+  // when a tx lands, so two invokes that both read the account
+  // before either lands build txs with the SAME sequence and at
+  // most one can ever land — the other dies tx_bad_seq even though
+  // the policy would have allowed both (agent frameworks fire
+  // parallel tool calls; the chain serializes the budget, the
+  // client must serialize its own sequence).
+  const signer = StellarSdk.Keypair.random();
+  const other = StellarSdk.Keypair.random();
+  const landed = new Map(); // pub -> landed count
+  const sentSeqs = [];
+  const sourceByHash = new Map();
+  let releaseFirst;
+  const gate = new Promise((r) => { releaseFirst = r; });
+  let gated = true;
+  const rpcImpl = {
+    async getAccount(pub) {
+      return new StellarSdk.Account(pub, String(7 + (landed.get(pub) ?? 0)));
+    },
+    async simulateTransaction() {
+      return {
+        _parsed: true, minResourceFee: "1000",
+        result: { auth: [], retval: StellarSdk.nativeToScVal(0n, { type: "i128" }) },
+        transactionData: new StellarSdk.SorobanDataBuilder().setResourceFee(1000),
+      };
+    },
+    async sendTransaction(tx) {
+      sentSeqs.push([tx.source, tx.sequence]);
+      const hash = Buffer.from(tx.hash()).toString("hex");
+      sourceByHash.set(hash, tx.source);
+      return { status: "PENDING", hash };
+    },
+    async getTransaction(hash) {
+      if (gated) { gated = false; await gate; }
+      const src = sourceByHash.get(hash);
+      landed.set(src, (landed.get(src) ?? 0) + 1);
+      return { status: "SUCCESS", ledger: 6300004,
+        returnValue: StellarSdk.nativeToScVal(0n, { type: "i128" }) };
+    },
+  };
+  const p1 = invokeSpend(rpcImpl, { signer });
+  const p2 = invokeSpend(rpcImpl, { signer });
+  // A different signer must not wait behind signer's gated poll.
+  const rOther = await invokeSpend(rpcImpl, { signer: other });
+  assert.equal(rOther.ok, true);
+  releaseFirst();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, true);
+  const mine = sentSeqs.filter(([src]) => src === signer.publicKey())
+    .map(([, seq]) => seq);
+  // Serialized: the second invoke reads the account only after
+  // the first landed, so it builds on the next sequence.
+  assert.deepEqual(mine, ["8", "9"]);
+});
+
+test("tx_bad_seq at send is named TX_BAD_SEQ retryable, not a generic SEND_FAILED", async () => {
+  // Cross-process same key (or an external tx) consumed the
+  // sequence first: this envelope was never accepted and will not
+  // land, so resubmitting a fresh tx is safe — the error must say
+  // so instead of dumping raw result JSON as SEND_FAILED.
+  const errorResult = new StellarSdk.xdr.TransactionResult({
+    feeCharged: 100n,
+    result: StellarSdk.xdr.TransactionResultResult.txBadSeq(),
+    ext: StellarSdk.xdr.TransactionResultExt.v0(),
+  });
+  const rpcImpl = mockRpc({
+    send: async (tx) => ({ status: "ERROR",
+      hash: Buffer.from(tx.hash()).toString("hex"), errorResult }),
+    get: async () => ({ status: "NOT_FOUND" }),
+  });
+  await assert.rejects(() => invokeSpend(rpcImpl), (e) =>
+    e.code === "TX_BAD_SEQ" && e.retryable === true
+    && /^[0-9a-f]{64}$/.test(e.hash) && /safe to resubmit/.test(e.message));
+  assert.equal(rpcImpl.calls.get.length, 0);
+});

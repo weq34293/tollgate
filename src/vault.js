@@ -93,6 +93,15 @@ function deniedFromDiagnostics(events, contractId) {
     : { errorCode: n, code: "UNKNOWN", message: `contract error #${n}` };
 }
 
+/** sendTransaction ERROR carrying tx_bad_seq, in whichever shape
+ *  the RPC/SDK handed it back (parsed errorResult XDR object, its
+ *  JSON form, or a plain string). */
+function isTxBadSeq(sent) {
+  if (sent?.errorResult?.result?.type === "txBadSeq") return true;
+  return /tx_bad_seq|txBadSeq/.test(
+    JSON.stringify(sent?.errorResult ?? sent?.errorResultXdr ?? ""));
+}
+
 function submitError(code, hash, message, extra = {}) {
   return Object.assign(new Error(message), { code, hash, ...extra });
 }
@@ -115,8 +124,40 @@ function submitError(code, hash, message, extra = {}) {
  *   - transient getTransaction errors during polling are tolerated
  *     until the deadline; only then {code:"TX_UNCONFIRMED", hash}
  *     with a check-the-hash-before-retrying warning.
+ *   - tx_bad_seq at send (another process/client with the same key
+ *     consumed the sequence first): this envelope was never
+ *     accepted and will not land, so {code:"TX_BAD_SEQ",
+ *     retryable:true, hash} — safe to resubmit a fresh tx.
+ *  Same-signer invokes serialize in-process (see the queue below):
+ *  two parallel spends from one VaultClient would otherwise both
+ *  read the same account sequence, build txs with it, and at most
+ *  one could land — the other dying tx_bad_seq despite the policy
+ *  allowing both. Different signers still run in parallel.
  *  rpcImpl/sleepImpl/poll budget are injectable for tests. */
-export async function invokeContract({ contractId, method, args, signer,
+export function invokeContract(opts) {
+  const key = opts?.signer?.publicKey?.() ?? null;
+  if (!key) return invokeContractOnce(opts);
+  const prev = signerQueues.get(key) ?? Promise.resolve();
+  // Chain on settle either way: one failed invoke must not poison
+  // the queue for every later spend from this signer.
+  const run = prev.then(
+    () => invokeContractOnce(opts),
+    () => invokeContractOnce(opts));
+  signerQueues.set(key, run);
+  const cleanup = () => {
+    if (signerQueues.get(key) === run) signerQueues.delete(key);
+  };
+  run.then(cleanup, cleanup);
+  return run;
+}
+
+// Per-signer submission queue (in-process only: a second process
+// sharing the key can still race the sequence, which is what the
+// TX_BAD_SEQ retryable error above is for). The tail promise is
+// the only state; entries delete themselves when drained.
+const signerQueues = new Map();
+
+async function invokeContractOnce({ contractId, method, args, signer,
     rpcImpl = rpc, sleepImpl = (ms) => new Promise((r) => setTimeout(r, ms)),
     pollAttempts = 30, pollIntervalMs = 2000 }) {
   const account = await rpcImpl.getAccount(signer.publicKey());
@@ -151,6 +192,13 @@ export async function invokeContract({ contractId, method, args, signer,
       { retryable: true });
   }
   if (sent.status === "ERROR") {
+    if (isTxBadSeq(sent)) {
+      throw submitError("TX_BAD_SEQ", hash,
+        `RPC rejected the tx (tx_bad_seq): the signer sequence moved `
+        + `before this envelope landed, so it was not accepted and `
+        + `will not land; safe to resubmit a fresh tx: ${hash}`,
+        { retryable: true });
+    }
     const denied = deniedFromDiagnostics(
         sent.diagnosticEvents ?? sent.diagnosticEventsXdr, contractId)
       ?? parseContractError(JSON.stringify(sent.errorResult ?? sent));
