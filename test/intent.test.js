@@ -144,3 +144,75 @@ test("withIntentGate: intent denial never reaches the spend gate", async () => {
   assert.deepEqual(ok, { ok: true, proof: "p" });
   assert.equal(calls, 1);
 });
+
+// Adversarial audit 2026-12-21: host normalization, port binding,
+// category unicode normalization, resourceUrl typing, dead keys.
+test("trailing-dot resource host is the same host, not a lookalike", () => {
+  assert.equal(checkIntent(POLICY, pay({ intent: {
+    category: "data-api",
+    resourceUrl: "https://api.example.com./v1/rows" } })).ok, true);
+  // Owner may also declare it with the dot; both normalize alike.
+  const dotted = { merchants: { GDATA: { category: "data-api",
+    hosts: ["api.example.com."] } } };
+  assert.equal(checkIntent(dotted, pay()).ok, true);
+});
+
+test("declared host binds the port: undeclared port is a different service", () => {
+  for (const u of ["https://api.example.com:8443/v1",
+                   "https://api.example.com:0/v1"])
+    assert.equal(checkIntent(POLICY, pay({ intent: {
+      category: "data-api", resourceUrl: u } })).denied?.code,
+      "INTENT_HOST_MISMATCH", u);
+  // Explicit default port is the same service.
+  assert.equal(checkIntent(POLICY, pay({ intent: {
+    category: "data-api",
+    resourceUrl: "https://api.example.com:443/v1" } })).ok, true);
+  // Owner can declare a non-default port explicitly.
+  const ported = { merchants: { GDATA: { category: "data-api",
+    hosts: ["api.example.com:8443"] } } };
+  assert.equal(checkIntent(ported, pay({ intent: {
+    category: "data-api",
+    resourceUrl: "https://api.example.com:8443/v1" } })).ok, true);
+  assert.equal(checkIntent(ported, pay()).denied?.code,
+    "INTENT_HOST_MISMATCH");
+});
+
+test("IDN hosts: owner declares unicode or punycode, both bind", () => {
+  const uni = { merchants: { GDATA: { category: "data-api",
+    hosts: ["βητα.example"] } } };
+  const puny = { merchants: { GDATA: { category: "data-api",
+    hosts: ["xn--mxabp6c.example"] } } };
+  for (const p of [uni, puny])
+    for (const u of ["https://βητα.example/v1",
+                     "https://xn--mxabp6c.example/v1"])
+      assert.equal(checkIntent(p, pay({ intent: {
+        category: "data-api", resourceUrl: u } })).ok, true, u);
+});
+
+test("category unicode normalization: composed equals decomposed", () => {
+  const p = { merchants: { GDATA: { category: "café" } } };
+  assert.equal(checkIntent(p, { to: "GDATA", amount: "0.2",
+    intent: { category: "café" } }).ok, true);
+  // Homoglyphs still mismatch after normalization.
+  assert.equal(checkIntent(POLICY, pay({ intent: {
+    category: "dаta-api",
+    resourceUrl: "https://api.example.com/v1" } })).denied?.code,
+    "INTENT_CATEGORY_MISMATCH");
+});
+
+test("resourceUrl must be a string on every path, never coerced", () => {
+  for (const bad of [["https://api.example.com/v1"],
+                     { toString: () => "https://api.example.com/v1" },
+                     42, null])
+    assert.equal(checkIntent(POLICY, pay({ intent: {
+      category: "data-api", resourceUrl: bad } })).denied?.code,
+      "INTENT_HOST_MISMATCH", String(bad));
+});
+
+test("whitespace-padded merchant key throws named, not a dead guard", () => {
+  assert.throws(() => checkIntent(
+    { merchants: { " GDATA ": { category: "x" } } }, pay()),
+    /merchants/);
+  assert.throws(() => checkIntent(
+    { merchants: { "": { category: "x" } } }, pay()), /merchants/);
+});

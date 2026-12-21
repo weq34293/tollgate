@@ -57,7 +57,33 @@ function rejectUnknown(obj, allowed, path) {
 function normCategory(value, path) {
   if (typeof value !== "string" || value.trim() === "")
     throw new Error(`${path} must be a non-empty category string`);
-  return value.trim().toLowerCase();
+  // NFC so composed and decomposed spellings of the same category
+  // bind alike; homoglyphs still differ and mismatch.
+  return value.trim().normalize("NFC").toLowerCase();
+}
+
+const HOST_LABELS =
+  /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+
+// Normalize one owner-declared host to "hostname" or
+// "hostname:port": IDN unicode and punycode spellings bind alike
+// (URL parser punycodes), a trailing root dot is the same host,
+// and a declared port binds exactly — no port declared means the
+// https default, so a quote pointing at api.example.com:8443 is a
+// different service than the owner funded, not the same host.
+function normDeclaredHost(h, path) {
+  let url = null;
+  if (typeof h === "string" && h.trim() !== "" &&
+      !/[\s/?#@\\]/.test(h.trim())) {
+    try { url = new URL(`https://${h.trim()}`); } catch { url = null; }
+  }
+  const hostname = url?.hostname.replace(/\.$/, "") ?? "";
+  if (!url || url.username || url.password ||
+      !HOST_LABELS.test(hostname))
+    throw new Error(`${path} entry ${JSON.stringify(h)} ` +
+      "is not a bare hostname (no scheme, path, or credentials; " +
+      "an explicit :port is allowed and binds exactly)");
+  return url.port ? `${hostname}:${url.port}` : hostname;
 }
 
 // Validate + normalize the owner policy once per call (policies are
@@ -77,6 +103,14 @@ function normalizePolicy(policy) {
     throw new Error("intentPolicy.requireIntent must be a boolean");
   const out = new Map();
   for (const [addr, decl] of Object.entries(merchants)) {
+    // A padded/empty key can never equal a payment's merchant:
+    // name it at wiring instead of leaving a silently dead guard
+    // that denies every payment as undeclared.
+    if (addr === "" || addr !== addr.trim())
+      throw new Error(
+        `intentPolicy.merchants key ${JSON.stringify(addr)} is ` +
+        "empty or whitespace-padded and can never match a " +
+        "payment merchant — refusing a dead guard");
     const path = `intentPolicy.merchants.${addr}`;
     if (!decl || typeof decl !== "object" || Array.isArray(decl))
       throw new Error(`${path} must be an object {category, ...}`);
@@ -96,14 +130,8 @@ function normalizePolicy(policy) {
       if (!Array.isArray(decl.hosts) || decl.hosts.length === 0)
         throw new Error(`${path}.hosts must be a non-empty array ` +
           "of bare hostnames");
-      hosts = decl.hosts.map((h) => {
-        if (typeof h !== "string" ||
-            !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i
-              .test(h.trim()))
-          throw new Error(`${path}.hosts entry ${JSON.stringify(h)} ` +
-            "is not a bare hostname (no scheme, port, or path)");
-        return h.trim().toLowerCase();
-      });
+      hosts = decl.hosts.map((h) =>
+        normDeclaredHost(h, `${path}.hosts`));
     }
     out.set(addr, { category, maxStroops, hosts });
   }
@@ -209,11 +237,19 @@ export function checkIntent(intentPolicy, payment) {
 
   if (decl.hosts !== null) {
     let host = null;
+    // String only, never coerced: an array/object with a helpful
+    // toString must not pass here while the MCP boundary rejects
+    // the same intent — one verdict on every path. The port binds
+    // too (explicit :443 normalizes away in the URL parser), and
+    // a trailing root dot is the same host.
     try {
+      if (typeof intent.resourceUrl !== "string")
+        throw new Error("resourceUrl is not a string");
       const url = new URL(intent.resourceUrl);
       if (url.protocol === "https:" && !url.username &&
           !url.password)
-        host = url.hostname.toLowerCase();
+        host = url.hostname.replace(/\.$/, "") +
+          (url.port ? `:${url.port}` : "");
     } catch { host = null; }
     if (host === null || !decl.hosts.includes(host))
       return deny("INTENT_HOST_MISMATCH",
