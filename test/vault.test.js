@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { toStroops, fromStroops, DENY_REASONS, OwnerClient, invokeContract } from "../src/vault.js";
+import { toStroops, fromStroops, DENY_REASONS, OwnerClient, VaultClient, invokeContract } from "../src/vault.js";
+import { vaultFromEnv } from "../src/mcp.js";
 import { parseStroops } from "../src/lint.js";
 test("stroops conversion is exact", () => {
   assert.equal(toStroops("1.5"), 15000000n);
@@ -352,4 +353,79 @@ test("tx_bad_seq at send is named TX_BAD_SEQ retryable, not a generic SEND_FAILE
     e.code === "TX_BAD_SEQ" && e.retryable === true
     && /^[0-9a-f]{64}$/.test(e.hash) && /safe to resubmit/.test(e.message));
   assert.equal(rpcImpl.calls.get.length, 0);
+});
+
+test("bring your own RPC: rpcUrl/rpcImpl route every client path, junk fails named", async () => {
+  // The public testnet RPC is rate-limited (indexer scans take ~1 min
+  // against its getEvents limits); an adopter with their own RPC
+  // provider had no way to point the spend path at it — rpcUrl was
+  // silently ignored by both clients and TOLLGATE_RPC_URL by MCP, so
+  // spends kept going to the public endpoint the operator thought
+  // they had replaced. A silently ignored transport config is the
+  // same failure class as a silently ignored guard.
+  const cid = "CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL";
+  const agent = StellarSdk.Keypair.random();
+  const merchant = StellarSdk.Keypair.random().publicKey();
+  // Fake RPC recording which methods the client actually routed here.
+  const routed = [];
+  const fakeRpc = {
+    async getAccount(pub) { routed.push("getAccount"); return new StellarSdk.Account(pub, "7"); },
+    async simulateTransaction(tx) {
+      routed.push("simulate");
+      const op = tx.operations[0];
+      const retval = op.func?.invokeContract?.functionName?.toString() === "get_pending"
+        ? StellarSdk.xdr.ScVal.scvVec([])
+        : StellarSdk.nativeToScVal(0n, { type: "i128" });
+      return { _parsed: true, minResourceFee: "1000",
+        result: { auth: [], retval },
+        transactionData: new StellarSdk.SorobanDataBuilder().setResourceFee(1000) };
+    },
+    async sendTransaction(tx) {
+      routed.push("send");
+      return { status: "PENDING", hash: Buffer.from(tx.hash()).toString("hex") };
+    },
+    async getTransaction() { routed.push("getTx"); return { status: "SUCCESS", ledger: 42 }; },
+  };
+  const vault = new VaultClient({ contractId: cid, agentKeypair: agent, rpcImpl: fakeRpc });
+  assert.equal((await vault.checkSpend({ to: merchant, amountXlm: "1" })).ok, true);
+  assert.equal((await vault.spend({ to: merchant, amountXlm: "1" })).ok, true);
+  assert.deepEqual(await vault.getPending(), []);
+  assert.ok(routed.includes("send"), "spend routed through the supplied RPC");
+  const owner = new OwnerClient({ contractId: cid, ownerKeypair: agent, rpcImpl: fakeRpc });
+  routed.length = 0;
+  assert.equal((await owner.deposit("1")).ok, true);
+  assert.ok(routed.includes("send"), "owner write routed through the supplied RPC");
+  // rpcUrl: https anywhere, http only loopback (local node/mock);
+  // plaintext remote would let a MITM fake simulations/confirmations
+  // for signed spends. Errors never echo the URL (provider keys ride
+  // in the path/query).
+  const https = new VaultClient({ contractId: cid, agentKeypair: agent,
+    rpcUrl: "https://rpc.example.com/provider-key-123" });
+  assert.equal(https.rpcUrl, "https://rpc.example.com/provider-key-123");
+  const loop = new VaultClient({ contractId: cid, agentKeypair: agent,
+    rpcUrl: "http://127.0.0.1:8000" });
+  assert.equal(loop.rpcUrl, "http://127.0.0.1:8000");
+  for (const bad of ["http://rpc.example.com/provider-key-123", "not a url",
+                     "https://user:pass@rpc.example.com", "ftp://rpc.example.com", ""]) {
+    assert.throws(() => new VaultClient({ contractId: cid, agentKeypair: agent, rpcUrl: bad }),
+      (e) => /rpcUrl/.test(e.message) && !e.message.includes("provider-key-123"),
+      `rpcUrl ${JSON.stringify(bad)} must refuse named, value not echoed`);
+  }
+  // Ambiguous or malformed wiring fails at construction, not mid-spend.
+  assert.throws(() => new VaultClient({ contractId: cid, agentKeypair: agent,
+    rpcUrl: "https://rpc.example.com", rpcImpl: fakeRpc }), /rpcUrl.*rpcImpl|both/);
+  assert.throws(() => new VaultClient({ contractId: cid, agentKeypair: agent,
+    rpcImpl: {} }), /rpcImpl/);
+  assert.throws(() => new OwnerClient({ contractId: cid, ownerKeypair: agent,
+    rpcUrl: "https://rpc.example.com",
+    invokeImpl: async () => ({ ok: true }) }), /invokeImpl/);
+  // MCP: TOLLGATE_RPC_URL is wired and validated eagerly, named.
+  const mcpVault = vaultFromEnv({ TOLLGATE_VAULT: cid,
+    TOLLGATE_AGENT_PUBLIC: agent.publicKey(),
+    TOLLGATE_RPC_URL: " https://rpc.example.com/key " });
+  assert.equal(mcpVault.rpcUrl, "https://rpc.example.com/key");
+  assert.throws(() => vaultFromEnv({ TOLLGATE_VAULT: cid,
+    TOLLGATE_AGENT_PUBLIC: agent.publicKey(),
+    TOLLGATE_RPC_URL: "http://rpc.example.com/key" }),
+    (e) => /TOLLGATE_RPC_URL/.test(e.message) && !e.message.includes("/key"));
 });

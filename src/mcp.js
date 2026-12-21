@@ -30,6 +30,14 @@
 //                           JSON/policy refuses startup, named: a
 //                           guard the owner meant to wire must not
 //                           silently vanish.
+//   TOLLGATE_RPC_URL        optional own Soroban RPC endpoint
+//                           (https; http only loopback) instead of
+//                           the rate-limited public testnet RPC.
+//                           Validated eagerly, named, value never
+//                           echoed (provider keys ride in the
+//                           path/query); a junk/plaintext value
+//                           refuses startup instead of silently
+//                           spending through the public endpoint.
 // tollgate_lint, tollgate_diff, tollgate_simulate and
 // tollgate_recommend need
 // neither and work
@@ -38,7 +46,7 @@ import { createInterface } from "node:readline";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { VaultClient } from "./vault.js";
+import { VaultClient, assertRpcUrl } from "./vault.js";
 import { simulate } from "./simulate.js";
 import { recommendPolicy } from "./recommend.js";
 import { guardNoArgs } from "./no-args.js";
@@ -495,10 +503,20 @@ export function intentPolicyFromEnv(env = process.env) {
   return policy;
 }
 
+/** Own RPC endpoint from env, validated eagerly like the intent
+ *  policy: trimmed, empty-means-unset, https (http loopback only),
+ *  named TOLLGATE_RPC_URL, value never echoed. */
+export function rpcUrlFromEnv(env = process.env) {
+  const raw = env.TOLLGATE_RPC_URL?.trim() || null;
+  if (!raw) return undefined;
+  return assertRpcUrl(raw, "TOLLGATE_RPC_URL");
+}
+
 export function vaultFromEnv(env = process.env) {
   // Validated first: a malformed guard config is named as such even
   // when the vault config is also incomplete.
   const intentPolicy = intentPolicyFromEnv(env);
+  const rpcUrl = rpcUrlFromEnv(env);
   // Trimmed, empty-means-unset: a copy-pasted " C… " or a
   // comma-separated list (the notify/ttl-keeper shape) used to be
   // accepted verbatim and only blew up deep inside the SDK on the
@@ -538,7 +556,7 @@ export function vaultFromEnv(env = process.env) {
       "TOLLGATE_AGENT_PUBLIC does not match TOLLGATE_AGENT_SECRET; " +
       "unset one — public-only is read-only, secret is write mode");
   }
-  const vault = new VaultClient({ contractId, agentKeypair, intentPolicy });
+  const vault = new VaultClient({ contractId, agentKeypair, intentPolicy, rpcUrl });
   // Read-only mode: check_spend/pending only simulate, so a public
   // key suffices — judges can probe the live vault with no secret.
   vault.readOnly = !secret;
@@ -789,9 +807,11 @@ if (isMain) {
   guardNoArgs("usage: tollgate-mcp  (no arguments; MCP stdio server, " +
     "env: TOLLGATE_VAULT + TOLLGATE_AGENT_SECRET or " +
     "TOLLGATE_AGENT_PUBLIC for read-only; optional " +
-    "TOLLGATE_INTENT_POLICY JSON binds spend intent)");
+    "TOLLGATE_INTENT_POLICY JSON binds spend intent; optional " +
+    "TOLLGATE_RPC_URL own https RPC endpoint)");
   // Fail fast at startup: a malformed intent policy refuses to
   // serve at all instead of silently running unguarded.
   intentPolicyFromEnv(process.env);
+  rpcUrlFromEnv(process.env);
   serveStdio();
 }

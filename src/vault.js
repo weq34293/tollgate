@@ -12,6 +12,82 @@ export { toStroops, fromStroops } from "./amount.js";
 export const SOROBAN_RPC = SOROBAN_RPC_URL;
 export const rpc = new StellarSdk.rpc.Server(SOROBAN_RPC);
 
+// Bring your own RPC: the default above is the public testnet
+// endpoint, which is rate-limited (a fleet index scan takes ~1 min
+// against its getEvents limits). An adopter running an agent for
+// real points the clients at their own provider instead —
+// VaultClient/OwnerClient {rpcUrl} (or {rpcImpl} for a prebuilt
+// SDK Server / test double), MCP via TOLLGATE_RPC_URL. Before this,
+// rpcUrl was silently ignored by both clients and the env var by
+// MCP: spends kept going to the public endpoint the operator
+// thought they had replaced, the same silently-ignored-config
+// failure as a silently ignored guard. Transport rule matches the
+// facilitator/webhook rule: https anywhere, plaintext http only to
+// a loopback node/mock — a MITM on a plaintext route could fake
+// simulations and confirmations for signed spends. Errors never
+// echo the URL: provider API keys ride in its path/query.
+const LOOPBACK_HOST = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
+
+/** Validate an rpcUrl, return it trimmed. `label` names the
+ *  config surface in errors (rpcUrl / TOLLGATE_RPC_URL). */
+export function assertRpcUrl(rpcUrl, label = "rpcUrl") {
+  if (typeof rpcUrl !== "string" || !rpcUrl.trim()) {
+    throw new Error(`${label} must be a non-empty https RPC URL string`);
+  }
+  const trimmed = rpcUrl.trim();
+  let url;
+  try { url = new URL(trimmed); } catch {
+    throw new Error(
+      `${label} must be a valid https RPC URL (value not echoed: ` +
+      `provider keys ride in the path/query)`);
+  }
+  if (url.username || url.password || url.hash) {
+    throw new Error(
+      `${label} must not carry userinfo or a fragment (value not echoed)`);
+  }
+  if (url.protocol !== "https:"
+      && !(url.protocol === "http:" && LOOPBACK_HOST.test(url.hostname))) {
+    throw new Error(
+      `${label} must be https (http is only allowed for a loopback ` +
+      `RPC node): a plaintext route could fake simulations and ` +
+      `confirmations for signed spends (value not echoed)`);
+  }
+  return trimmed;
+}
+
+/** {rpcUrl?, rpcImpl?} -> {rpcImpl, rpcUrl|null}: both set is
+ *  ambiguous wiring and a malformed rpcImpl is a typo — both fail
+ *  named at construction, not mid-spend. Neither set keeps the
+ *  public testnet default exactly. */
+function resolveRpc({ rpcUrl, rpcImpl } = {}) {
+  if (rpcUrl !== undefined && rpcImpl !== undefined) {
+    throw new Error(
+      "pass rpcUrl or rpcImpl, not both: rpcUrl builds an SDK RPC " +
+      "server, rpcImpl is a prebuilt one — refusing to guess which " +
+      "endpoint spends should use");
+  }
+  if (rpcImpl !== undefined) {
+    for (const m of ["getAccount", "simulateTransaction",
+                     "sendTransaction", "getTransaction"]) {
+      if (typeof rpcImpl?.[m] !== "function") {
+        throw new Error(
+          `rpcImpl must be a Soroban RPC server (missing ${m}()); ` +
+          `pass rpcUrl for a plain endpoint URL instead`);
+      }
+    }
+    return { rpcImpl, rpcUrl: null };
+  }
+  if (rpcUrl !== undefined) {
+    const url = assertRpcUrl(rpcUrl);
+    return {
+      rpcImpl: new StellarSdk.rpc.Server(url,
+        url.startsWith("http:") ? { allowHttp: true } : undefined),
+      rpcUrl: url,
+    };
+  }
+  return { rpcImpl: rpc, rpcUrl: null };
+}
+
 export const DENY_REASONS = {
   1: { code: "REVOKED", message: "policy revoked by owner", fix: "stop spending; ask the owner for a new vault (agent rotation cannot un-revoke)" },
   2: { code: "PAUSED", message: "policy paused by owner", fix: "wait for the owner to unpause" },
@@ -275,12 +351,14 @@ function requestIdArg(id) {
  *  cannot be resurrected by rotating (#1 REVOKED). Rotating to the
  *  owner, token, or vault is #10 INVALID_POLICY. Returns the same
  *  shape as spend: {ok:true,hash,ledger} or {ok:false,denied:{...}}. */
-export async function rotateAgent({ contractId, ownerKeypair, newAgent }) {
+export async function rotateAgent({ contractId, ownerKeypair, newAgent,
+    rpcUrl, rpcImpl }) {
   return invoke({
     contractId,
     method: "rotate_agent",
     args: [addr(newAgent)],
     signer: ownerKeypair,
+    rpcImpl: resolveRpc({ rpcUrl, rpcImpl }).rpcImpl,
   });
 }
 
@@ -289,12 +367,14 @@ export async function rotateAgent({ contractId, ownerKeypair, newAgent }) {
  *  eat the whole window. Spends already made this window count
  *  against a newly set/lowered cap. Cap on the agent/owner/vault/
  *  token is #13 SELF_DEALING. Same return shape as rotateAgent. */
-export async function setMerchantCap({ contractId, ownerKeypair, merchant, capXlm }) {
+export async function setMerchantCap({ contractId, ownerKeypair, merchant, capXlm,
+    rpcUrl, rpcImpl }) {
   return invoke({
     contractId,
     method: "set_merchant_cap",
     args: [addr(merchant), i128(toStroops(capXlm))],
     signer: ownerKeypair,
+    rpcImpl: resolveRpc({ rpcUrl, rpcImpl }).rpcImpl,
   });
 }
 
@@ -303,8 +383,10 @@ export async function setMerchantCap({ contractId, ownerKeypair, merchant, capXl
  *  Throws on vaults deployed before merchant caps existed (no such
  *  method) — callers indexing old vaults should catch and treat as
  *  no caps. sourceAccount is any funded public key for the sim tx. */
-export async function getMerchantCap({ contractId, merchant, sourceAccount }) {
-  const account = await rpc.getAccount(sourceAccount);
+export async function getMerchantCap({ contractId, merchant, sourceAccount,
+    rpcUrl, rpcImpl }) {
+  const server = resolveRpc({ rpcUrl, rpcImpl }).rpcImpl;
+  const account = await server.getAccount(sourceAccount);
   const contract = new StellarSdk.Contract(contractId);
   const tx = new StellarSdk.TransactionBuilder(account, {
     fee: StellarSdk.BASE_FEE,
@@ -313,7 +395,7 @@ export async function getMerchantCap({ contractId, merchant, sourceAccount }) {
     .addOperation(contract.call("get_merchant_cap", addr(merchant)))
     .setTimeout(60)
     .build();
-  const sim = await rpc.simulateTransaction(tx);
+  const sim = await server.simulateTransaction(tx);
   if (StellarSdk.rpc.Api.isSimulationError(sim)) {
     throw new Error(`simulation failed: ${sim.error}`);
   }
@@ -326,21 +408,25 @@ export async function getMerchantCap({ contractId, merchant, sourceAccount }) {
  *  denial (budget eaten, merchant removed, paused, revoked #1,
  *  expired #17, unknown id #16) leaves the request queued. Same
  *  return shape as spend. */
-export async function approveSpend({ contractId, ownerKeypair, id }) {
+export async function approveSpend({ contractId, ownerKeypair, id,
+    rpcUrl, rpcImpl }) {
   return invoke({
     contractId, method: "approve_spend",
     args: [requestIdArg(id)],
     signer: ownerKeypair,
+    rpcImpl: resolveRpc({ rpcUrl, rpcImpl }).rpcImpl,
   });
 }
 
 /** Owner rejects a queued request (reject_spend): removed, no money
  *  moves. Works while paused/revoked/expired (cleanup). */
-export async function rejectSpend({ contractId, ownerKeypair, id }) {
+export async function rejectSpend({ contractId, ownerKeypair, id,
+    rpcUrl, rpcImpl }) {
   return invoke({
     contractId, method: "reject_spend",
     args: [requestIdArg(id)],
     signer: ownerKeypair,
+    rpcImpl: resolveRpc({ rpcUrl, rpcImpl }).rpcImpl,
   });
 }
 
@@ -349,13 +435,14 @@ export async function rejectSpend({ contractId, ownerKeypair, id }) {
  *  expiresLedger}], oldest first. Throws on vaults deployed before
  *  approvals existed (no get_pending) — callers indexing old vaults
  *  should catch and treat as an empty queue. */
-export async function getPending({ contractId, sourceAccount }) {
-  const account = await rpc.getAccount(sourceAccount);
+export async function getPending({ contractId, sourceAccount, rpcUrl, rpcImpl }) {
+  const server = resolveRpc({ rpcUrl, rpcImpl }).rpcImpl;
+  const account = await server.getAccount(sourceAccount);
   const tx = new StellarSdk.TransactionBuilder(account, {
     fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET,
   }).addOperation(new StellarSdk.Contract(contractId).call("get_pending"))
     .setTimeout(60).build();
-  const sim = await rpc.simulateTransaction(tx);
+  const sim = await server.simulateTransaction(tx);
   if (StellarSdk.rpc.Api.isSimulationError(sim)) {
     throw new Error(`simulation failed: ${sim.error}`);
   }
@@ -374,11 +461,16 @@ export class VaultClient {
    *  {ok:false, denied:{code:"INTENT_*",message,fix}} on mismatch.
    *  Malformed policy throws named here, at wiring time. Omit for
    *  the old behavior exactly. */
-  constructor({ contractId, agentKeypair, intentPolicy }) {
+  constructor({ contractId, agentKeypair, intentPolicy, rpcUrl, rpcImpl }) {
     this.contractId = contractId;
     this.agentKeypair = agentKeypair;
     if (intentPolicy !== undefined) validateIntentPolicy(intentPolicy);
     this.intentPolicy = intentPolicy;
+    // rpcUrl/rpcImpl: bring your own RPC (see resolveRpc); neither
+    // keeps the public testnet default. Validated here, at wiring
+    // time, so a plaintext/junk endpoint refuses before any spend.
+    ({ rpcImpl: this.rpcImpl, rpcUrl: this.rpcUrl } =
+      resolveRpc({ rpcUrl, rpcImpl }));
   }
 
   // Intent gate shared by the three spend entry points. Returns a
@@ -406,6 +498,7 @@ export class VaultClient {
       method: "spend",
       args: [addr(to), i128(toStroops(amountXlm))],
       signer: this.agentKeypair,
+      rpcImpl: this.rpcImpl,
     });
   }
 
@@ -413,7 +506,7 @@ export class VaultClient {
   async checkSpend({ to, amountXlm, intent }) {
     const denied = this.#intentGate(to, amountXlm, intent);
     if (denied) return denied;
-    const account = await rpc.getAccount(this.agentKeypair.publicKey());
+    const account = await this.rpcImpl.getAccount(this.agentKeypair.publicKey());
     const contract = new StellarSdk.Contract(this.contractId);
     const tx = new StellarSdk.TransactionBuilder(account, {
       fee: StellarSdk.BASE_FEE,
@@ -422,7 +515,7 @@ export class VaultClient {
       .addOperation(contract.call("check_spend", addr(to), i128(toStroops(amountXlm))))
       .setTimeout(60)
       .build();
-    const sim = await rpc.simulateTransaction(tx);
+    const sim = await this.rpcImpl.simulateTransaction(tx);
     if (StellarSdk.rpc.Api.isSimulationError(sim)) {
       const denied = parseContractError(sim.error);
       if (denied) return { ok: false, denied };
@@ -444,6 +537,7 @@ export class VaultClient {
       method: "request_spend",
       args: [addr(to), i128(toStroops(amountXlm))],
       signer: this.agentKeypair,
+      rpcImpl: this.rpcImpl,
     });
     if (r.ok) r.requestId = Number(StellarSdk.scValToNative(r.returnValue));
     return r;
@@ -454,6 +548,7 @@ export class VaultClient {
     return getPending({
       contractId: this.contractId,
       sourceAccount: this.agentKeypair.publicKey(),
+      rpcImpl: this.rpcImpl,
     });
   }
 }
@@ -471,10 +566,25 @@ export const explorerContract = (id) =>
  *  is a structured answer, never an exception. invokeImpl is
  *  injectable for tests. */
 export class OwnerClient {
-  constructor({ contractId, ownerKeypair, invokeImpl = invoke }) {
+  constructor({ contractId, ownerKeypair, invokeImpl, rpcUrl, rpcImpl }) {
     this.contractId = contractId;
     this.ownerKeypair = ownerKeypair;
-    this.invokeImpl = invokeImpl;
+    // invokeImpl replaces the whole submission path, so combining it
+    // with rpcUrl/rpcImpl is ambiguous: the operator would believe
+    // writes route to their RPC while the custom invoke decides.
+    // Refuse instead of guessing; a custom invoke can close over
+    // its own RPC.
+    if (invokeImpl !== undefined
+        && (rpcUrl !== undefined || rpcImpl !== undefined)) {
+      throw new Error(
+        "pass invokeImpl or rpcUrl/rpcImpl, not both: invokeImpl " +
+        "replaces the submission path and would silently override " +
+        "the RPC routing");
+    }
+    ({ rpcImpl: this.rpcImpl, rpcUrl: this.rpcUrl } =
+      resolveRpc({ rpcUrl, rpcImpl }));
+    this.invokeImpl = invokeImpl
+      ?? ((opts) => invoke({ ...opts, rpcImpl: this.rpcImpl }));
   }
 
   #call(method, args) {
@@ -565,6 +675,7 @@ export class OwnerClient {
     return getPending({
       contractId: this.contractId,
       sourceAccount: this.ownerKeypair.publicKey(),
+      rpcImpl: this.rpcImpl,
     });
   }
 
@@ -572,7 +683,7 @@ export class OwnerClient {
    *  code, allowlisted merchants' cap/window entries and the token
    *  balance, each ok/due/absent/archived-or-absent. See src/ttl.js. */
   checkTtl(opts = {}) {
-    return checkVaultTtl({ contractId: this.contractId, rpcImpl: rpc, ...opts });
+    return checkVaultTtl({ contractId: this.contractId, rpcImpl: this.rpcImpl, ...opts });
   }
 
   /** Keeper pass: restore archived critical entries, extend entries
@@ -582,7 +693,7 @@ export class OwnerClient {
   maintainTtl(opts = {}) {
     return maintainVaultTtl({
       contractId: this.contractId, signerKeypair: this.ownerKeypair,
-      rpcImpl: rpc, ...opts,
+      rpcImpl: this.rpcImpl, ...opts,
     });
   }
 }

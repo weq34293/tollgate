@@ -80,6 +80,12 @@ export declare function parseStroops(amount: string | number): bigint;
 /** Format stroops as a decimal string (lint/diff display form). */
 export declare function fmtStroops(stroops: bigint | number | string): string;
 
+/** Validate a bring-your-own-RPC endpoint: https anywhere, http
+ *  only loopback, no userinfo/fragment; returns it trimmed.
+ *  Errors name `label` and never echo the value (provider keys
+ *  ride in the path/query). */
+export declare function assertRpcUrl(rpcUrl: string, label?: string): string;
+
 export declare function explorerTx(hash: string): string;
 export declare function explorerContract(contractId: string): string;
 
@@ -114,10 +120,17 @@ export declare class VaultClient {
     contractId: string;
     agentKeypair: Keypair;
     intentPolicy?: IntentPolicy;
+    /** Own Soroban RPC endpoint (https; http loopback only)
+     *  instead of the rate-limited public testnet RPC. */
+    rpcUrl?: string;
+    /** Prebuilt RPC server; mutually exclusive with rpcUrl. */
+    rpcImpl?: unknown;
   });
   contractId: string;
   agentKeypair: Keypair;
   intentPolicy?: IntentPolicy;
+  rpcUrl: string | null;
+  rpcImpl: unknown;
   spend(opts: {
     to: string; amountXlm: string | number;
     intent?: { category: string; resourceUrl?: string };
@@ -138,9 +151,15 @@ export declare class OwnerClient {
     contractId: string;
     ownerKeypair: Keypair;
     invokeImpl?: typeof invokeContract;
+    /** Own RPC endpoint; mutually exclusive with invokeImpl
+     *  (which replaces the whole submission path) and rpcImpl. */
+    rpcUrl?: string;
+    rpcImpl?: unknown;
   });
   contractId: string;
   ownerKeypair: Keypair;
+  rpcUrl: string | null;
+  rpcImpl: unknown;
   deposit(amountXlm: string | number): Promise<InvokeResult>;
   withdraw(amountXlm: string | number): Promise<InvokeResult>;
   setAllowlist(merchants: string[]): Promise<InvokeResult>;
@@ -167,24 +186,30 @@ export declare class OwnerClient {
 
 export declare function rotateAgent(opts: {
   contractId: string; ownerKeypair: Keypair; newAgent: string;
+  rpcUrl?: string; rpcImpl?: unknown;
 }): Promise<InvokeResult>;
 export declare function setMerchantCap(opts: {
   contractId: string; ownerKeypair: Keypair;
   merchant: string; capXlm: string | number;
+  rpcUrl?: string; rpcImpl?: unknown;
 }): Promise<InvokeResult>;
 export declare function getMerchantCap(opts: {
   contractId: string; merchant: string; sourceAccount: string;
+  rpcUrl?: string; rpcImpl?: unknown;
 }): Promise<{ ok: true; capStroops: bigint; capXlm: string }>;
 export declare function approveSpend(opts: {
   contractId: string; ownerKeypair: Keypair;
   id: number | bigint | string;
+  rpcUrl?: string; rpcImpl?: unknown;
 }): Promise<InvokeResult>;
 export declare function rejectSpend(opts: {
   contractId: string; ownerKeypair: Keypair;
   id: number | bigint | string;
+  rpcUrl?: string; rpcImpl?: unknown;
 }): Promise<InvokeResult>;
 export declare function getPending(opts: {
   contractId: string; sourceAccount: string;
+  rpcUrl?: string; rpcImpl?: unknown;
 }): Promise<PendingRequest[]>;
 
 /** Offline policy backtest mirroring the contract's validate(). */
