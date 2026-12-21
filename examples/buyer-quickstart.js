@@ -13,7 +13,13 @@
 // Honest scope: this is an offline model of the buyer loop. Policy
 // verdicts come from src/simulate.js, which mirrors the deployed
 // contract's check order exactly (parity-tested), and the proof
-// token stands in for the on-chain spend tx hash. The live version
+// token stands in for the on-chain spend tx hash: the gate records
+// each allowed payment in a payment ledger (the chain stand-in) and
+// the merchant verifies the proof against that ledger — it must be
+// a recorded payment, bound to this resource's payTo/amount/asset,
+// and single-use. A forged, precomputed or cross-resource proof is
+// a 402, exactly as a merchant checking the tx on Horizon would
+// reject it live. The live version
 // of the same loop is demo/x402-merchant.js (real vault spend on
 // testnet, merchant verifies the tx); swapping this file's
 // `policyGate` for `VaultClient.spend` / `requestSpend` (README
@@ -21,9 +27,9 @@
 // the denial handling below is written against the same
 // {code, message, fix} shape the contract client returns.
 import { createServer } from "node:http";
-import { createHash } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { simulate } from "../src/simulate.js";
-import { DENY_REASONS, fromStroops } from "../src/vault.js";
+import { DENY_REASONS, fromStroops, toStroops } from "../src/vault.js";
 import { guardNoArgs } from "../src/no-args.js";
 
 const DENIAL_BY_CODE = Object.fromEntries(
@@ -46,9 +52,8 @@ const CATALOG = {
   "/deal":   { payTo: "GUNKNOWN_API", amount: "0.1", resource: "too-good deal" },
 };
 
-/** Local 402 merchant: quote -> single-use proof -> resource. */
-export function createMerchant() {
-  const redeemed = new Set();
+/** Local 402 merchant: quote -> verified single-use proof -> resource. */
+export function createMerchant(ledger = createPaymentLedger()) {
   const server = createServer((req, res) => {
     const send = (status, obj) => {
       res.writeHead(status, { "content-type": "application/json" });
@@ -61,12 +66,48 @@ export function createMerchant() {
       return send(402, { error: "payment required",
         accepts: [{ scheme: "tollgate-vault", payTo: item.payTo,
                     amount: item.amount, asset: "XLM" }] });
-    if (redeemed.has(proof))
-      return send(402, { error: "payment proof already redeemed (single-use)" });
-    redeemed.add(proof);
+    // Verify, don't trust: the proof must name a recorded payment
+    // for exactly this quote. The default ledger is empty, so a
+    // merchant wired without the gate's ledger fails closed.
+    const verdict = ledger.redeem(proof,
+      { payTo: item.payTo, amount: item.amount, asset: "XLM" });
+    if (!verdict.ok) return send(402, { error: verdict.error });
     return send(200, { data: item.resource, paidProof: proof });
   });
   return server;
+}
+
+/** The chain stand-in: every allowed payment is recorded here, and
+ *  the merchant verifies proofs against the record — never against
+ *  the header value alone. Live, this lookup is the merchant
+ *  checking the spend tx on Horizon/RPC (demo/x402-merchant.js).
+ *  Amounts compare in stroops, so representation ("0.250" vs
+ *  "0.25") never changes the verdict. A mismatched redemption is
+ *  refused without burning the proof. */
+export function createPaymentLedger() {
+  const payments = new Map(); // proof -> {to, stroops, asset, redeemed}
+  return {
+    record({ to, amount, asset = "XLM" }) {
+      const proof = randomBytes(32).toString("hex");
+      payments.set(proof,
+        { to, stroops: toStroops(amount), asset, redeemed: false });
+      return proof;
+    },
+    redeem(proof, { payTo, amount, asset = "XLM" }) {
+      const payment = payments.get(proof);
+      if (!payment)
+        return { ok: false, error: "unknown payment proof (no such payment)" };
+      if (payment.redeemed)
+        return { ok: false,
+                 error: "payment proof already redeemed (single-use)" };
+      if (payment.to !== payTo || payment.asset !== asset ||
+          payment.stroops !== toStroops(amount))
+        return { ok: false,
+                 error: "payment proof does not match this resource's quote" };
+      payment.redeemed = true;
+      return { ok: true };
+    },
+  };
 }
 
 /**
@@ -110,29 +151,31 @@ export function createAgent({ base, policyGate, log = () => {} }) {
 }
 
 /** Offline policy gate backed by the contract-parity simulator. */
-export function offlinePolicyGate(policy = QUICKSTART_POLICY) {
+export function offlinePolicyGate(policy = QUICKSTART_POLICY,
+                                  ledger = createPaymentLedger()) {
   const history = []; // allowed spends only; denials persist nothing
-  let ledger = policy.startLedger;
-  let nonce = 0;
-  return async (to, amount) => {
-    const attempt = { to, amount, ledger: ledger++ };
+  let atLedger = policy.startLedger;
+  const gate = async (to, amount) => {
+    const attempt = { to, amount, ledger: atLedger++ };
     const verdict = simulate(policy, [...history, attempt]).verdicts.at(-1);
     if (!verdict.allowed)
       return { ok: false, denied: DENIAL_BY_CODE[verdict.code] };
     history.push(attempt);
-    // Stands in for the on-chain spend tx hash (single-use at merchant).
-    const proof = createHash("sha256")
-      .update(`${to}:${amount}:${nonce++}`).digest("hex");
-    return { ok: true, proof };
+    // Record the payment; the proof stands in for the on-chain
+    // spend tx hash the merchant then verifies (single-use there).
+    return { ok: true, proof: ledger.record({ to, amount }) };
   };
+  gate.ledger = ledger; // wire the merchant to the same "chain"
+  return gate;
 }
 
 export async function runQuickstart({ log = console.log } = {}) {
-  const server = createMerchant();
+  const gate = offlinePolicyGate();
+  const server = createMerchant(gate.ledger);
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
-    const agent = createAgent({ base, policyGate: offlinePolicyGate(), log });
+    const agent = createAgent({ base, policyGate: gate, log });
     log("Owner policy: 5/day, per-tx cap 0.5, approval above 0.3, data API sub-capped 0.5\n");
     await agent.buy("/data");                            // 0.25 lands
     await agent.buy("/data");                            // 0.25 lands (sub-budget now full)
