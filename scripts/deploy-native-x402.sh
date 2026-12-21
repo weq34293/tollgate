@@ -12,6 +12,7 @@
 set -euo pipefail
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 cd "$(dirname "$0")/.."
+source scripts/lib-endpoints.sh
 
 NET=testnet
 WASM=contracts/policy-vault/target/wasm32v1-none/release/policy_vault.wasm
@@ -23,7 +24,7 @@ echo "wasm sha256 $WASM_SHA256"
 
 for name in tollgate-owner tollgate-agent tollgate-merchant tollgate-stranger; do
   stellar keys generate "$name" --network $NET >/dev/null 2>&1 || true
-  curl -s "https://friendbot.stellar.org?addr=$(stellar keys address "$name")" >/dev/null || true
+  curl -s "$TOLLGATE_FRIENDBOT?addr=$(stellar keys address "$name")" >/dev/null || true
 done
 OWNER=$(stellar keys address tollgate-owner)
 AGENT=$(stellar keys address tollgate-agent)
@@ -35,7 +36,7 @@ echo "owner=$OWNER agent=$AGENT merchant=$MERCHANT token=$TOKEN"
 # Policy: per-tx cap 2 XLM, approval threshold 1 XLM (native x402 is
 # the automatic tier: 0.5 settles, 1.5 denies #15, 3 denies #5),
 # window 5 XLM / 17280 ledgers (~1 day), max 10 txs.
-VAULT=$(stellar contract deploy --wasm "$WASM" --source tollgate-owner --network $NET -- \
+VAULT=$(stellar contract deploy --wasm "$WASM" --source tollgate-owner --network $NET ${TOLLGATE_RPC_ARGS[@]+"${TOLLGATE_RPC_ARGS[@]}"} -- \
   --owner "$OWNER" --agent "$AGENT" --token "$TOKEN" \
   --per_tx_cap 20000000 --window_limit 50000000 --window_ledgers 17280 \
   --max_txs_per_window 10 --expires_ledger 0 --approval_threshold 10000000)
@@ -44,7 +45,7 @@ echo "vault=$VAULT"
 invoke() {
   local attempt
   for attempt in 1 2 3 4 5 6; do
-    if stellar contract invoke --id "$VAULT" --network $NET "$@"; then
+    if stellar contract invoke --id "$VAULT" --network $NET ${TOLLGATE_RPC_ARGS[@]+"${TOLLGATE_RPC_ARGS[@]}"} "$@"; then
       return 0
     fi
     echo "  invoke retry $attempt (RPC busy?)" >&2

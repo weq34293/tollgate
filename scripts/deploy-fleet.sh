@@ -17,6 +17,7 @@
 set -euo pipefail
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
 cd "$(dirname "$0")/.."
+source scripts/lib-endpoints.sh
 NET=testnet
 WASM=contracts/policy-vault/target/wasm32v1-none/release/policy_vault.wasm
 # Always rebuild: deploying a stale wasm after a contract change would
@@ -28,14 +29,14 @@ for name in tollgate-owner tollgate-merchant tollgate-stranger \
             tollgate-agent-approval tollgate-agent-capped \
             tollgate-usdc-issuer; do
   stellar keys generate "$name" --network $NET >/dev/null 2>&1 || true
-  curl -s "https://friendbot.stellar.org?addr=$(stellar keys address "$name")" >/dev/null || true
+  curl -s "$TOLLGATE_FRIENDBOT?addr=$(stellar keys address "$name")" >/dev/null || true
 done
 OWNER=$(stellar keys address tollgate-owner)
 MERCHANT=$(stellar keys address tollgate-merchant)
 XLM=$(stellar contract id asset --asset native --network $NET)
 
 deploy_vault() { # agent_key token cap window maxtxs approval_threshold
-  stellar contract deploy --wasm "$WASM" --source tollgate-owner --network $NET -- \
+  stellar contract deploy --wasm "$WASM" --source tollgate-owner --network $NET ${TOLLGATE_RPC_ARGS[@]+"${TOLLGATE_RPC_ARGS[@]}"} -- \
     --owner "$OWNER" --agent "$(stellar keys address "$1")" --token "$2" \
     --per_tx_cap "$3" --window_limit "$4" --window_ledgers 17280 \
     --max_txs_per_window "$5" --expires_ledger 0 --approval_threshold "$6"
@@ -46,7 +47,7 @@ deploy_vault() { # agent_key token cap window maxtxs approval_threshold
 invoke() {
   local attempt
   for attempt in 1 2 3 4 5 6; do
-    if stellar contract invoke --id "$1" --network $NET "${@:2}"; then
+    if stellar contract invoke --id "$1" --network $NET ${TOLLGATE_RPC_ARGS[@]+"${TOLLGATE_RPC_ARGS[@]}"} "${@:2}"; then
       return 0
     fi
     echo "  invoke retry $attempt (RPC busy?)" >&2
@@ -75,7 +76,7 @@ TOLLGATE_OWNER_SECRET="$(stellar keys secret tollgate-owner)" \
 TOLLGATE_MERCHANT_SECRET="$(stellar keys secret tollgate-merchant)" \
 TOLLGATE_MERCHANT="$MERCHANT" node demo/usdc-setup.js
 USDC=$(stellar contract id asset --asset "USDC:$ISSUER" --network $NET)
-stellar contract asset deploy --asset "USDC:$ISSUER" --source-account tollgate-owner --network $NET >/dev/null 2>&1 || true
+stellar contract asset deploy --asset "USDC:$ISSUER" --source-account tollgate-owner --network $NET ${TOLLGATE_RPC_ARGS[@]+"${TOLLGATE_RPC_ARGS[@]}"} >/dev/null 2>&1 || true
 echo "  USDC SAC $USDC (issuer $ISSUER)"
 VC=$(deploy_vault tollgate-agent-api "$USDC" 50000000 120000000 10 0)
 invoke "$VC" --source tollgate-owner -- deposit --amount 500000000 >/dev/null
