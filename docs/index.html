@@ -25,14 +25,23 @@ can self-correct from.</p>
 <p><b>Verify in ~1 minute</b> (no keys, Node &ge; 22.12): <code>git clone
 https://github.com/weq34293/tollgate &amp;&amp; cd tollgate &amp;&amp; npm ci
 &amp;&amp; npm test</code> — offline proof first (expect
-<code>tests 343, pass 343, fail 0</code>, ~25 s; only <code>npm ci</code>
+<code>tests 344, pass 344, fail 0</code>, ~25-60 s; only <code>npm ci</code>
 needs internet). Then <code>npm run verify-live</code> (network,
 ~10-30 s) dry-runs spends against the fleet below;
 the deployed contracts themselves deny over-cap (#5), stranger (#6),
 self-dealing (#13) and over-threshold (#15), ending
-<code>All live checks passed:</code>. Or point any MCP client at
-<code>npm run mcp</code> (tools: lint / diff / simulate / check / spend / request / pending / recommend;
-read-only mode needs only the agent public key).</p>
+<code>All live checks passed:</code>. Or point any MCP client at the
+<code>tollgate-mcp</code> package bin — no clone needed:
+<code>npx -y --package=github:weq34293/tollgate tollgate-mcp</code>
+(tools: lint / diff / simulate / check / spend / request / pending / recommend;
+read-only mode needs only the agent public key). Deterministic intent
+binding (owner-declared category / resource hosts / per-intent ceiling,
+typed <code>INTENT_*</code> denials before any RPC) is wired into
+VaultClient, <code>payViaFacilitator</code> and the MCP spend tools
+(owner env <code>TOLLGATE_INTENT_POLICY</code>, never an agent argument).
+Deploy your own policy with <code>npm run deploy-vault</code>
+(dry-run by default); who adopts this, what it costs and the mainnet
+gates: <a href="https://github.com/weq34293/tollgate/blob/master/docs/ADOPTION.md">docs/ADOPTION.md</a>.</p>
 
 <h2>5-agent fleet on Stellar testnet (live stats)</h2>
 <div class="grid" id="fleet"></div>
@@ -52,7 +61,17 @@ read-only mode needs only the agent public key).</p>
     <a href="https://stellar.expert/explorer/testnet/tx/830b5364c1b078fd501b25c15cd1af71a91a2efc0ddc3276be62d7099ed330d7">failed tx</a></li>
   <li>x402 merchant paid through the vault
     <a href="https://stellar.expert/explorer/testnet/tx/c2393acc2e6d179dab17d04771013c10855012bee643ebf20c431d20e038cd15">tx</a></li>
-  <li>Repo, tests (343 JS + 67 contract), scenarios, MCP server:
+  <li>Native x402: the vault itself is the exact payer
+    (<code>__check_auth</code> enforces the policy in the auth layer);
+    Coinbase and OpenZeppelin hosted facilitators both settled 0.5 XLM
+    from it on testnet
+    (<a href="https://stellar.expert/explorer/testnet/tx/f9142dfa5849ecb6206ffe542099461a62e6b4bf5a093b39f1146bf1c7b75697">Coinbase tx</a>,
+    <a href="https://stellar.expert/explorer/testnet/tx/b556e7fcbf36fc9303f508181603cbf0ef4016536b16c66f5913d40cd3e702ff">OpenZeppelin tx</a>)</li>
+  <li>Deploy-your-own-policy proven live in four shapes (native XLM,
+    USDC, mid-sequence failure + recovery, deploy-step failure — our own
+    self-deployments, not external users): vault IDs and ledgers in the
+    <a href="https://github.com/weq34293/tollgate#live-on-stellar-testnet">README</a></li>
+  <li>Repo, tests (344 JS + 67 contract), scenarios, MCP server:
     <a href="https://github.com/weq34293/tollgate">github.com/weq34293/tollgate</a></li>
 </ul>
 <p>Honest limit: testnet only, unaudited, no external users yet — the fleet,
