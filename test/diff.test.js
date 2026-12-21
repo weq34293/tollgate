@@ -222,3 +222,32 @@ test("diff: emptying the allowlist cannot raise the effective ceiling", () => {
   assert.equal(r.ceiling.oldXlm, "10");
   assert.equal(r.ceiling.newXlm, "0"); // default-deny releases nothing
 });
+
+test("diff: kill-switch state is assessed, not unknown-neutral", () => {
+  // paused/revoked are first-class policy state (simulate, MCP schema,
+  // dashboard live policy): lifting either re-enables every spend, so
+  // it must rank as weakening — never "unknown field, not assessed"
+  // with verdict neutral / weakening 0.
+  const unpaused = diffPolicies({ ...base, paused: true },
+    { ...base, paused: false });
+  assert.equal(unpaused.ok, true);
+  assert.deepEqual(dirs(unpaused), ["paused:weakening"]);
+  assert.equal(unpaused.verdict.level, "weakening");
+  assert.equal(unpaused.verdict.safeWithoutReview, false);
+  assert.match(unpaused.changes[0].detail, /PAUSED|kill switch|unpause/i);
+  const unrevoked = diffPolicies({ ...base, revoked: true },
+    { ...base, revoked: false });
+  assert.deepEqual(dirs(unrevoked), ["revoked:weakening"]);
+  assert.ok(unrevoked.changes[0].score >= 90);
+  // Engaging the kill switch tightens; absent means false (simulate).
+  const paused = diffPolicies(base, { ...base, paused: true });
+  assert.deepEqual(dirs(paused), ["paused:tightening"]);
+  assert.equal(paused.verdict.safeWithoutReview, true);
+  assert.deepEqual(diffPolicies(base, { ...base, paused: false }).changes, []);
+  // A truthy string is not a boolean: simulate would read "false" as
+  // paused, so the diff must fail closed instead of assessing it.
+  const bad = diffPolicies({ ...base, paused: "false" }, base);
+  assert.equal(bad.ok, false);
+  assert.equal(bad.verdict.level, "invalid");
+  assert.match(bad.errors.join(" "), /paused must be a boolean/);
+});

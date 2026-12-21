@@ -176,6 +176,11 @@ export function policyFromState(v) {
   // Malformed indexer state (missing/non-BigInt amounts, allowlist
   // not an array, merchantCaps not a map) is "state unavailable",
   // never an uncaught throw that 500s the whole fleet page.
+  const boolState = (x) => {
+    if (x == null) return false;
+    if (typeof x !== "boolean") throw new Error("non-boolean kill-switch state");
+    return x;
+  };
   try {
     const allowlist = v.state.allowlist ?? [];
     const merchantCaps = v.state.merchantCaps ?? {};
@@ -194,6 +199,10 @@ export function policyFromState(v) {
         Object.entries(merchantCaps)
           .map(([merchant, cap]) => [merchant, fmtStroops(cap)])),
       balance: fmtStroops(v.state.balance ?? 0n),
+      // Kill-switch state rides along: dropping it previewed a paused
+      // vault as a clean spendable policy. Non-boolean chain shape is
+      // state-unavailable (caught below), never truthy-coerced.
+      paused: boolState(p.paused), revoked: boolState(p.revoked),
       owner: p.owner, agent: p.agent, vault: v.contractId, token: p.token,
     };
   } catch { return null; }

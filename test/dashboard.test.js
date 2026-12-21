@@ -57,6 +57,7 @@ test("dashboard: on-chain state maps to the lint/diff policy shape exactly", () 
     perTxCap: "2", windowLimit: "5", windowLedgers: 17280,
     maxTxsPerWindow: 20, approvalThreshold: "1", expiresLedger: 0,
     allowlist: [M], merchantCaps: { [M]: "1.5" }, balance: "20",
+    paused: false, revoked: false,
     owner: OWNER, agent: AGENT, vault: VAULT, token: TOKEN,
   });
   assert.equal(policyFromState({ ...vault(), state: null }), null);
@@ -623,4 +624,21 @@ test("dashboard registry: no default registry fails loud, never empty fleet", ()
     [{ name: "demo", contractId: VAULT, agent: AGENT, asset: "XLM" }]));
   assert.equal(
     loadRegistry(null, { defaultRegistryPath: demo })[0].name, "demo");
+});
+
+test("dashboard: live paused/revoked state reaches policy + preview", () => {
+  // policyFromState used to drop paused/revoked: a paused vault's
+  // preview showed a clean live policy with a spendable ceiling and
+  // no kill-switch state anywhere in current/proposed.
+  const v = vault({ paused: true, revoked: false });
+  const p = policyFromState(v);
+  assert.equal(p.paused, true);
+  assert.equal(p.revoked, false);
+  const r = buildPreview(v, new URLSearchParams({ windowLimit: "3" }));
+  assert.equal(r.current.paused, true);
+  assert.equal(r.proposed.paused, true);
+  // Carried unchanged, so no spurious kill-switch diff is invented.
+  assert.ok(!r.diff.changes.some((c) => c.field === "paused"));
+  // Malformed on-chain shape is state-unavailable, never truthy-coerced.
+  assert.equal(policyFromState(vault({ paused: "yes" })), null);
 });

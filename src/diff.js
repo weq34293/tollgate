@@ -13,6 +13,10 @@
 //               vault/token identity, unknown fields), never
 //               counted as safe-by-itself if it needs review.
 //
+// Kill-switch state (paused/revoked, as simulate/MCP/dashboard carry
+// it) is assessed too: lifting either is weakening, engaging either
+// tightening, and a non-boolean value fails closed.
+//
 // Sentinel semantics mirror the contract (via lint.js): 0 means
 // "no guard" for maxTxsPerWindow, approvalThreshold, merchantCaps
 // and expiresLedger, so finite -> 0 is a removal (weakening), not a
@@ -36,7 +40,7 @@ import { lintPolicy, parseStroops, fmtStroops, showValue } from "./lint.js";
 const KNOWN = new Set(["perTxCap", "windowLimit", "windowLedgers",
   "maxTxsPerWindow", "approvalThreshold", "allowlist", "merchantCaps",
   "expiresLedger", "balance", "owner", "agent", "vault", "token",
-  "startLedger"]);
+  "startLedger", "paused", "revoked"]);
 
 // Severity score only ranks weakening changes against each other so
 // the verdict can name the worst; ratios scale logarithmically so a
@@ -82,7 +86,20 @@ function normalize(policy, side, errors) {
       try { merchantCaps.set(addr, parseStroops(v)); }
       catch (e) { errors.push(`${side}.merchantCaps.${addr}: ${e.message}`); }
     }
+  // Kill-switch state: absent means false (simulate semantics), but a
+  // present non-boolean ("false" is truthy) must fail closed, never
+  // be assessed as the state the owner typed.
+  const bool = (field) => {
+    const v = policy[field];
+    if (v == null) return false;
+    if (typeof v !== "boolean") {
+      errors.push(`${side}.${field} must be a boolean, got ${showValue(v)}`);
+      return false;
+    }
+    return v;
+  };
   const n = {
+    paused: bool("paused"), revoked: bool("revoked"),
     perTxCap: amount("perTxCap", true),
     windowLimit: amount("windowLimit", true),
     approvalThreshold: amount("approvalThreshold", false),
@@ -234,6 +251,21 @@ export function diffPolicies(oldPolicy, newPolicy) {
       n.expiresLedger === 0 ? 65 : 35,
       { old: o.expiresLedger, new: n.expiresLedger });
   }
+
+  // Kill switch: while paused/revoked every spend denies (#2/#1)
+  // before any amount guard, so lifting either re-enables the whole
+  // ceiling at once — weakening near owner-transfer severity, never
+  // an unassessed neutral. Engaging either tightens.
+  for (const [field, score, on, off] of [
+    ["revoked", 95, "revoked (one-way: agent rotation cannot un-revoke)",
+      "not revoked"],
+    ["paused", 85, "paused (kill switch engaged)", "not paused"]])
+    if (o[field] !== n[field])
+      add(field, n[field] ? "tightening" : "weakening",
+        `${field} ${o[field] ? on : off} -> ${n[field] ? on : off}` +
+        (n[field] ? ": every spend now denies before amount guards"
+          : ": kill switch lifted, spends can land again up to the ceiling"),
+        score, { old: o[field], new: n[field] });
 
   // Trust boundary: a new owner/agent is a new principal, not a tweak.
   for (const [field, score, what] of [
