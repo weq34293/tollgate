@@ -48,8 +48,21 @@
     "./package.json": "./package.json"
   },
   "files": [
-    "src"
+    "src",
+    "docs",
+    "demo",
+    "examples",
+    "scripts",
+    "test",
+    "contracts/policy-vault/src",
+    "contracts/policy-vault/Cargo.toml",
+    "contracts/policy-vault/Cargo.lock",
+    "SECURITY.md"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/weq34293/tollgate.git"
+  },
   "scripts": {
     "test": "node --test test/*.test.js",
     "vault-demo": "node demo/vault-demo.js",
