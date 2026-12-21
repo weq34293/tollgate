@@ -12,14 +12,18 @@
 import { createServer } from "node:http";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { readFileSync } from "node:fs";
-import { VaultClient, rpc, explorerTx, horizonFromEnv } from "../src/vault.js";
+import { VaultClient, rpcFromEnv, explorerTx, horizonFromEnv } from "../src/vault.js";
 import { guardNoArgs } from "../src/no-args.js";
 import { needSecret } from "../src/demo-env.js";
 
-guardNoArgs("usage: node demo/x402-merchant.js  (no arguments; env: TOLLGATE_AGENT_SECRET, optional TOLLGATE_HORIZON_URL own Horizon provider — running it pays 0.25 XLM testnet from the vault)");
+guardNoArgs("usage: node demo/x402-merchant.js  (no arguments; env: TOLLGATE_AGENT_SECRET, optional TOLLGATE_RPC_URL/TOLLGATE_HORIZON_URL own RPC/Horizon providers — running it pays 0.25 XLM testnet from the vault)");
 
 // Refuse before binding a port or fetching the merchant balance:
 // missing/malformed secret is a config error, not a network result.
+// Own RPC provider (TOLLGATE_RPC_URL), validated eagerly before
+// any secret/network/spend: junk refuses named, unset keeps the
+// public testnet default exactly.
+const { rpcImpl: rpc } = rpcFromEnv(process.env);
 const agentKeypair = needSecret("TOLLGATE_AGENT_SECRET", process.env,
   "stellar keys secret tollgate-agent");
 const dep = JSON.parse(readFileSync(new URL("./vault-deployment.json", import.meta.url)));
@@ -72,6 +76,7 @@ const base = `http://localhost:${server.address().port}`;
 const vault = new VaultClient({
   contractId: dep.contractId,
   agentKeypair,
+  rpcImpl: rpc,
 });
 
 console.log("1) agent requests /data");

@@ -25,13 +25,17 @@
 // Evidence (ids, responses, tx hashes — no secrets) is appended to
 // demo/facilitator-evidence.json after every step.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { rpc } from "../src/vault.js";
+import { rpcFromEnv, explorerTx } from "../src/vault.js";
 import { buildFacilitatorPayment, facilitatorPost } from "../src/facilitator.js";
 import { guardNoArgs } from "../src/no-args.js";
 import { envBigInt, envInt, needEnv, needSecret } from "../src/demo-env.js";
 
-guardNoArgs("usage: node demo/facilitator-demo.js  (no arguments; env: TOLLGATE_AGENT_SECRET, FACILITATOR_URL — running it settles a real testnet payment via the facilitator)");
+guardNoArgs("usage: node demo/facilitator-demo.js  (no arguments; env: TOLLGATE_AGENT_SECRET, FACILITATOR_URL, optional TOLLGATE_RPC_URL own RPC provider — running it settles a real testnet payment via the facilitator)");
 
+// Own RPC provider (TOLLGATE_RPC_URL), validated eagerly before
+// any secret/network/spend: junk refuses named, unset keeps the
+// public testnet default exactly.
+const { rpcImpl: rpc } = rpcFromEnv(process.env);
 const deployment = JSON.parse(
   readFileSync(new URL("./native-x402-deployment.json", import.meta.url), "utf8"),
 );
@@ -141,7 +145,7 @@ if (verify.body?.isValid === true) {
   }
   attempt.settle = settle;
   if (settle.body?.transaction) {
-    attempt.explorer = `https://stellar.expert/explorer/testnet/tx/${settle.body.transaction}`;
+    attempt.explorer = explorerTx(settle.body.transaction);
   }
   save();
   checkpoint(`SETTLE-RESP HTTP ${settle.status} ${JSON.stringify(settle.body)}`);

@@ -11,12 +11,16 @@
 // plus TOLLGATE_CONTRACT / TOLLGATE_MERCHANT / TOLLGATE_TOKEN.
 import { readFileSync, writeFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { VaultClient, approveSpend, rejectSpend, getPending, rpc } from "../src/vault.js";
+import { VaultClient, approveSpend, rejectSpend, getPending, rpcFromEnv, explorerContract } from "../src/vault.js";
 import { guardNoArgs } from "../src/no-args.js";
 import { assertEnvPresent, needSecret } from "../src/demo-env.js";
 
-guardNoArgs("usage: node demo/approval-demo.js  (no arguments; env: TOLLGATE_CONTRACT/MERCHANT/TOKEN/OWNER_SECRET/AGENT_SECRET — running it spends testnet funds and rewrites demo evidence JSON)");
+guardNoArgs("usage: node demo/approval-demo.js  (no arguments; env: TOLLGATE_CONTRACT/MERCHANT/TOKEN/OWNER_SECRET/AGENT_SECRET, optional TOLLGATE_RPC_URL own RPC provider — running it spends testnet funds and rewrites demo evidence JSON)");
 
+// Own RPC provider (TOLLGATE_RPC_URL), validated eagerly before
+// any secret/network/spend: junk refuses named, unset keeps the
+// public testnet default exactly.
+const { rpcImpl: rpc } = rpcFromEnv(process.env);
 assertEnvPresent(
   ["TOLLGATE_CONTRACT", "TOLLGATE_MERCHANT", "TOLLGATE_TOKEN",
    "TOLLGATE_OWNER_SECRET", "TOLLGATE_AGENT_SECRET"],
@@ -26,7 +30,7 @@ const merchant = process.env.TOLLGATE_MERCHANT;
 const token = process.env.TOLLGATE_TOKEN;
 const owner = needSecret("TOLLGATE_OWNER_SECRET");
 const agent = needSecret("TOLLGATE_AGENT_SECRET");
-const client = new VaultClient({ contractId, agentKeypair: agent });
+const client = new VaultClient({ contractId, agentKeypair: agent, rpcImpl: rpc });
 
 function must(label, cond, detail = "") {
   console.log(`${cond ? "PASS" : "FAIL"}  ${label}${detail ? ` — ${detail}` : ""}`);
@@ -71,7 +75,7 @@ console.log(`approval vault ${contractId}`);
 const evidence = { contractId, token, owner: owner.publicKey(), agent: agent.publicKey(), merchant,
   policy: { perTxCapStroops: 25000000, approvalThresholdStroops: 10000000,
     windowLimitStroops: 50000000, windowLedgers: 17280, maxTxsPerWindow: 10 },
-  explorer: `https://stellar.expert/explorer/testnet/contract/${contractId}` };
+  explorer: explorerContract(contractId) };
 
 // 1) Small spend (0.5 XLM <= threshold) executes automatically.
 const small = await client.spend({ to: merchant, amountXlm: "0.5" });
@@ -95,16 +99,16 @@ must("request_spend queues 2 XLM", req.ok && req.requestId >= 1,
   `id ${req.requestId} tx ${req.hash}`);
 evidence.requestTx = req.hash;
 evidence.requestId = req.requestId;
-const queue = await getPending({ contractId, sourceAccount: owner.publicKey() });
+const queue = await getPending({ contractId, sourceAccount: owner.publicKey(), rpcImpl: rpc });
 must("pending queue shows the request",
   queue.some((r) => r.id === req.requestId && r.amountXlm === "2" && r.to === merchant),
   JSON.stringify(queue.map((r) => ({ id: r.id, amountXlm: r.amountXlm }))));
 
 // 4) Owner approves: money moves, queue drains.
-const approved = await approveSpend({ contractId, ownerKeypair: owner, id: req.requestId });
+const approved = await approveSpend({ contractId, ownerKeypair: owner, id: req.requestId, rpcImpl: rpc });
 must("owner approve_spend executes 2 XLM", approved.ok, approved.hash);
 evidence.approveTx = approved.hash;
-const afterApprove = await getPending({ contractId, sourceAccount: owner.publicKey() });
+const afterApprove = await getPending({ contractId, sourceAccount: owner.publicKey(), rpcImpl: rpc });
 must("queue empty after approval", afterApprove.length === 0);
 
 // 5) A second large request the owner rejects: no money moves.
@@ -112,10 +116,10 @@ const req2 = await client.requestSpend({ to: merchant, amountXlm: "2" });
 must("second request_spend queues", req2.ok, `id ${req2.requestId} tx ${req2.hash}`);
 evidence.request2Tx = req2.hash;
 evidence.request2Id = req2.requestId;
-const rejected = await rejectSpend({ contractId, ownerKeypair: owner, id: req2.requestId });
+const rejected = await rejectSpend({ contractId, ownerKeypair: owner, id: req2.requestId, rpcImpl: rpc });
 must("owner reject_spend removes it", rejected.ok, rejected.hash);
 evidence.rejectTx = rejected.hash;
-const afterReject = await getPending({ contractId, sourceAccount: owner.publicKey() });
+const afterReject = await getPending({ contractId, sourceAccount: owner.publicKey(), rpcImpl: rpc });
 must("queue empty after rejection", afterReject.length === 0);
 
 evidence.deployedAt = new Date().toISOString();

@@ -21,25 +21,28 @@
 //   npm ci && npm run verify-live
 import { readFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { VaultClient, explorerContract, rpc, fromStroops, horizonFromEnv } from "../src/vault.js";
+import { VaultClient, explorerContract, rpcFromEnv, fromStroops, horizonFromEnv } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { extractContractErrorCode } from "../src/indexer.js";
 import { guardNoArgs } from "../src/no-args.js";
 
-guardNoArgs("usage: npm run verify-live  (no arguments; no keys, read-only live testnet checks, nothing is signed; env: TOLLGATE_HORIZON_URL own Horizon provider, https, http only loopback, junk refuses startup)");
+guardNoArgs("usage: npm run verify-live  (no arguments; no keys, read-only live testnet checks, nothing is signed; env: TOLLGATE_RPC_URL/TOLLGATE_HORIZON_URL own RPC/Horizon providers, https, http only loopback, junk refuses startup)");
 // Own Horizon provider for the tx checks, resolved eagerly: junk
 // refuses named instead of silently verifying through the public
 // endpoint. Only the class is logged, never the URL.
-let horizonBase, horizonUrl;
-try { ({ horizonBase, horizonUrl } = horizonFromEnv(process.env)); }
-catch (e) { console.error(e.message); process.exit(2); }
+let horizonBase, horizonUrl, rpc, rpcUrl;
+try {
+  ({ horizonBase, horizonUrl } = horizonFromEnv(process.env));
+  ({ rpcImpl: rpc, rpcUrl } = rpcFromEnv(process.env));
+} catch (e) { console.error(e.message); process.exit(2); }
+console.log(`rpc: ${rpcUrl ? "own endpoint (TOLLGATE_RPC_URL)" : "public testnet endpoint"}`);
 console.log(`horizon: ${horizonUrl ? "own endpoint (TOLLGATE_HORIZON_URL)" : "public testnet endpoint"}`);
 
 // Friendly failure: network/RPC problems should read as "cannot reach
 // testnet, run the offline suite", not a stack trace.
 process.on("unhandledRejection", (e) => {
   console.error(`\nverify-live could not reach Stellar testnet RPC: ${e?.message ?? e}`);
-  console.error("Check network access to soroban-testnet.stellar.org, or run the offline suite: npm test && npm run scenarios");
+  console.error(`Check network access to ${rpcUrl ? "your TOLLGATE_RPC_URL endpoint" : "soroban-testnet.stellar.org"}, or run the offline suite: npm test && npm run scenarios`);
   process.exit(1);
 });
 
@@ -80,6 +83,7 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
   const client = new VaultClient({
     contractId: v.contractId,
     agentKeypair: StellarSdk.Keypair.fromPublicKey(v.agent),
+    rpcImpl: rpc,
   });
   console.log(`\n${v.name}  ${explorerContract(v.contractId)}`);
   const merchant = v.merchant ?? MERCHANT;

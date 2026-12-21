@@ -25,15 +25,19 @@
 //   MAX_TIMEOUT_SECONDS       default 600
 import { readFileSync, writeFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { rpc, DENY_REASONS, fromStroops } from "../src/vault.js";
+import { rpcFromEnv, DENY_REASONS, fromStroops, explorerTx, explorerContract } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { buildFacilitatorPayment, facilitatorPost } from "../src/facilitator.js";
 import { extractContractErrorCode } from "../src/indexer.js";
 import { guardNoArgs } from "../src/no-args.js";
 import { envBigInt, envInt, needSecret } from "../src/demo-env.js";
 
-guardNoArgs("usage: node demo/fleet-native-demo.js  (no arguments; env: TOLLGATE_AGENT_SECRET — running it settles a real testnet payment from a fleet vault)");
+guardNoArgs("usage: node demo/fleet-native-demo.js  (no arguments; env: TOLLGATE_AGENT_SECRET, optional TOLLGATE_RPC_URL own RPC provider — running it settles a real testnet payment from a fleet vault)");
 
+// Own RPC provider (TOLLGATE_RPC_URL), validated eagerly before
+// any secret/network/spend: junk refuses named, unset keeps the
+// public testnet default exactly.
+const { rpcImpl: rpc } = rpcFromEnv(process.env);
 const { xdr } = StellarSdk;
 // Validate numerics before touching the secret (see src/demo-env.js).
 const amountStroops = envBigInt("AMOUNT_STROOPS", 5000000n);
@@ -67,7 +71,7 @@ const evidence = {
   vault: VAULT,
   agent: entry.agent,
   merchant: MERCHANT,
-  explorer: `https://stellar.expert/explorer/testnet/contract/${VAULT}`,
+  explorer: explorerContract(VAULT),
   at: new Date().toISOString(),
   steps: [],
 };
@@ -219,7 +223,7 @@ let settledTx = null;
       if (settle.body?.transaction) {
         settledTx = settle.body.transaction;
         attempt.txHash = settledTx;
-        attempt.explorer = `https://stellar.expert/explorer/testnet/tx/${settledTx}`;
+        attempt.explorer = explorerTx(settledTx);
       }
       save();
       console.log(`settle -> HTTP ${settle.status} ${JSON.stringify(settle.body)}`);
@@ -277,7 +281,7 @@ if (!settledTx) {
     label: "merchant-direct settle (facilitator fallback)", payer: VAULT,
     payTo: MERCHANT, amountXlm: fromStroops(amountStroops),
     txHash: settledTx, txStatus: got.status, ledger: got.ledger,
-    explorer: `https://stellar.expert/explorer/testnet/tx/${settledTx}`,
+    explorer: explorerTx(settledTx),
   });
   save();
   expect("merchant-direct settle landed", got.status === "SUCCESS",

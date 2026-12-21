@@ -28,14 +28,18 @@
 // failure cannot lose hashes already on-chain.
 import { writeFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { rpc, DENY_REASONS, fromStroops } from "../src/vault.js";
+import { rpcFromEnv, DENY_REASONS, fromStroops, explorerTx, explorerContract } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { extractContractErrorCode } from "../src/indexer.js";
 import { guardNoArgs } from "../src/no-args.js";
 import { assertEnvPresent, needSecret } from "../src/demo-env.js";
 
-guardNoArgs("usage: node demo/native-x402-demo.js  (no arguments; env: TOLLGATE_VAULT/TOKEN/MERCHANT/OWNER/STRANGER/AGENT_SECRET/SETTLER_SECRET — running it settles and force-denies testnet payments)");
+guardNoArgs("usage: node demo/native-x402-demo.js  (no arguments; env: TOLLGATE_VAULT/TOKEN/MERCHANT/OWNER/STRANGER/AGENT_SECRET/SETTLER_SECRET, optional TOLLGATE_RPC_URL own RPC provider — running it settles and force-denies testnet payments)");
 
+// Own RPC provider (TOLLGATE_RPC_URL), validated eagerly before
+// any secret/network/spend: junk refuses named, unset keeps the
+// public testnet default exactly.
+const { rpcImpl: rpc } = rpcFromEnv(process.env);
 const { xdr } = StellarSdk;
 assertEnvPresent(
   ["TOLLGATE_VAULT", "TOLLGATE_TOKEN", "TOLLGATE_OWNER", "TOLLGATE_MERCHANT",
@@ -68,7 +72,7 @@ const evidence = {
     depositStroops: 100000000,
   },
   wasmSha256: process.env.TOLLGATE_WASM_SHA256 ?? null,
-  explorer: `https://stellar.expert/explorer/testnet/contract/${VAULT}`,
+  explorer: explorerContract(VAULT),
   deployedAt: new Date().toISOString(),
   steps: [],
 };
@@ -221,7 +225,7 @@ const codeLabel = (n) => (n != null && DENY_REASONS[n] ? `#${n} ${DENY_REASONS[n
   evidence.steps.push({
     label: "compliant settle", to: MERCHANT, amountXlm: fromStroops(amount),
     simulation: { ok: sim.ok }, txHash: r.hash, txStatus: r.status, ledger: r.ledger,
-    explorer: `https://stellar.expert/explorer/testnet/tx/${r.hash}`,
+    explorer: explorerTx(r.hash),
   });
   save();
 }
@@ -243,7 +247,7 @@ for (const { label, amount, code } of [
     label: `${label} denial`, to: MERCHANT, amountXlm: fromStroops(amount),
     simulation: { ok: sim.ok, errorCode: sim.errorCode },
     txHash: r.hash, txStatus: r.status, ledger: r.ledger, errorCode: r.errorCode,
-    explorer: `https://stellar.expert/explorer/testnet/tx/${r.hash}`,
+    explorer: explorerTx(r.hash),
   });
   save();
 }

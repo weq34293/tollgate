@@ -8,12 +8,16 @@
 // approval-agent's #15 denial is forced by demo/approval-demo.js instead.
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { readFileSync } from "node:fs";
-import { rpc } from "../src/vault.js";
+import { rpcFromEnv } from "../src/vault.js";
 import { guardNoArgs } from "../src/no-args.js";
 import { assertEnvPresent, needSecret } from "../src/demo-env.js";
 
-guardNoArgs("usage: node demo/force-denials.js  (no arguments; env: TOLLGATE_SECRET_<NAME> per fleet entry — running it submits denied spends on-chain, fees apply)");
+guardNoArgs("usage: node demo/force-denials.js  (no arguments; env: TOLLGATE_SECRET_<NAME> per fleet entry, optional TOLLGATE_RPC_URL own RPC provider — running it submits denied spends on-chain, fees apply)");
 
+// Own RPC provider (TOLLGATE_RPC_URL), validated eagerly before
+// any secret/network/spend: junk refuses named, unset keeps the
+// public testnet default exactly.
+const { rpcImpl: rpc } = rpcFromEnv(process.env);
 const STRANGER = "GBWNYY5C6Y3ZD46TOOBLF7ZL2KUPGPTD63KRYIEH3YIHN3TEZHMDA4B6";
 // Denied attempts per fleet agent (amounts in base units). Each probe is
 // a compliant spend to the allowlisted merchant in the fleet's final
