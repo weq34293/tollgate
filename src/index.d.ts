@@ -86,6 +86,17 @@ export declare function fmtStroops(stroops: bigint | number | string): string;
  *  ride in the path/query). */
 export declare function assertRpcUrl(rpcUrl: string, label?: string): string;
 
+/** TOLLGATE_RPC_URL from env: trimmed URL, undefined when unset or
+ *  empty; junk throws named, value never echoed. */
+export declare function rpcUrlFromEnv(
+  env?: Record<string, string | undefined>): string | undefined;
+
+/** RPC server for TOLLGATE_RPC_URL (MCP + operate tools): unset
+ *  keeps the public testnet default with rpcUrl null. */
+export declare function rpcFromEnv(
+  env?: Record<string, string | undefined>):
+  { rpcImpl: Rpc.Server; rpcUrl: string | null };
+
 export declare function explorerTx(hash: string): string;
 export declare function explorerContract(contractId: string): string;
 

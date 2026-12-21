@@ -30,6 +30,7 @@ import {
   DEFAULT_TTL_THRESHOLD_LEDGERS, DEFAULT_TTL_EXTEND_TO_LEDGERS,
 } from "./ttl.js";
 import { parseVaultList } from "./notify.js";
+import { rpcFromEnv } from "./vault.js";
 
 export const HELP = `Tollgate TTL keeper — extend/restore vault storage TTLs before archival.
 
@@ -47,7 +48,10 @@ Options:
   --help                      this text
 
 Env: TOLLGATE_VAULT, TOLLGATE_OWNER_SECRET (fee payer, never printed),
-     TOLLGATE_TTL_THRESHOLD_LEDGERS, TOLLGATE_TTL_EXTEND_TO_LEDGERS.
+     TOLLGATE_TTL_THRESHOLD_LEDGERS, TOLLGATE_TTL_EXTEND_TO_LEDGERS,
+     TOLLGATE_RPC_URL (own Soroban RPC provider, https; http only
+     loopback — unset uses the public testnet endpoint; junk
+     refuses startup named, value never echoed).
 Exit 0 = all vaults healthy; exit 2 = due/archived/unmaintainable vault.`;
 
 function ledgerArg(name, value) {
@@ -129,7 +133,7 @@ function fleetVaults() {
  *  and reported, never blocking the rest. checkImpl/maintainImpl are
  *  injectable for tests. Returns {healthy, results}. */
 export async function runKeeper({
-  vaults, check, signerKeypair, thresholdLedgers, extendToLedgers,
+  vaults, check, signerKeypair, thresholdLedgers, extendToLedgers, rpcImpl,
   checkImpl = checkVaultTtl, maintainImpl = maintainVaultTtl,
   log = (line) => console.log(line),
 }) {
@@ -145,9 +149,11 @@ export async function runKeeper({
   for (const contractId of vaults) {
     try {
       const report = check
-        ? await checkImpl({ contractId, thresholdLedgers, extendToLedgers })
+        ? await checkImpl(
+          { contractId, thresholdLedgers, extendToLedgers, rpcImpl })
         : await maintainImpl(
-          { contractId, signerKeypair, thresholdLedgers, extendToLedgers });
+          { contractId, signerKeypair, thresholdLedgers, extendToLedgers,
+            rpcImpl });
       const healthy = check ? report.summary.healthy : report.healthy;
       const line = { type: "tollgate.ttl", mode: check ? "check" : "maintain",
         healthy, ...ttlReportJson(report) };
@@ -164,10 +170,14 @@ export async function runKeeper({
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const opts = parseArgs(argv, env);
   if (opts.help) { console.log(HELP); return 0; }
+  // Own RPC provider, resolved eagerly: junk refuses startup
+  // named instead of maintaining through the public endpoint the
+  // operator thought they had replaced.
+  const { rpcImpl } = rpcFromEnv(env);
   const vaults = opts.vaults.length ? [...new Set(opts.vaults)] : fleetVaults();
   const signerKeypair = !opts.check && env.TOLLGATE_OWNER_SECRET
     ? StellarSdk.Keypair.fromSecret(env.TOLLGATE_OWNER_SECRET) : null;
-  const { healthy } = await runKeeper({ ...opts, vaults, signerKeypair });
+  const { healthy } = await runKeeper({ ...opts, vaults, signerKeypair, rpcImpl });
   return healthy ? 0 : 2;
 }
 

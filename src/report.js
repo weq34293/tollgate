@@ -36,7 +36,7 @@
 // keys, no signing.
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { fromStroops, explorerTx, OWNER_ADMIN_METHODS } from "./vault.js";
+import { fromStroops, explorerTx, OWNER_ADMIN_METHODS, rpcFromEnv } from "./vault.js";
 
 const amountFields = (amount) => amount == null
   ? { amountStroops: null, amount: null }
@@ -239,7 +239,11 @@ with exact stroops and per-asset totals, indexed live from chain
 (~30-60 s; partial coverage is labelled, never exported as
 complete). No --registry means the demo fleet
 (demo/vaults.json); pass your own registry for your vaults, and
---out for CSV so npm's banner lines stay out of the file.`;
+--out for CSV so npm's banner lines stay out of the file.
+Env: TOLLGATE_RPC_URL points the index scan at your own Soroban
+RPC provider (https; http only loopback — unset reads the public
+testnet endpoint; junk refuses startup named, value never
+echoed). Denial history still scans the public Horizon endpoint.`;
 
 export function parseReportArgs(argv) {
   const out = { format: "json", out: null, registry: null };
@@ -269,13 +273,17 @@ export function parseReportArgs(argv) {
   return out;
 }
 
-export async function main(argv = process.argv.slice(2)) {
+export async function main(argv = process.argv.slice(2), env = process.env) {
   // Sole --help/-h before any registry read or chain indexing.
   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
     console.log(USAGE);
     return null;
   }
   const args = parseReportArgs(argv);
+  // Own RPC provider, resolved eagerly: junk refuses startup
+  // named instead of indexing through the public endpoint the
+  // operator thought they had replaced.
+  const { rpcImpl } = rpcFromEnv(env);
   const registryPath = args.registry
     ?? fileURLToPath(new URL("../demo/vaults.json", import.meta.url));
   if (!existsSync(registryPath)) {
@@ -283,7 +291,7 @@ export async function main(argv = process.argv.slice(2)) {
   }
   const registry = JSON.parse(readFileSync(registryPath, "utf8"));
   const { indexFleet } = await import("./indexer.js");
-  const report = buildAuditReport(await indexFleet(registry));
+  const report = buildAuditReport(await indexFleet(registry, { rpcImpl }));
   const text = args.format === "csv"
     ? reportToCsv(report) : JSON.stringify(report, null, 2) + "\n";
   if (args.out) {

@@ -9,7 +9,8 @@
 // by test/package-entry.test.js).
 export {
   VaultClient, OwnerClient, DENY_REASONS, SOROBAN_RPC, rpc,
-  invokeContract, extractContractErrorCode, assertRpcUrl, rotateAgent,
+  invokeContract, extractContractErrorCode, assertRpcUrl, rpcUrlFromEnv,
+  rpcFromEnv, rotateAgent,
   setMerchantCap, getMerchantCap, approveSpend, rejectSpend,
   getPending, explorerTx, explorerContract,
   toStroops, fromStroops,

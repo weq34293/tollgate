@@ -64,7 +64,7 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { fetchVaultEvents } from "./indexer.js";
-import { getPending, fromStroops, rpc } from "./vault.js";
+import { getPending, fromStroops, rpcFromEnv } from "./vault.js";
 
 export const DEFAULT_INTERVAL_SEC = 15;
 /** Re-notify a pending request this many ledgers before it expires
@@ -321,7 +321,10 @@ Env: TOLLGATE_VAULT (comma-separated for several vaults),
      TOLLGATE_NOTIFY_WEBHOOK (global fallback webhook),
      TOLLGATE_NOTIFY_WEBHOOKS (<contractId>=<url>,<contractId>=<url>
      dedicated webhooks), TOLLGATE_NOTIFY_FORMAT,
-     TOLLGATE_NOTIFY_STATE, TOLLGATE_SOURCE_ACCOUNT. Without --vault,
+     TOLLGATE_NOTIFY_STATE, TOLLGATE_SOURCE_ACCOUNT,
+     TOLLGATE_RPC_URL (own Soroban RPC provider, https; http only
+     loopback — unset reads the public testnet endpoint; junk
+     refuses startup named, value never echoed). Without --vault,
      the vault in demo/approval-deployment.json is watched. Several
      vaults are polled concurrently in one process, each with its own
      dedupe state; one vault's RPC failure does not block or delay
@@ -906,6 +909,10 @@ export async function runOnce({
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const opts = parseArgs(argv, env);
   if (opts.help) { console.log(HELP); return 0; }
+  // Own RPC provider, resolved eagerly: junk refuses startup
+  // named instead of polling the public endpoint the operator
+  // thought they had replaced.
+  const { rpcImpl, rpcUrl } = rpcFromEnv(env);
   const defaults = deploymentDefaults();
   const vaults = opts.vaults.length ? opts.vaults
     : (defaults.vault ? [defaults.vault] : []);
@@ -921,7 +928,11 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     webhookFormat: opts.webhookFormat,
     lookbackLedgers: opts.lookbackLedgers,
     notifyHistory: opts.notifyHistory,
-    fetchLatestLedger: async () => (await rpc.getLatestLedger()).sequence,
+    fetchEvents: (ids, o) => fetchVaultEvents(ids, { ...o, rpcImpl }),
+    fetchPending: ({ contractId, sourceAccount: src }) =>
+      getPending({ contractId, sourceAccount: src, rpcImpl }),
+    fetchLatestLedger: async () =>
+      (await rpcImpl.getLatestLedger()).sequence,
   });
   if (opts.once) {
     const r = await poll();
@@ -929,6 +940,9 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   }
   console.error(JSON.stringify({
     type: "tollgate.notify.start", vaults,
+    // Which endpoint polls read through; never the URL itself
+    // (provider keys ride in its path/query).
+    rpc: rpcUrl ? "own (TOLLGATE_RPC_URL)" : "public testnet",
     intervalSec: opts.intervalSec,
     webhook: Boolean(opts.webhookUrl) || Object.keys(webhookByVault).length > 0,
     // Format each vault will actually post in (dedicated route or

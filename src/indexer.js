@@ -17,6 +17,12 @@ import { DENY_REASONS, OWNER_ADMIN_METHODS, SOROBAN_RPC, extractContractErrorCod
 export { extractContractErrorCode };
 
 export const HORIZON = "https://horizon-testnet.stellar.org";
+// Default Soroban RPC: the public testnet endpoint. Every reader
+// below takes {rpcImpl} so the operate tools can route through
+// the operator's own provider (TOLLGATE_RPC_URL, resolved in
+// vault.js rpcFromEnv); unset keeps this default exactly. The
+// Horizon history scan in fetchDenials is a separate surface and
+// still reads the public Horizon endpoint.
 const rpc = new StellarSdk.rpc.Server(SOROBAN_RPC);
 
 /** Owner audit-event topics emitted by the vault (see lib.rs). */
@@ -163,8 +169,8 @@ export function cursorLedger(cursor) {
   return Number.isFinite(toid) && toid > 0 ? Math.floor(toid / 4294967296) : null;
 }
 
-export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000, tokenContractIds = [] } = {}) {
-  const latest = await rpc.getLatestLedger();
+export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000, tokenContractIds = [], rpcImpl = rpc } = {}) {
+  const latest = await rpcImpl.getLatestLedger();
   const startLedger = Math.max(1, latest.sequence - lookbackLedgers);
   const vaultSet = new Set(contractIds);
   const filters = buildEventFilters(contractIds, tokenContractIds);
@@ -181,7 +187,7 @@ export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000,
       // RPC scans a bounded ledger range per page: an empty page is
       // not the end, only a cursor that stops advancing is.
       for (let page = 0; page < 500; page++) {
-        const res = await rpc.getEvents({
+        const res = await rpcImpl.getEvents({
           filters: group,
           limit: 1000,
           ...(cursor ? { cursor } : { startLedger: segStart, endLedger: segEnd }),
@@ -368,7 +374,7 @@ export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
  *  "0 denials found" during a Horizon outage must never read as
  *  "never denied" on the dashboard or in the audit export. */
 export async function fetchDenials({ agent, owner, contractId }, checkSpend,
-    { fetchImpl = fetch, getTransaction, maxPages = 5, replayRpc } = {}) {
+    { fetchImpl = fetch, getTransaction, maxPages = 5, replayRpc, rpcImpl = rpc } = {}) {
   const scanAccount = async (account) => {
     const found = { records: [], complete: false, pagesFetched: 0,
       truncated: false, error: null };
@@ -426,7 +432,7 @@ export async function fetchDenials({ agent, owner, contractId }, checkSpend,
       try {
         const got = getTransaction
           ? await getTransaction(rec.hash)
-          : await rpc.getTransaction(rec.hash);
+          : await rpcImpl.getTransaction(rec.hash);
         errorCode = extractContractErrorCode(
           got?.diagnosticEventsXdr ?? got?.diagnosticEvents, contractId);
         if (errorCode) reasonSource = "diagnostic";
@@ -442,7 +448,7 @@ export async function fetchDenials({ agent, owner, contractId }, checkSpend,
         || decoded.via === "request_spend")) {
       const replay = checkSpend
         ? await checkSpend(decoded.to, decoded.amount, decoded.via)
-        : await replayDenial(agent, contractId, decoded.to, decoded.amount, decoded.via, replayRpc);
+        : await replayDenial(agent, contractId, decoded.to, decoded.amount, decoded.via, replayRpc ?? rpcImpl);
       if (replay?.denied) { reason = replay.denied; reasonSource = "replay"; }
     }
     denials.push({
@@ -490,12 +496,12 @@ async function replayDenial(agent, contractId, to, amount, via, rpcImpl = rpc) {
   return null;
 }
 
-async function readCall(contractId, method, sourceAccount, args = []) {
-  const account = await rpc.getAccount(sourceAccount);
+async function readCall(contractId, method, sourceAccount, args = [], rpcImpl = rpc) {
+  const account = await rpcImpl.getAccount(sourceAccount);
   const tx = new StellarSdk.TransactionBuilder(account, {
     fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET,
   }).addOperation(new StellarSdk.Contract(contractId).call(method, ...args)).setTimeout(60).build();
-  const sim = await rpc.simulateTransaction(tx);
+  const sim = await rpcImpl.simulateTransaction(tx);
   if (StellarSdk.rpc.Api.isSimulationError(sim)) throw new Error(sim.error);
   return StellarSdk.scValToNative(sim.result.retval);
 }
@@ -505,12 +511,12 @@ async function readCall(contractId, method, sourceAccount, args = []) {
  *  sub-budget set; vaults deployed before merchant caps have no such
  *  methods, so those reads fail soft to empty maps (never break the
  *  dashboard over an old vault). */
-export async function fetchVaultState({ contractId, agent }) {
+export async function fetchVaultState({ contractId, agent, rpcImpl = rpc }) {
   const [policy, window, balance, allowlist] = await Promise.all([
-    readCall(contractId, "get_policy", agent),
-    readCall(contractId, "window_state", agent),
-    readCall(contractId, "vault_balance", agent),
-    readCall(contractId, "get_allowlist", agent),
+    readCall(contractId, "get_policy", agent, [], rpcImpl),
+    readCall(contractId, "window_state", agent, [], rpcImpl),
+    readCall(contractId, "vault_balance", agent, [], rpcImpl),
+    readCall(contractId, "get_allowlist", agent, [], rpcImpl),
   ]);
   const merchantCaps = {};
   const merchantWindows = {};
@@ -518,7 +524,7 @@ export async function fetchVaultState({ contractId, agent }) {
   // so they read as an empty queue, never an error.
   let pending = [];
   try {
-    pending = (await readCall(contractId, "get_pending", agent)).map((r) => ({
+    pending = (await readCall(contractId, "get_pending", agent, [], rpcImpl)).map((r) => ({
       id: Number(r.id), to: r.to, amount: BigInt(r.amount),
       requestedLedger: Number(r.requested_ledger),
       expiresLedger: Number(r.expires_ledger),
@@ -527,11 +533,11 @@ export async function fetchVaultState({ contractId, agent }) {
   await Promise.all((allowlist ?? []).map(async (merchant) => {
     try {
       const arg = StellarSdk.Address.fromString(merchant).toScVal();
-      const cap = BigInt(await readCall(contractId, "get_merchant_cap", agent, [arg]));
+      const cap = BigInt(await readCall(contractId, "get_merchant_cap", agent, [arg], rpcImpl));
       if (cap > 0n) {
         merchantCaps[merchant] = cap;
         merchantWindows[merchant] =
-          await readCall(contractId, "merchant_window_state", agent, [arg]);
+          await readCall(contractId, "merchant_window_state", agent, [arg], rpcImpl);
       }
     } catch { /* pre-merchant-cap vault: no sub-budgets to show */ }
   }));
@@ -602,12 +608,13 @@ export function summarizeFleet(vaults) {
  *  offline tests. */
 export async function indexFleet(registry, {
   checkSpendFor,
+  rpcImpl,
   fetchState = fetchVaultState,
   fetchEvents = fetchVaultEvents,
   fetchDenialsImpl = fetchDenials,
 } = {}) {
   const stateResults = await Promise.all(registry.map((entry) =>
-    fetchState(entry).then(
+    fetchState({ ...entry, rpcImpl }).then(
       (state) => ({ state, stateError: null }),
       (e) => ({ state: null, stateError: String(e?.message ?? e) }))));
   const tokenContractIds = [...new Set(
@@ -615,7 +622,7 @@ export async function indexFleet(registry, {
   let events = [], eventsError = null;
   try {
     events = await fetchEvents(
-      registry.map((v) => v.contractId), { tokenContractIds });
+      registry.map((v) => v.contractId), { tokenContractIds, rpcImpl });
   } catch (e) {
     events = Array.isArray(e?.partialEvents) ? e.partialEvents : [];
     eventsError = String(e?.message ?? e);
@@ -628,7 +635,7 @@ export async function indexFleet(registry, {
     const owner = stateResults[i].state?.policy?.owner ?? entry.owner ?? null;
     const { denials, coverage: denialsCoverage } =
       await fetchDenialsImpl({ ...entry, owner },
-        checkSpendFor?.(entry)).catch((e) => ({
+        checkSpendFor?.(entry), { rpcImpl }).catch((e) => ({
         denials: [],
         coverage: { complete: false, pagesFetched: 0, truncated: false,
           error: String(e?.message ?? e), ownerScanned: false },

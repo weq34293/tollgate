@@ -17,9 +17,11 @@ export const rpc = new StellarSdk.rpc.Server(SOROBAN_RPC);
 // against its getEvents limits). An adopter running an agent for
 // real points the clients at their own provider instead —
 // VaultClient/OwnerClient {rpcUrl} (or {rpcImpl} for a prebuilt
-// SDK Server / test double), MCP via TOLLGATE_RPC_URL. Before this,
-// rpcUrl was silently ignored by both clients and the env var by
-// MCP: spends kept going to the public endpoint the operator
+// SDK Server / test double), MCP and the operate tools
+// (dashboard/report/notify/ttl-keeper, via the indexer) via
+// TOLLGATE_RPC_URL. Before this, rpcUrl was silently ignored by
+// both clients and the env var by MCP and every operate tool:
+// spends and reads kept going to the public endpoint the operator
 // thought they had replaced, the same silently-ignored-config
 // failure as a silently ignored guard. Transport rule matches the
 // facilitator/webhook rule: https anywhere, plaintext http only to
@@ -86,6 +88,29 @@ function resolveRpc({ rpcUrl, rpcImpl } = {}) {
     };
   }
   return { rpcImpl: rpc, rpcUrl: null };
+}
+
+/** Own RPC endpoint from env, validated eagerly: trimmed,
+ *  empty-means-unset, https (http loopback only), named
+ *  TOLLGATE_RPC_URL, value never echoed. Returns the trimmed URL
+ *  or undefined. Shared by MCP and the operate tools so every
+ *  entry point applies the same discipline. */
+export function rpcUrlFromEnv(env = process.env) {
+  const raw = env.TOLLGATE_RPC_URL?.trim() || null;
+  if (!raw) return undefined;
+  return assertRpcUrl(raw, "TOLLGATE_RPC_URL");
+}
+
+/** {rpcImpl, rpcUrl|null} for TOLLGATE_RPC_URL: unset keeps the
+ *  public testnet default exactly (rpcUrl null); set builds an
+ *  SDK server for the operator's endpoint; junk throws named at
+ *  startup instead of being silently ignored while reads keep
+ *  going through the public endpoint. */
+export function rpcFromEnv(env = process.env) {
+  const rpcUrl = rpcUrlFromEnv(env);
+  return rpcUrl === undefined
+    ? { rpcImpl: rpc, rpcUrl: null }
+    : { rpcImpl: resolveRpc({ rpcUrl }).rpcImpl, rpcUrl };
 }
 
 export const DENY_REASONS = {

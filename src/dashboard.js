@@ -25,14 +25,16 @@ import { createServer } from "node:http";
 import { readFileSync, existsSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { indexFleet } from "./indexer.js";
-import { fromStroops, explorerTx, explorerContract, OWNER_ADMIN_METHODS } from "./vault.js";
+import { fromStroops, explorerTx, explorerContract, OWNER_ADMIN_METHODS, rpcFromEnv } from "./vault.js";
 import { lintPolicy, fmtStroops, checkStrKey } from "./lint.js";
 import { diffPolicies } from "./diff.js";
 
 export const DASHBOARD_USAGE =
   "usage: npm run dashboard -- [--registry <vaults.json>]  " +
   "(env: TOLLGATE_REGISTRY, PORT default 4020, HOST default " +
-  "127.0.0.1 loopback-only; no registry = demo fleet)";
+  "127.0.0.1 loopback-only, TOLLGATE_RPC_URL own Soroban RPC " +
+  "provider (https; http only loopback; junk refuses startup); " +
+  "no registry = demo fleet)";
 
 /** Dashboard argv/env: --registry <file> wins over TOLLGATE_REGISTRY
  *  (trimmed, empty-means-unset); sole --help/-h is help. Anything
@@ -526,18 +528,22 @@ export function listenConfig(env = process.env) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  let args, registry, host, port;
+  let args, registry, host, port, rpcImpl, rpcUrl;
   try {
     args = parseDashboardArgs(process.argv.slice(2), process.env);
     if (args.help) { console.log(DASHBOARD_USAGE); process.exit(0); }
     registry = loadRegistry(args.registryPath);
     ({ host, port } = listenConfig());
+    // Own RPC provider, resolved eagerly: junk refuses startup
+    // named instead of indexing through the public endpoint the
+    // operator thought they had replaced.
+    ({ rpcImpl, rpcUrl } = rpcFromEnv(process.env));
   } catch (e) {
     console.error(e.message);
     process.exit(2);
   }
   const { fleet } = createFleetCache({
-    load: async () => annotateFleet(await indexFleet(registry)),
+    load: async () => annotateFleet(await indexFleet(registry, { rpcImpl })),
     onError: (e) => console.log("fleet index failed: " + e.message),
   });
   createServer(async (req, res) => {
@@ -555,6 +561,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     // must never be a guess from the page contents.
     console.log(`registry: ${args.registryPath ?? "demo/vaults.json (demo fleet)"} ` +
       `(${registry.length} vault${registry.length === 1 ? "" : "s"})`);
+    // Which endpoint indexing reads through; never the URL itself
+    // (provider keys ride in its path/query).
+    console.log(`rpc: ${rpcUrl ? "own endpoint (TOLLGATE_RPC_URL)" : "public testnet endpoint"}`);
     if (host !== "127.0.0.1" && host !== "::1" && host !== "localhost")
       console.log("warning: HOST exposes this unauthenticated console beyond loopback");
     // Warm the fleet cache at boot: a full index scan takes ~20-60 s

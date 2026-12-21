@@ -46,7 +46,7 @@ import { createInterface } from "node:readline";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { VaultClient, assertRpcUrl } from "./vault.js";
+import { VaultClient, rpcUrlFromEnv } from "./vault.js";
 import { simulate } from "./simulate.js";
 import { recommendPolicy } from "./recommend.js";
 import { guardNoArgs } from "./no-args.js";
@@ -503,14 +503,10 @@ export function intentPolicyFromEnv(env = process.env) {
   return policy;
 }
 
-/** Own RPC endpoint from env, validated eagerly like the intent
- *  policy: trimmed, empty-means-unset, https (http loopback only),
- *  named TOLLGATE_RPC_URL, value never echoed. */
-export function rpcUrlFromEnv(env = process.env) {
-  const raw = env.TOLLGATE_RPC_URL?.trim() || null;
-  if (!raw) return undefined;
-  return assertRpcUrl(raw, "TOLLGATE_RPC_URL");
-}
+// Own RPC endpoint from env (rpcUrlFromEnv in vault.js, shared
+// with the operate tools): validated eagerly like the intent
+// policy, named TOLLGATE_RPC_URL, value never echoed.
+export { rpcUrlFromEnv };
 
 export function vaultFromEnv(env = process.env) {
   // Validated first: a malformed guard config is named as such even
