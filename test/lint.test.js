@@ -272,3 +272,28 @@ test("lint: BigInt / circular field values fail closed, never throw", () => {
   const circ = { ...good }; circ.self = circ;
   assert.equal(lintPolicy({ ...circ, windowLedgers: circ }).ok, false);
 });
+
+test("lint: engaged kill switch warns and zeroes the effective ceiling", () => {
+  // paused/revoked are first-class policy state (simulate denies #2/#1,
+  // MCP schema declares booleans, dashboard live policy carries both),
+  // but lint ignored them: a paused vault linted clean with the full
+  // window ceiling, and paused:"false" (truthy; simulate reads it as
+  // paused) passed with zero findings.
+  for (const [over, code] of [[{ paused: true }, "POLICY_PAUSED"],
+                              [{ revoked: true }, "POLICY_REVOKED"]]) {
+    const r = lintPolicy({ ...good, ...over });
+    assert.equal(r.ok, true, code); // deployable state, not a structural error
+    assert.ok(codes(r, "warning").includes(code), JSON.stringify(r.findings));
+    assert.equal(r.summary.effectiveWindowCeilingStroops, "0", code);
+  }
+  for (const over of [{ paused: "false" }, { revoked: "" }, { paused: 0 }]) {
+    const r = lintPolicy({ ...good, ...over });
+    assert.equal(r.ok, false, JSON.stringify(over));
+    assert.ok(codes(r, "error").includes("KILL_SWITCH_INVALID"),
+      JSON.stringify(r.findings));
+  }
+  // Absent / false / null = not engaged: no finding, ceiling untouched.
+  const clean = lintPolicy({ ...good, paused: false, revoked: null });
+  assert.deepEqual(clean.findings, []);
+  assert.notEqual(clean.summary.effectiveWindowCeilingStroops, "0");
+});

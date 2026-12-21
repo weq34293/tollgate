@@ -367,6 +367,9 @@ export function recommendPolicy(traffic, options = {}) {
     if (b.merchantCaps != null
         && (typeof b.merchantCaps !== "object" || Array.isArray(b.merchantCaps)))
       throw new Error("options.baselinePolicy.merchantCaps must map address to cap XLM");
+    for (const field of ["paused", "revoked"])
+      if (b[field] != null && typeof b[field] !== "boolean")
+        throw new Error(`options.baselinePolicy.${field} must be a boolean`);
     baselineMeta = {
       perTxCapStroops: parseAmount(b.perTxCap, "baselinePolicy.perTxCap"),
       windowLimitStroops: parseAmount(b.windowLimit, "baselinePolicy.windowLimit"),
@@ -389,6 +392,14 @@ export function recommendPolicy(traffic, options = {}) {
       merchantCaps: b.merchantCaps ?? {},
       startLedger: b.startLedger ?? startLedger,
     };
+    // false = absent for kill-switch state; don't emit it, or a
+    // winning baseline would carry paused:false into the
+    // recommendation and deploy-vault would reject it as
+    // simulate-only state. true stays: the report must show the
+    // baseline as the kill-switched policy it is (and it is never
+    // recommended, below).
+    if (!baselinePolicy.paused) delete baselinePolicy.paused;
+    if (!baselinePolicy.revoked) delete baselinePolicy.revoked;
   } else if (legit.length) {
     const maxTrail = legitTrail.sums.reduce((a, s) => (s > a ? s : a), 0n);
     baselineMeta = {
@@ -424,7 +435,17 @@ export function recommendPolicy(traffic, options = {}) {
         .filter((f) => f.severity === "error" && !f.code.startsWith("ADDRESS_"))
         .map((f) => f.code)
     : [];
+  // A kill-switched baseline (paused/revoked) scores 0 because the
+  // switch is engaged, not because its caps are bad. It is reported
+  // for comparison but never recommended: emitting it would hand
+  // back a policy carrying paused/revoked:true, which deploy-vault
+  // rejects as simulate-only state and which no fresh vault can
+  // start in. The recommendation is a spendable policy; applying
+  // its limits to the live vault does not lift the switch.
+  const baselineKillSwitch = baselinePolicy?.revoked ? "revoked"
+    : baselinePolicy?.paused ? "paused" : null;
   const baselineEligible = !!baseline && baseline.metrics.feasible
+    && !baselineKillSwitch
     && baselineLintErrors.length === 0
     && baselineMeta.allowlist.length <= MAX_ALLOWLIST
     && new Set(baselineMeta.allowlist).size === baselineMeta.allowlist.length
@@ -557,6 +578,10 @@ export function recommendPolicy(traffic, options = {}) {
     notes.push("baseline violates maxAttackLoss; recommendation is constrained below it");
   if (baselineLintErrors.length)
     notes.push(`baseline is contract-invalid (${[...new Set(baselineLintErrors)].join(", ")}); reported for comparison, never recommended`);
+  if (baselineKillSwitch)
+    notes.push(`baseline is ${baselineKillSwitch} (kill switch engaged): its score is 0 because every spend denies, not because its caps are bad; reported for comparison, never recommended. The recommendation is a spendable policy — applying its limits does not lift the switch (${baselineKillSwitch === "paused"
+      ? "unpausing is a separate owner action"
+      : "revocation is irreversible; the agent needs a new vault"})`);
   if (best.meta.approvalThresholdStroops > 0n
       && best.meta.approvalThresholdStroops >= best.meta.perTxCapStroops)
     notes.push("no live approval tier in the recommendation: a threshold at/above perTxCap can never fire (#5 beats #15), so approvalThreshold is emitted as 0 (disabled)");

@@ -123,8 +123,9 @@ export const fmtStroops = (stroops) => {
 /**
  * policy: same shape as simulate() — { perTxCap, windowLimit,
  * windowLedgers, maxTxsPerWindow?, approvalThreshold?, allowlist,
- * merchantCaps?, expiresLedger?, balance?, owner?, agent?, vault?,
- * token? } (amounts XLM decimal). opts.currentLedger enables the
+ * merchantCaps?, expiresLedger?, balance?, paused?, revoked?,
+ * owner?, agent?, vault?, token? } (amounts XLM decimal).
+ * opts.currentLedger enables the
  * expiry checks the constructor makes against the live ledger.
  * Returns { ok, findings: [{severity, code, field, message, fix,
  * onChainError?}], summary } — ok means no errors (warnings allowed).
@@ -380,6 +381,36 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
   // here made emptying the allowlist look like a ceiling *raise* in
   // diff.js whenever merchant caps had bound the old ceiling.)
   if (ceiling != null && allowlist.length === 0) ceiling = 0n;
+
+  // Kill-switch state: paused/revoked are first-class policy state
+  // (simulate denies #2/#1, the MCP schema declares booleans, the
+  // dashboard live policy carries both), but lint used to ignore
+  // them — a paused vault linted clean at the full window ceiling,
+  // and paused:"false" (truthy; simulate reads it as paused) passed
+  // with zero findings. Engaged = warning + ceiling 0, like the
+  // empty allowlist; present non-boolean = error, fail closed,
+  // matching diff. Absent/null/false = not engaged.
+  let killSwitch = false;
+  for (const [field, code, onChainError, message, fix] of [
+    ["paused", "POLICY_PAUSED", 2,
+     "policy is paused (kill switch engaged): every spend denies #2 PAUSED and the effective window ceiling is 0 until the owner unpauses; a freshly deployed vault starts unpaused, so paused:true only describes a live vault, it is not a deploy input",
+     "unpause the vault (owner) when spending should resume, or drop paused from a deploy policy"],
+    ["revoked", "POLICY_REVOKED", 1,
+     "policy is revoked (kill switch engaged): every spend denies #1 REVOKED and the effective window ceiling is 0; revocation is irreversible (agent rotation cannot un-revoke) and a freshly deployed vault starts unrevoked, so revoked:true only describes a live vault, it is not a deploy input",
+     "deploy a new vault for the agent, or drop revoked from a deploy policy"],
+  ]) {
+    const v = policy[field];
+    if (v == null || v === false) continue;
+    if (typeof v !== "boolean") {
+      add("error", "KILL_SWITCH_INVALID", field,
+        `${field} ${showValue(v)} is not a boolean: the contract's ${field} is a bool, and a truthy string like "false" reads as engaged in simulate while ""/0 read as spendable`,
+        `set ${field} to true/false or drop it`, 10);
+      continue;
+    }
+    killSwitch = true;
+    add("warning", code, field, message, fix, onChainError);
+  }
+  if (killSwitch && ceiling != null) ceiling = 0n;
 
   if (balance != null && cap != null && balance === 0n)
     add("warning", "BALANCE_ZERO", "balance",

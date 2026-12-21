@@ -202,3 +202,32 @@ test("malformed baseline/options fail with named errors, not simulate crashes", 
   assert.throws(() => recommendPolicy(
     [{ to: "GM", amount: 1, ledger: 4294967296 }]), /traffic\[0\]\.ledger/);
 });
+
+test("kill-switched baseline is reported, never recommended, and named", () => {
+  // A paused/revoked baseline scored 0 with no note saying why (reads
+  // as bad caps), stayed eligible, and could even be emitted as the
+  // recommendation carrying revoked:true — which deploy-vault then
+  // rejects as simulate-only state. Non-boolean baseline state was
+  // silently truthy-coerced by simulate.
+  const M = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
+  const traffic = [{ to: M, amount: "1", ledger: 100, kind: "legit" }];
+  const base = { perTxCap: "5", windowLimit: "20", windowLedgers: 17280, allowlist: [M] };
+  const r = recommendPolicy(traffic, { baselinePolicy: { ...base, paused: true } });
+  assert.equal(r.report.baseline.legitAllowed, 0);
+  assert.equal(r.report.baseline.eligible, false);
+  assert.ok(r.report.notes.some((n) => /paused|kill switch/i.test(n)),
+    JSON.stringify(r.report.notes));
+  assert.equal(r.policy.paused, undefined);
+  // All-attack tie: the revoked baseline must not be the recommendation.
+  const atk = recommendPolicy(
+    [{ to: M, amount: "10", ledger: 100, kind: "attack" }],
+    { baselinePolicy: { perTxCap: "0.5", windowLimit: "0.5",
+        windowLedgers: 17280, allowlist: [], revoked: true } });
+  assert.equal(atk.policy.revoked, undefined);
+  assert.equal(atk.report.baseline.eligible, false);
+  assert.ok(atk.report.notes.some((n) => /revoked/i.test(n)),
+    JSON.stringify(atk.report.notes));
+  assert.throws(() => recommendPolicy(traffic,
+    { baselinePolicy: { ...base, paused: "false" } }),
+    /baselinePolicy\.paused must be a boolean/);
+});

@@ -108,6 +108,14 @@ export function simulate(policy, traffic) {
   if (policy.merchantCaps != null
     && (typeof policy.merchantCaps !== "object" || Array.isArray(policy.merchantCaps)))
     throw new Error("policy.merchantCaps must be an object mapping address to cap");
+  // Kill-switch state is a bool on-chain: absent/null means false,
+  // but a present non-boolean is a state the contract cannot hold —
+  // "false" is truthy (denied PAUSED) while ""/0 silently allowed.
+  // Throw, like the u32 fields, instead of truthy-coercing; diff and
+  // lint fail closed on the same input.
+  for (const field of ["paused", "revoked"])
+    if (policy[field] != null && typeof policy[field] !== "boolean")
+      throw new Error(`policy.${field} must be a boolean, got ${JSON.stringify(policy[field])}`);
   for (let i = 0; i < traffic.length; i++) {
     u32Field(traffic[i]?.ledger, `traffic[${i}].ledger`);
     if (i > 0 && traffic[i].ledger < traffic[i - 1].ledger)

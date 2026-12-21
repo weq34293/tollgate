@@ -132,3 +132,15 @@ test("negative amount denies #4, invalid policy/traffic throws", () => {
     { to: "GM", amount: 0.5, ledger: 1001 }]);
   assert.equal(bal.byCode.INSUFFICIENT_VAULT_BALANCE, 1);
 });
+
+test("non-boolean kill-switch state throws instead of truthy-coercing", () => {
+  // paused:"false" used to deny PAUSED (truthy) while paused:"" / 0
+  // silently allowed — neither is a state the contract's bool can
+  // hold. diff already fails closed on these; simulate must too.
+  const t = [{ to: "GM", amount: 1, ledger: 1000 }];
+  for (const over of [{ paused: "false" }, { paused: "" }, { revoked: 1 }])
+    assert.throws(() => simulate({ ...P, ...over }, t),
+      /policy\.(paused|revoked) must be a boolean/, JSON.stringify(over));
+  assert.equal(simulate({ ...P, paused: false, revoked: null }, t).allowed, 1);
+  assert.equal(simulate({ ...P, paused: true }, t).byCode.PAUSED, 1);
+});
