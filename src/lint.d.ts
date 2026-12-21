@@ -13,6 +13,7 @@ export declare function parseLintArgs(argv: string[]): {
   json: boolean;
   currentLedger: number | null;
 };
-/** CLI entry: lint a policy file (or stdin with "-"/no file). */
+/** CLI entry: lint a policy file (or stdin with "-"/no file).
+ *  Returns null on sole --help/-h (usage printed, nothing read). */
 export declare function main(
-  argv?: string[]): Promise<ReturnType<typeof lintPolicy>>;
+  argv?: string[]): Promise<ReturnType<typeof lintPolicy> | null>;

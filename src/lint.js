@@ -436,6 +436,15 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
   };
 }
 
+const USAGE = `usage: npm run lint -- [policy.json] [--strict] [--json]
+         [--current-ledger <n>]
+
+Lints a policy JSON before any deploy transaction is spent: dead
+guards and contract-rejected configs fail here, not on-chain.
+No file (or "-") reads the policy JSON from stdin; --strict also
+fails on warnings; --current-ledger anchors expiry verdicts.
+Try: npm run lint -- examples/policy.json`;
+
 export function parseLintArgs(argv) {
   const out = { file: null, strict: false, json: false, currentLedger: null };
   for (let i = 0; i < argv.length; i++) {
@@ -451,14 +460,22 @@ export function parseLintArgs(argv) {
         throw new Error("--current-ledger needs a ledger number");
       }
       out.currentLedger = Number(raw);
-    } else if (a.startsWith("--")) throw new Error(`unknown argument ${a}`);
+    } else if (a.startsWith("--"))
+      throw new Error(`unknown argument ${a}\n${USAGE}`);
     else if (out.file == null) out.file = a;
-    else throw new Error(`unexpected argument ${a}`);
+    else throw new Error(`unexpected argument ${a}\n${USAGE}`);
   }
   return out;
 }
 
 export async function main(argv = process.argv.slice(2)) {
+  // Sole --help/-h is help (dashboard/deploy-vault convention):
+  // answered before any file or stdin read, so a first-time
+  // adopter never hangs on a silent stdin wait or an ENOENT "-h".
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+    console.log(USAGE);
+    return null;
+  }
   const args = parseLintArgs(argv);
   const raw = args.file && args.file !== "-"
     ? readFileSync(args.file, "utf8")

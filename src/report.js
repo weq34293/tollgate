@@ -231,12 +231,23 @@ export function reportToCsv(report) {
   ].join("\r\n") + "\r\n";
 }
 
+const USAGE = `usage: npm run report -- [--format json|csv] [--out <file>]
+         [--registry <vaults.json>]
+
+Owner audit export: spends, denials, approvals and owner actions
+with exact stroops and per-asset totals, indexed live from chain
+(~30-60 s; partial coverage is labelled, never exported as
+complete). No --registry means the demo fleet
+(demo/vaults.json); pass your own registry for your vaults, and
+--out for CSV so npm's banner lines stay out of the file.`;
+
 export function parseReportArgs(argv) {
   const out = { format: "json", out: null, registry: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!["--format", "--out", "--registry"].includes(a)) {
-      throw new Error(`unknown argument ${a} (expected --format/--out/--registry)`);
+      throw new Error(
+        `unknown argument ${a} (expected --format/--out/--registry)\n${USAGE}`);
     }
     // A missing value must fail loudly: silently treating --out
     // with no value as stdout, or eating the next flag as a
@@ -259,6 +270,11 @@ export function parseReportArgs(argv) {
 }
 
 export async function main(argv = process.argv.slice(2)) {
+  // Sole --help/-h before any registry read or chain indexing.
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+    console.log(USAGE);
+    return null;
+  }
   const args = parseReportArgs(argv);
   const registryPath = args.registry
     ?? fileURLToPath(new URL("../demo/vaults.json", import.meta.url));

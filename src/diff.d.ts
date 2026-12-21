@@ -10,6 +10,7 @@ export declare function parseDiffArgs(argv: string[]): {
   json: boolean;
   strict: boolean;
 };
-/** CLI entry: diff two policy files, weakening highlighted. */
+/** CLI entry: diff two policy files, weakening highlighted.
+ *  Returns null on sole --help/-h (usage printed, nothing read). */
 export declare function main(
-  argv?: string[]): Promise<ReturnType<typeof diffPolicies>>;
+  argv?: string[]): Promise<ReturnType<typeof diffPolicies> | null>;

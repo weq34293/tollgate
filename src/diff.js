@@ -349,22 +349,34 @@ export function diffPolicies(oldPolicy, newPolicy) {
   };
 }
 
+const USAGE = `usage: npm run diff -- [--json] [--strict] old.json new.json
+
+Diffs two policy JSONs before the change goes on-chain: every
+change is weakening/tightening/neutral, lifting paused/revoked
+diffs as weakening, and --strict fails unless the change is safe
+without review. Try: npm run diff -- examples/policy.json
+examples/policy-proposed.json`;
+
 export function parseDiffArgs(argv) {
   const out = { oldFile: null, newFile: null, json: false, strict: false };
   for (const a of argv) {
     if (a === "--json") out.json = true;
     else if (a === "--strict") out.strict = true;
-    else if (a.startsWith("--")) throw new Error(`unknown argument ${a}`);
+    else if (a.startsWith("--"))
+      throw new Error(`unknown argument ${a}\n${USAGE}`);
     else if (out.oldFile == null) out.oldFile = a;
     else if (out.newFile == null) out.newFile = a;
-    else throw new Error(`unexpected argument ${a}`);
+    else throw new Error(`unexpected argument ${a}\n${USAGE}`);
   }
-  if (!out.oldFile || !out.newFile)
-    throw new Error("usage: diff [--json] [--strict] old.json new.json");
+  if (!out.oldFile || !out.newFile) throw new Error(USAGE);
   return out;
 }
 
 export async function main(argv = process.argv.slice(2)) {
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+    console.log(USAGE);
+    return null;
+  }
   const args = parseDiffArgs(argv);
   const read = (f) => {
     try { return JSON.parse(readFileSync(f, "utf8")); }

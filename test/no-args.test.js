@@ -74,3 +74,32 @@ test("spending demos reject --dry-run before reading secrets or env", () => {
     assert.match(h.stdout, /usage:/, file);
   }
 });
+
+test("policy/operate CLIs: sole --help/-h prints usage exit 0, unknown args carry usage", () => {
+  // lint/diff/report are the ADOPTION step-2/5 tools a new adopter
+  // touches first, and were the only entry points whose --help was
+  // an "unknown argument" error (lint -h even tried to open a file
+  // named "-h"); every other entry point answers sole --help/-h
+  // with usage exit 0 before any file/stdin/network work.
+  const cases = [
+    ["src/lint.js", /usage: npm run lint/, /examples\/policy\.json/],
+    ["src/diff.js", /usage: npm run diff/, /examples\/policy-proposed\.json/],
+    ["src/report.js", /usage: npm run report/, /--registry/],
+  ];
+  for (const [file, usage, pointer] of cases) {
+    for (const flag of ["--help", "-h"]) {
+      const r = runEntry(file, [flag]);
+      assert.equal(r.status, 0, `${file} ${flag}: ${r.stdout} ${r.stderr}`);
+      assert.match(r.stdout, usage, file);
+      assert.match(r.stdout, pointer, file);
+    }
+    const bad = runEntry(file, ["--bogus"]);
+    assert.notEqual(bad.status, 0, file);
+    assert.match(bad.stderr, /unknown argument/, file);
+    assert.match(bad.stderr, usage, `${file}: error must carry usage`);
+    // Sole-only, like dashboard/deploy-vault: --help mixed with real
+    // args is still an unknown argument, never a silent no-op run.
+    const mixed = runEntry(file, ["--help", "--json"]);
+    assert.notEqual(mixed.status, 0, `${file} mixed --help`);
+  }
+});
