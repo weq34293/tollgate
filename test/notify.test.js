@@ -831,3 +831,101 @@ test("webhook transport safety: plaintext http off loopback is refused everywher
   assert.equal(parseWebhookMap(`${VAULT}=https://hooks.slack.com/services/T/B/x`)[VAULT],
     "https://hooks.slack.com/services/T/B/x");
 });
+
+test("expiry reminder: pending request near expiry re-notifies once, expired says expired", () => {
+  // The approval window is ~1 day (17,280 ledgers) and the owner is
+  // notified exactly once at request time; miss that one message and
+  // the request died silently — no reminder, no expired notice, and
+  // get_pending keeps returning the corpse. planNotifications now
+  // takes currentLedger: within the reminder window (default 720
+  // ledgers, ~1 h) an already-notified pending request queues one
+  // "expiring" reminder (deduped by its own seen key), and a request
+  // already past expiry queues "expired" instead of a misleading
+  // "approve before it expires" requested notice.
+  const req = pendingReq(11); // expiresLedger = 111 + 17280 = 17391
+  const seenReq = { seen: ["requested:11"], seeded: true };
+  // Far from expiry: silence (the requested notice already went out).
+  assert.deepEqual(planNotifications({
+    vault: VAULT, events: [], pending: [req], vaultState: seenReq,
+    currentLedger: 1000,
+  }).notifications, []);
+  // No current ledger known: no guessing, old behavior exactly.
+  assert.deepEqual(planNotifications({
+    vault: VAULT, events: [], pending: [req], vaultState: seenReq,
+  }).notifications, []);
+  // Inside the window: one expiring reminder with the countdown and
+  // the approve/reject commands, deduped on the next poll.
+  const near = planNotifications({
+    vault: VAULT, events: [], pending: [req], vaultState: seenReq,
+    currentLedger: req.expiresLedger - 100,
+  }).notifications;
+  assert.equal(near.length, 1);
+  assert.equal(near[0].event, "expiring");
+  assert.equal(near[0].ledgersRemaining, 100);
+  assert.match(near[0].message, /expir/i);
+  assert.match(near[0].approveHint, /approve_spend --id 11/);
+  assert.deepEqual(planNotifications({
+    vault: VAULT, events: [], pending: [req],
+    vaultState: { seen: ["requested:11", "expiring:11"], seeded: true },
+    currentLedger: req.expiresLedger - 50,
+  }).notifications, []);
+  // First sight already near expiry: the requested notice itself is
+  // the alert (it names the expiry ledger) — no double ping.
+  const firstSight = planNotifications({
+    vault: VAULT, events: [], pending: [req],
+    vaultState: { seen: [], seeded: true },
+    currentLedger: req.expiresLedger - 100,
+  }).notifications;
+  assert.deepEqual(firstSight.map((n) => n.event), ["requested"]);
+  // Past expiry: "expired", never "approve before it expires"; the
+  // reject cleanup hint stays, the approve hint (would deny #17) goes.
+  const dead = planNotifications({
+    vault: VAULT, events: [], pending: [req],
+    vaultState: { seen: [], seeded: true },
+    currentLedger: req.expiresLedger + 1,
+  }).notifications;
+  assert.deepEqual(dead.map((n) => n.event), ["expired"]);
+  assert.match(dead[0].message, /expired/i);
+  assert.equal(dead[0].approveHint, undefined);
+  assert.match(dead[0].rejectHint, /reject_spend --id 11/);
+  // Slack/Discord renderings must not synthesize the approve command
+  // back in for an expired request.
+  for (const fmt of ["slack", "discord"]) {
+    const payload = JSON.stringify(formatWebhookPayload(dead[0], fmt));
+    assert.ok(!payload.includes("approve_spend"), fmt);
+    assert.ok(payload.includes("reject_spend"), fmt);
+  }
+  assert.match(formatWebhookPayload(near[0], "slack").text, /expiring soon/);
+  // Junk clock inputs fail named instead of silently disabling.
+  assert.throws(() => planNotifications({
+    vault: VAULT, events: [], pending: [req], vaultState: seenReq,
+    currentLedger: "soon",
+  }), /currentLedger/);
+});
+
+test("runOnce expiry reminder: fetchLatestLedger wires the clock, failure only skips reminders", async () => {
+  const path = statePath();
+  const req = pendingReq(12); // expires 17392
+  const chain = fakeChain([], [req]);
+  let ledger = 1000;
+  const clock = async () => ledger;
+  const first = await run(chain, path, { fetchLatestLedger: clock });
+  assert.deepEqual(first.lines.map((n) => n.event), ["requested"]);
+  ledger = req.expiresLedger - 10; // inside the reminder window
+  const second = await run(chain, path, { fetchLatestLedger: clock });
+  assert.deepEqual(second.lines.map((n) => n.event), ["expiring"]);
+  const third = await run(chain, path, { fetchLatestLedger: clock });
+  assert.deepEqual(third.lines, [], "reminder deduped across polls");
+  assert.ok(loadState(path).vaults[VAULT].seen.includes("expiring:12"));
+  // Clock read fails: warning on stderr, approval notices still flow.
+  const path2 = statePath();
+  const chain2 = fakeChain([], []);
+  await run(chain2, path2); // seed baseline
+  chain2.events = [requested(13)];
+  const r = await run(chain2, path2, {
+    fetchLatestLedger: async () => { throw new Error("rpc down"); },
+  });
+  assert.deepEqual(r.lines.map((n) => n.event), ["requested"]);
+  assert.ok(r.errs.some((e) => e.type === "tollgate.notify.warning"
+    && /latest ledger/i.test(e.warning)));
+});

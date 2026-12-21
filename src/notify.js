@@ -39,6 +39,16 @@
 // requests still pending — those are actionable now. Pass
 // --notify-history to replay the backlog instead.
 //
+// The approval window is ~1 day (17,280 ledgers) and the requested
+// notice fires once: miss that one message and the request used to
+// die silently. With a current-ledger read (the CLI always wires
+// one; runOnce callers pass fetchLatestLedger), a still-pending
+// request inside the reminder window (default 720 ledgers, ~1 h)
+// re-notifies once as "expiring" with the countdown, and one already
+// past expiry notifies once as "expired" (approve would deny #17;
+// reject clears it) instead of a misleading "approve before it
+// expires". Each carries its own dedupe key, so neither repeats.
+//
 // Usage:
 //   node src/notify.js --once                 # one poll, then exit
 //   node src/notify.js --interval 15          # resident watcher
@@ -54,9 +64,12 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { fetchVaultEvents } from "./indexer.js";
-import { getPending, fromStroops } from "./vault.js";
+import { getPending, fromStroops, rpc } from "./vault.js";
 
 export const DEFAULT_INTERVAL_SEC = 15;
+/** Re-notify a pending request this many ledgers before it expires
+ *  (~1 h at ~5 s/ledger; the approval window itself is 17,280). */
+export const DEFAULT_EXPIRY_REMINDER_LEDGERS = 720;
 export const DEFAULT_STATE_PATH = join(homedir(), ".tollgate", "notify-state.json");
 const MAX_SEEN_KEYS = 1000; // request ids are monotonic; old keys can age out
 
@@ -320,7 +333,9 @@ Env: TOLLGATE_VAULT (comma-separated for several vaults),
      text/blocks, discord.com/api/webhooks gets Discord
      content/embeds, anything else the generic notification JSON;
      --webhook-format / TOLLGATE_NOTIFY_FORMAT overrides detection
-     for every target. Notifications are JSON
+     for every target. A pending request re-notifies once as
+     "expiring" ~1 h (720 ledgers) before its approval window ends,
+     and once as "expired" if it lapses undecided. Notifications are JSON
      lines on stdout; errors are JSON lines on stderr. Exit code 2
      in --once mode means a notification could not be delivered or a
      vault could not be polled (both retry next run).`;
@@ -366,20 +381,21 @@ const eventKey = (action, id) => `${action}:${id}`;
 
 // ---- notification shape ----------------------------------------------
 
-export function buildNotification({ vault, action, id, to, amount, expiresLedger, ledger, txHash, at, source }) {
+export function buildNotification({ vault, action, id, to, amount, expiresLedger, ledger, txHash, at, source, ledgersRemaining = null }) {
   const amountStroops = BigInt(amount);
   const amountXlm = fromStroops(amountStroops);
   const cli = (fn) =>
     `stellar contract invoke --id ${vault} --source <owner-key> --network testnet -- ${fn} --id ${id}`;
   return {
     type: "tollgate.approval",
-    event: action, // requested | approved | rejected
+    event: action, // requested | expiring | expired | approved | rejected
     vault,
     requestId: id,
     amountStroops: amountStroops.toString(),
     amountXlm,
     merchant: to ?? null,
     expiresLedger: expiresLedger ?? null,
+    ledgersRemaining: ledgersRemaining ?? null,
     ledger: ledger ?? null,
     txHash: txHash ?? null,
     at: at ?? null,
@@ -388,11 +404,26 @@ export function buildNotification({ vault, action, id, to, amount, expiresLedger
       ? `Approval needed: request #${id} wants ${amountXlm} XLM to ${to} from vault ${vault}` +
         (expiresLedger ? ` (expires at ledger ${expiresLedger})` : "") +
         `. Approve or reject it before it expires.`
-      : `Approval ${action}: request #${id} (${amountXlm} XLM to ${to}) on vault ${vault}.`,
-    ...(action === "requested" ? {
+      : action === "expiring"
+        ? `Approval expiring soon: request #${id} wants ${amountXlm} XLM to ${to} from vault ${vault}` +
+          ` and expires at ledger ${expiresLedger} (${ledgersRemaining} ledgers left` +
+          `, ~${Math.max(1, Math.round((ledgersRemaining ?? 0) * 5 / 60))} min).` +
+          ` Approve or reject it before it expires.`
+        : action === "expired"
+          ? `Approval expired: request #${id} (${amountXlm} XLM to ${to}) on vault ${vault}` +
+            ` passed its expiry ledger ${expiresLedger} undecided; approving it now` +
+            ` denies #17. Reject it to clear the queue, or have the agent re-request.`
+          : `Approval ${action}: request #${id} (${amountXlm} XLM to ${to}) on vault ${vault}.`,
+    ...(action === "requested" || action === "expiring" ? {
       approveHint: cli("approve_spend"),
       rejectHint: cli("reject_spend"),
       jsHint: `approveSpend({ contractId: "${vault}", ownerKeypair, id: ${id} }) / rejectSpend({ contractId: "${vault}", ownerKeypair, id: ${id} }) from src/vault.js`,
+    } : action === "expired" ? {
+      // No approve hint: it would only deny #17. Reject still works
+      // (cleanup while paused/revoked/expired) and clears the corpse
+      // get_pending keeps returning.
+      rejectHint: cli("reject_spend"),
+      jsHint: `rejectSpend({ contractId: "${vault}", ownerKeypair, id: ${id} }) from src/vault.js`,
     } : {}),
   };
 }
@@ -402,7 +433,14 @@ export function buildNotification({ vault, action, id, to, amount, expiresLedger
  *  {notifications, markSeen, seededNow} — markSeen keys are recorded
  *  without (or after) notification; the caller only persists a
  *  notification's key once delivery succeeds. */
-export function planNotifications({ vault, events, pending, vaultState, notifyHistory = false }) {
+export function planNotifications({ vault, events, pending, vaultState, notifyHistory = false,
+  currentLedger = null, expiryReminderLedgers = DEFAULT_EXPIRY_REMINDER_LEDGERS }) {
+  // A junk clock must fail named, not silently disable reminders.
+  if (currentLedger != null
+      && (!Number.isInteger(currentLedger) || currentLedger < 0))
+    throw new Error(`currentLedger must be a non-negative integer ledger, got ${currentLedger}`);
+  if (!Number.isInteger(expiryReminderLedgers) || expiryReminderLedgers < 0)
+    throw new Error(`expiryReminderLedgers must be a non-negative integer, got ${expiryReminderLedgers}`);
   const seen = new Set(vaultState?.seen ?? []);
   const seeded = vaultState?.seeded === true;
   const approvalEvents = (events ?? [])
@@ -435,12 +473,41 @@ export function planNotifications({ vault, events, pending, vaultState, notifyHi
   // Live queue: catches a request whose event aged out of RPC
   // retention or landed between event pages. Deduped against events.
   for (const r of pending ?? []) {
+    const remaining = currentLedger != null && Number.isInteger(r.expiresLedger)
+      ? r.expiresLedger - currentLedger : null;
+    if (remaining != null && remaining < 0) {
+      // get_pending returns expired requests until pruned; telling
+      // the owner to approve one "before it expires" would be a lie
+      // (approve denies #17). Say it expired, once.
+      queue(buildNotification({
+        vault, action: "expired", id: r.id, to: r.to,
+        amount: r.amountStroops ?? r.amount,
+        expiresLedger: r.expiresLedger, ledger: r.requestedLedger ?? null,
+        txHash: null, at: null, source: "pending",
+        ledgersRemaining: remaining,
+      }));
+      continue;
+    }
+    const alreadyNotified = seen.has(eventKey("requested", r.id));
     queue(buildNotification({
       vault, action: "requested", id: r.id, to: r.to,
       amount: r.amountStroops ?? r.amount,
       expiresLedger: r.expiresLedger, ledger: r.requestedLedger ?? null,
       txHash: null, at: null, source: "pending",
     }));
+    // Reminder only when the requested notice went out in an earlier
+    // poll: first sight near expiry already alerts with the expiry
+    // ledger named, and a second ping in the same poll is noise.
+    if (remaining != null && remaining <= expiryReminderLedgers
+        && alreadyNotified) {
+      queue(buildNotification({
+        vault, action: "expiring", id: r.id, to: r.to,
+        amount: r.amountStroops ?? r.amount,
+        expiresLedger: r.expiresLedger, ledger: r.requestedLedger ?? null,
+        txHash: null, at: null, source: "pending",
+        ledgersRemaining: remaining,
+      }));
+    }
   }
   return { notifications, markSeen, seededNow: !seeded };
 }
@@ -485,10 +552,13 @@ function notificationFields(n) {
     ["Tx", n.txHash ?? "—"],
   ];
 }
-const commandLines = (n) => [
-  n.approveHint ?? cliHint(n.vault, "approve_spend", n.requestId),
-  n.rejectHint ?? cliHint(n.vault, "reject_spend", n.requestId),
-];
+const commandLines = (n) => n.event === "expired"
+  // Approve would only deny #17; never synthesize it back in.
+  ? [n.rejectHint ?? cliHint(n.vault, "reject_spend", n.requestId)]
+  : [
+    n.approveHint ?? cliHint(n.vault, "approve_spend", n.requestId),
+    n.rejectHint ?? cliHint(n.vault, "reject_spend", n.requestId),
+  ];
 
 /** Render one notification in the endpoint's native payload shape:
  *  Slack text/blocks, Discord content/embeds, or the generic JSON
@@ -502,7 +572,9 @@ export function formatWebhookPayload(notification, format = "json") {
     return {
       text: `${n.message}\n` +
         fields.map(([k, v]) => `${k}: ${v}`).join("\n") +
-        `\nApprove: ${commandLines(n)[0]}\nReject: ${commandLines(n)[1]}`,
+        (n.event === "expired"
+          ? `\nReject: ${commandLines(n)[0]}`
+          : `\nApprove: ${commandLines(n)[0]}\nReject: ${commandLines(n)[1]}`),
       blocks: [
         {
           type: "header",
@@ -510,7 +582,9 @@ export function formatWebhookPayload(notification, format = "json") {
             type: "plain_text",
             text: n.event === "requested"
               ? `Tollgate approval needed: request #${n.requestId}`
-              : `Tollgate approval ${n.event}: request #${n.requestId}`,
+              : n.event === "expiring"
+                ? `Tollgate approval expiring soon: request #${n.requestId}`
+                : `Tollgate approval ${n.event}: request #${n.requestId}`,
           },
         },
         {
@@ -531,9 +605,11 @@ export function formatWebhookPayload(notification, format = "json") {
       embeds: [{
         title: n.event === "requested"
           ? `Tollgate approval needed: request #${n.requestId}`
-          : `Tollgate approval ${n.event}: request #${n.requestId}`,
+          : n.event === "expiring"
+            ? `Tollgate approval expiring soon: request #${n.requestId}`
+            : `Tollgate approval ${n.event}: request #${n.requestId}`,
         description: n.message,
-        color: n.event === "requested" ? 0xf5a623
+        color: n.event === "requested" || n.event === "expiring" ? 0xf5a623
           : n.event === "approved" ? 0x2ecc71 : 0xe74c3c,
         fields: [
           ...fields.map(([k, v]) => ({ name: k, value: String(v), inline: true })),
@@ -646,6 +722,7 @@ async function pollVault(vaultState, {
   vault, sourceAccount, webhookUrl, webhookFormat, lookbackLedgers,
   notifyHistory, fetchEvents, fetchPending, fetchFn,
   webhookRetries, webhookDelayMs, log, errLog,
+  currentLedger = null, expiryReminderLedgers,
 }) {
 
   const events = await fetchEvents([vault], { lookbackLedgers });
@@ -666,6 +743,7 @@ async function pollVault(vaultState, {
 
   const { notifications, markSeen, seededNow } = planNotifications({
     vault, events, pending, vaultState, notifyHistory,
+    currentLedger, expiryReminderLedgers,
   });
 
   const seen = new Set(vaultState.seen ?? []);
@@ -737,6 +815,8 @@ export async function runOnce({
   fetchPending = ({ contractId, sourceAccount: src }) =>
     getPending({ contractId, sourceAccount: src }),
   fetchFn = fetch, webhookRetries = 3, webhookDelayMs = 500,
+  fetchLatestLedger = null,
+  expiryReminderLedgers = DEFAULT_EXPIRY_REMINDER_LEDGERS,
   log = (line) => console.log(line),
   errLog = (line) => console.error(line),
 } = {}) {
@@ -749,6 +829,24 @@ export async function runOnce({
   if (webhookUrl) assertWebhookUrl(webhookUrl, "webhookUrl");
   const routes = normalizeWebhookByVault(webhookByVault, list);
   const state = loadState(statePath);
+  // One clock read for every vault (expiry reminders). Opt-in here so
+  // injected-fetcher callers stay offline; the CLI always wires the
+  // real RPC read. A failed/junk read only skips reminders this
+  // poll — approval notices themselves must never wait on it.
+  let currentLedger = null;
+  if (fetchLatestLedger) {
+    try {
+      const v = await fetchLatestLedger();
+      if (!Number.isInteger(v) || v < 0)
+        throw new Error(`latest ledger read returned ${v}`);
+      currentLedger = v;
+    } catch (e) {
+      errLog(JSON.stringify({
+        type: "tollgate.notify.warning",
+        warning: `latest ledger unreadable (${e.message}); expiry reminders skipped this poll`,
+      }));
+    }
+  }
 
   // Concurrent polls: each vault works on a snapshot of its own
   // state and resolves its own webhook target up front, so there
@@ -761,6 +859,7 @@ export async function runOnce({
       webhookFormat, lookbackLedgers, notifyHistory,
       fetchEvents, fetchPending, fetchFn,
       webhookRetries, webhookDelayMs, log, errLog,
+      currentLedger, expiryReminderLedgers,
     })));
 
   // Merge in vault-list order (not completion order): deterministic
@@ -822,6 +921,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     webhookFormat: opts.webhookFormat,
     lookbackLedgers: opts.lookbackLedgers,
     notifyHistory: opts.notifyHistory,
+    fetchLatestLedger: async () => (await rpc.getLatestLedger()).sequence,
   });
   if (opts.once) {
     const r = await poll();
