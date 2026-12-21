@@ -10,7 +10,12 @@
 // imports keep working.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, mkdtempSync, symlinkSync,
+  statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const ROOT_EXPORTS = [
   // vault client + typed denials
@@ -22,6 +27,8 @@ const ROOT_EXPORTS = [
   // offline policy tooling
   "simulate", "lintPolicy", "checkStrKey", "fmtStroops",
   "diffPolicies", "recommendPolicy",
+  // deterministic intent binding
+  "checkIntent", "withIntentGate", "validateIntentPolicy",
   // native x402 / facilitator buyer path
   "buildNativeX402AuthEntry", "buildFacilitatorPayment",
   "validateFacilitatorUrl", "facilitatorPost", "payViaFacilitator",
@@ -80,4 +87,54 @@ test("types entry exists and declares every root export (no drift)", () => {
     assert.match(dts, new RegExp(
       `export\\s+(declare\\s+)?(class|function|const)\\s+${name}\\b`),
       `index.d.ts must declare root export: ${name}`);
+});
+
+// The MCP server is the agent-native install surface: an MCP client
+// config should be `npx -y --package=github:weq34293/tollgate
+// tollgate-mcp`, not a relative src/mcp.js path that only resolves
+// when the client's cwd happens to be a clone. That needs a package
+// "bin", a shebang + exec bit on the target, and a main guard that
+// survives npm's bin symlink (node_modules/.bin/tollgate-mcp ->
+// ../tollgate/src/mcp.js): argv[1] is the symlink, import.meta.url
+// is the real path, so a naive equality guard exits 0 silently and
+// the client sees a dead server.
+const INIT = JSON.stringify({ jsonrpc: "2.0", id: 1,
+  method: "initialize",
+  params: { protocolVersion: "2025-06-18", capabilities: {},
+    clientInfo: { name: "package-entry-test", version: "0" } } })
+  + "\n";
+
+function assertServes(label, command, args) {
+  const r = spawnSync(command, args,
+    { input: INIT, encoding: "utf8", timeout: 15000,
+      env: { ...process.env, TOLLGATE_VAULT: "",
+        TOLLGATE_AGENT_SECRET: "", TOLLGATE_AGENT_PUBLIC: "",
+        TOLLGATE_INTENT_POLICY: "" } });
+  assert.equal(r.status, 0, `${label}: exit ${r.status} ${r.stderr}`);
+  const reply = JSON.parse(r.stdout.trim().split("\n")[0]);
+  assert.equal(reply.result.serverInfo.name, "tollgate",
+    `${label}: no initialize reply, stdout=${r.stdout}`);
+}
+
+test("package bin tollgate-mcp is declared, shebanged, executable", () => {
+  const pkg = JSON.parse(readFileSync(
+    new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(pkg.bin?.["tollgate-mcp"], "src/mcp.js",
+    "package.json must declare bin tollgate-mcp -> src/mcp.js");
+  const target = new URL("../src/mcp.js", import.meta.url);
+  assert.match(readFileSync(target, "utf8"), /^#!\/usr\/bin\/env node\n/,
+    "src/mcp.js must start with a node shebang");
+  assert.ok(statSync(target).mode & 0o111,
+    "src/mcp.js must carry the exec bit");
+  assertServes("direct exec", fileURLToPath(target), []);
+});
+
+test("MCP server serves when launched through a bin symlink", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tollgate-bin-"));
+  const link = join(dir, "tollgate-mcp");
+  symlinkSync(fileURLToPath(new URL("../src/mcp.js", import.meta.url)),
+    link);
+  // Both shapes npm produces: node <symlink> and direct exec of it.
+  assertServes("node symlink", process.execPath, [link]);
+  assertServes("exec symlink", link, []);
 });

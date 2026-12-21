@@ -33,7 +33,7 @@ skipping a wrapper, and parallel spends cannot race a stale counter.
 1. **Evaluate offline, no keys, no chain.** `npm run quickstart` runs the
    402 → policy gate → typed-denial self-correction loop against a local
    merchant; `npm run scenarios` replays the three buyers above;
-   `npm test` runs the 332 JS tests. This is the "feel it before funding
+   `npm test` runs the 334 JS tests. This is the "feel it before funding
    anything" step.
 2. **Design the policy before funding.** One policy JSON flows through
    `npm run lint` (dead guards and contract-rejected configs fail before
@@ -55,7 +55,9 @@ skipping a wrapper, and parallel spends cannot race a stale counter.
    no hosted one-click deploy today.
 4. **Integrate the agent.** `VaultClient.spend` (README, ~10 lines) with
    typed `{code, message, fix}` denials the agent self-corrects on; or
-   `npm run mcp` for the eight MCP tools (lint/diff/simulate/recommend/
+   the `tollgate-mcp` package bin (`npx -y
+   --package=github:weq34293/tollgate tollgate-mcp`, no clone needed;
+   `npm run mcp` from a clone) for the eight MCP tools (lint/diff/simulate/recommend/
    check/spend/request/pending, read-only public-key mode available); or
    `payViaFacilitator` for native x402 through a facilitator (policy
    preflight → `/verify` → re-check → `/settle`, unknowable outcomes

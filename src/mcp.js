@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 // Tollgate as an MCP server: the agent-native surface for the policy
 // vault. An MCP client (Claude Code, Cursor, any agent runtime) gets
 // eight tools — lint a policy offline, diff a policy change
@@ -34,7 +35,8 @@
 // neither and work
 // fully offline.
 import { createInterface } from "node:readline";
-import { pathToFileURL } from "node:url";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { VaultClient } from "./vault.js";
 import { simulate } from "./simulate.js";
@@ -771,8 +773,20 @@ export function serveStdio(deps = {}, input = process.stdin,
   return rl;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  guardNoArgs("usage: npm run mcp  (no arguments; MCP stdio server, " +
+// Main guard must survive npm's bin symlink: installed as the
+// tollgate-mcp bin, argv[1] is node_modules/.bin/tollgate-mcp (a
+// symlink) while import.meta.url is the real src/mcp.js — comparing
+// the raw paths would exit 0 silently and the MCP client would see
+// a dead server. Compare realpaths; a vanished argv[1] is not main.
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) ===
+      realpathSync(fileURLToPath(import.meta.url));
+  } catch { return false; }
+})();
+if (isMain) {
+  guardNoArgs("usage: tollgate-mcp  (no arguments; MCP stdio server, " +
     "env: TOLLGATE_VAULT + TOLLGATE_AGENT_SECRET or " +
     "TOLLGATE_AGENT_PUBLIC for read-only; optional " +
     "TOLLGATE_INTENT_POLICY JSON binds spend intent)");

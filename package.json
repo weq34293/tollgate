@@ -4,6 +4,9 @@
   "description": "Agent spend guard for Stellar: policy-bound wallets for AI agents paying over x402/MPP",
   "main": "src/index.js",
   "types": "./src/index.d.ts",
+  "bin": {
+    "tollgate-mcp": "src/mcp.js"
+  },
   "exports": {
     ".": {
       "types": "./src/index.d.ts",
