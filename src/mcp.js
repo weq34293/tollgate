@@ -18,6 +18,17 @@
 //   TOLLGATE_AGENT_PUBLIC   agent public key (G…) instead of the
 //                           secret: read-only check/pending against
 //                           the live vault, no secret anywhere
+//   TOLLGATE_INTENT_POLICY  optional owner-declared intent policy as
+//                           JSON (src/intent.js shape): spend tools
+//                           then require intent {category,
+//                           resourceUrl?} per payment and deny a
+//                           mismatch typed INTENT_* before any RPC.
+//                           Owner env, never an agent argument —
+//                           the agent declares intent, it does not
+//                           get to declare the policy. Malformed
+//                           JSON/policy refuses startup, named: a
+//                           guard the owner meant to wire must not
+//                           silently vanish.
 // tollgate_lint, tollgate_diff, tollgate_simulate and
 // tollgate_recommend need
 // neither and work
@@ -31,6 +42,7 @@ import { recommendPolicy } from "./recommend.js";
 import { guardNoArgs } from "./no-args.js";
 import { lintPolicy } from "./lint.js";
 import { diffPolicies } from "./diff.js";
+import { validateIntentPolicy } from "./intent.js";
 
 // outputSchema + structuredContent (MCP spec): structured clients get
 // machine-readable answers; the text block carries the same JSON for
@@ -39,9 +51,14 @@ import { diffPolicies } from "./diff.js";
 // message,fix}} so the calling agent self-corrects.
 const DENIED_SCHEMA = {
   type: "object",
-  required: ["errorCode", "code", "message", "fix"],
+  // errorCode is NOT required: contract denials carry the contract's
+  // error number, off-chain INTENT_* denials have none — inventing
+  // one would be a number strict clients validate against a lie.
+  required: ["code", "message", "fix"],
   properties: {
-    errorCode: { type: "number" }, code: { type: "string" },
+    errorCode: { type: "number",
+      description: "contract error number; absent on INTENT_* denials" },
+    code: { type: "string" },
     message: { type: "string" }, fix: { type: "string" },
   },
 };
@@ -125,6 +142,22 @@ const SPEND_INPUT_SCHEMA = {
   properties: {
     to: { type: "string", description: "merchant address (G…)" },
     amountXlm: { type: "string", description: "XLM decimal, max 7 decimals" },
+    intent: {
+      type: "object",
+      additionalProperties: false,
+      required: ["category"],
+      description:
+        "declared purpose of this payment, bound against the " +
+        "owner's TOLLGATE_INTENT_POLICY before any RPC; required " +
+        "when that policy is wired (INTENT_MISSING otherwise), " +
+        "rejected named when it is not",
+      properties: {
+        category: { type: "string",
+          description: "purpose category the owner declared for this merchant" },
+        resourceUrl: { type: "string",
+          description: "https resource being bought; host checked when the owner declared hosts" },
+      },
+    },
   },
 };
 
@@ -179,8 +212,10 @@ export const TOOLS = [
     description:
       "Dry-run a spend against the live policy vault (check_spend " +
       "simulation, no money moves). Returns {ok:true} or a typed denial " +
-      "{errorCode, code, message, fix}. Call before tollgate_spend when " +
-      "unsure the policy allows it.",
+      "{errorCode, code, message, fix}. When the owner wired " +
+      "TOLLGATE_INTENT_POLICY, pass intent {category, resourceUrl?}: " +
+      "a purpose mismatch denies typed INTENT_* before any RPC. " +
+      "Call before tollgate_spend when unsure the policy allows it.",
     annotations: readOnly,
     outputSchema: SPEND_RESULT_SCHEMA,
     inputSchema: SPEND_INPUT_SCHEMA,
@@ -191,7 +226,9 @@ export const TOOLS = [
       "Spend from the policy vault. The Soroban contract checks the " +
       "owner's policy before any token moves; a denial is a normal " +
       "structured answer {ok:false, denied:{code,message,fix}}, never " +
-      "an exception. APPROVAL_REQUIRED means: call tollgate_request_spend.",
+      "an exception. APPROVAL_REQUIRED means: call tollgate_request_spend. " +
+      "With TOLLGATE_INTENT_POLICY wired, intent {category, " +
+      "resourceUrl?} is required and bound before any RPC.",
     annotations: writes,
     outputSchema: SPEND_RESULT_SCHEMA,
     inputSchema: SPEND_INPUT_SCHEMA,
@@ -202,7 +239,9 @@ export const TOOLS = [
       "Queue a spend above the approval threshold for the owner's " +
       "on-chain approve_spend. Validates everything except the " +
       "threshold up front; filing reserves no budget — approval " +
-      "re-validates at decision time. Returns requestId on success.",
+      "re-validates at decision time. Returns requestId on success. " +
+      "With TOLLGATE_INTENT_POLICY wired, intent {category, " +
+      "resourceUrl?} is required and bound before any RPC.",
     annotations: writes,
     outputSchema: SPEND_RESULT_SCHEMA,
     inputSchema: SPEND_INPUT_SCHEMA,
@@ -434,7 +473,30 @@ const result = (obj) => text(obj, obj?.ok === false);
 const jsonSafe = (v) =>
   JSON.parse(JSON.stringify(v, (_, x) => (typeof x === "bigint" ? x.toString() : x)));
 
+// Owner intent policy from env, parsed and validated eagerly:
+// malformed JSON or a malformed policy throws named here (startup
+// and every vault construction), never a silently disabled guard.
+// Empty-means-unset, like the other vars. Returns undefined when
+// unset — no policy, old behavior exactly.
+export function intentPolicyFromEnv(env = process.env) {
+  const raw = env.TOLLGATE_INTENT_POLICY?.trim() || null;
+  if (!raw) return undefined;
+  let policy;
+  try { policy = JSON.parse(raw); } catch (e) {
+    throw new Error(
+      `TOLLGATE_INTENT_POLICY is not valid JSON: ${e.message} ` +
+      "(value not echoed)");
+  }
+  try { validateIntentPolicy(policy); } catch (e) {
+    throw new Error(`TOLLGATE_INTENT_POLICY: ${e.message}`);
+  }
+  return policy;
+}
+
 export function vaultFromEnv(env = process.env) {
+  // Validated first: a malformed guard config is named as such even
+  // when the vault config is also incomplete.
+  const intentPolicy = intentPolicyFromEnv(env);
   // Trimmed, empty-means-unset: a copy-pasted " C… " or a
   // comma-separated list (the notify/ttl-keeper shape) used to be
   // accepted verbatim and only blew up deep inside the SDK on the
@@ -474,7 +536,7 @@ export function vaultFromEnv(env = process.env) {
       "TOLLGATE_AGENT_PUBLIC does not match TOLLGATE_AGENT_SECRET; " +
       "unset one — public-only is read-only, secret is write mode");
   }
-  const vault = new VaultClient({ contractId, agentKeypair });
+  const vault = new VaultClient({ contractId, agentKeypair, intentPolicy });
   // Read-only mode: check_spend/pending only simulate, so a public
   // key suffices — judges can probe the live vault with no secret.
   vault.readOnly = !secret;
@@ -537,6 +599,21 @@ function validateArgs(name, args) {
     for (const key of tool.inputSchema.required ?? [])
       if (args[key] == null)
         throw new Error(`${key} is required for ${name}`);
+  // Intent shape: structural problems are named errors here;
+  // semantic ones (missing/mismatched category, host, ceiling) stay
+  // typed INTENT_* denials from checkIntent. Unknown intent fields
+  // were already rejected above via the schema. intent:null reads
+  // as "not declared", matching checkIntent.
+  if (args.intent != null &&
+      tool.inputSchema.properties?.intent) {
+    const intent = args.intent;
+    if (typeof intent !== "object" || Array.isArray(intent))
+      throw new Error(
+        `intent must be an object {category, resourceUrl?} for ${name}`);
+    for (const key of ["category", "resourceUrl"])
+      if (intent[key] != null && typeof intent[key] !== "string")
+        throw new Error(`intent.${key} must be a string for ${name}`);
+  }
 }
 
 export async function callTool(name, args = {}, deps = {}) {
@@ -558,18 +635,29 @@ export async function callTool(name, args = {}, deps = {}) {
         return text(jsonSafe(recommendPolicy(args.traffic, args.options ?? {})));
       }
       case "tollgate_check_spend":
-        return result(jsonSafe(await getVault().checkSpend(args)));
       case "tollgate_spend":
       case "tollgate_request_spend": {
         const vault = getVault();
-        if (vault.readOnly) {
+        if (name !== "tollgate_check_spend" && vault.readOnly) {
           return errorText(
             "read-only mode (TOLLGATE_AGENT_PUBLIC): set " +
             "TOLLGATE_AGENT_SECRET to spend or queue a request");
         }
-        return result(jsonSafe(name === "tollgate_spend"
-          ? await vault.spend(args)
-          : await vault.requestSpend(args)));
+        // Declared intent with no policy wired (VaultClient throws
+        // the same refusal; naming the env var here is the fix an
+        // MCP operator can actually apply). The vault is not called.
+        if (args.intent != null && vault.intentPolicy === undefined) {
+          return errorText(
+            "intent declared but no intent policy wired: set " +
+            "TOLLGATE_INTENT_POLICY (owner-declared purposes as " +
+            "JSON) in the server env or drop intent — refusing to " +
+            "silently ignore a declared guard");
+        }
+        return result(jsonSafe(name === "tollgate_check_spend"
+          ? await vault.checkSpend(args)
+          : name === "tollgate_spend"
+            ? await vault.spend(args)
+            : await vault.requestSpend(args)));
       }
       case "tollgate_pending":
         return text({ pending: jsonSafe(await getVault().getPending()) });
@@ -686,6 +774,10 @@ export function serveStdio(deps = {}, input = process.stdin,
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   guardNoArgs("usage: npm run mcp  (no arguments; MCP stdio server, " +
     "env: TOLLGATE_VAULT + TOLLGATE_AGENT_SECRET or " +
-    "TOLLGATE_AGENT_PUBLIC for read-only)");
+    "TOLLGATE_AGENT_PUBLIC for read-only; optional " +
+    "TOLLGATE_INTENT_POLICY JSON binds spend intent)");
+  // Fail fast at startup: a malformed intent policy refuses to
+  // serve at all instead of silently running unguarded.
+  intentPolicyFromEnv(process.env);
   serveStdio();
 }

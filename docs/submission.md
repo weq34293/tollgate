@@ -114,7 +114,7 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   https://github.com/weq34293/tollgate && cd tollgate`):
   `npm ci && npm test` (Node ≥ 22.12, no keys or toolchain; only
   `npm ci` needs internet for the npm registry — expect
-  `tests 315, pass 315, fail 0`, ~25-60 s depending on
+  `tests 326, pass 326, fail 0`, ~25-60 s depending on
   machine, fully offline after
   install), then `npm run verify-live` (network, ~10-30 s:
   dry-runs spends against the live fleet and shows
@@ -188,6 +188,10 @@ gates spend/checkSpend/requestSpend before any RPC, and
 before the policy preflight and any facilitator call (resource host
 defaults to the 402 quote URL; malformed policy throws at wiring,
 intent without a policy throws named, no policy = old behavior).
+The MCP spend tools take it too: owner sets `TOLLGATE_INTENT_POLICY`
+(policy JSON in server env, validated at startup — malformed refuses
+to serve, named), agent passes `intent {category, resourceUrl?}` per
+call, mismatch denies typed `INTENT_*` before any RPC.
 Catching merchant
 substitution, prompt-injection purpose drift, lookalike 402 hosts
 and price gouging. It is an off-chain preflight (no LLM verdict;
@@ -311,7 +315,7 @@ parallel-spend safe, bounded allowlist + bounded approval queue,
 self-dealing guard, per-merchant
 sub-budgets in persistent storage, owner audit + approval events, agent
 key rotation, native x402 `__check_auth` payer), 67 contract
-tests + 315 JS tests (incl. MCP server + protocol-consistency audit + unknown-argument rejection (typo'd guards fail named), policy linter + policy diff + dashboard lint/diff preview + seeded policy-layer adversarial fuzz, owner audit report export, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder + facilitator buyer path, owner
+tests + 326 JS tests (incl. MCP server + protocol-consistency audit + unknown-argument rejection (typo'd guards fail named), policy linter + policy diff + dashboard lint/diff preview + seeded policy-layer adversarial fuzz, owner audit report export, 400-group simulator fuzz, policy recommender + seeded recommender fuzz with simulate cross-check, native x402 auth-entry builder + facilitator buyer path, owner
 write-path fail-closed: dead approval tier refused client-side,
 no-argument entry points reject unknown argv so --help/--dry-run
 never starts a server or spends, demo env config fail-closed:
@@ -378,7 +382,7 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
   MCP protocol-audit line (notifications never execute),
   facilitator transport-safety line (https-only off loopback) and
   288 JS / 67 contract tests / 8 MCP tools close (video predates
-  the intent-binding tests; repo now 315 JS); script
+  the intent-binding tests; repo now 326 JS); script
   docs/demo-script.md)
 
 ## Submission checklist (submitted 2026-12-16, BUIDL https://dorahacks.io/build/54881, under review; deadline 2026-12-30 04:00 CST)

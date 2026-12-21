@@ -30,11 +30,14 @@
 //
 // Wired into the real buyer paths, not just composable:
 // payViaFacilitator({intentPolicy, intent}) checks before the
-// policy preflight and any facilitator call, and
+// policy preflight and any facilitator call,
 // new VaultClient({intentPolicy}) gates spend/checkSpend/
-// requestSpend before any RPC. Both are opt-in: no policy wired
-// means the old behavior exactly, and passing intent without a
-// policy throws named instead of being silently ignored.
+// requestSpend before any RPC, and the MCP server takes the policy
+// from the owner's TOLLGATE_INTENT_POLICY env (JSON, validated at
+// startup) with intent {category, resourceUrl?} on the three spend
+// tools. All opt-in: no policy wired means the old behavior
+// exactly, and passing intent without a policy is refused named
+// instead of being silently ignored.
 
 import { parseStroops } from "./amount.js";
 
