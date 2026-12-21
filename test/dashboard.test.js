@@ -4,10 +4,13 @@
 // reusing src/lint.js and src/diff.js — no second implementation.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   policyFromState, annotateFleet, buildPreview,
   renderFleetPage, renderPreviewPage, routeRequest, createFleetCache,
-  listenConfig,
+  listenConfig, parseDashboardArgs, loadRegistry,
 } from "../src/dashboard.js";
 
 const M = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
@@ -520,4 +523,104 @@ test("dashboard labels refused owner admin txs, codeless pause included", () => 
   // pause has no typed contract error: say so, never invent a code
   // and never render it as a denied spend with a payee.
   assert.match(html, /denied owner pause · no typed contract error/);
+});
+
+// An adopter who deployed their own vault must be able to point the
+// console at it: the registry used to be hardcoded to the demo fleet
+// (demo/vaults.json), --registry was rejected as an unknown argument,
+// and TOLLGATE_REGISTRY was silently ignored — the owner operated
+// (and previewed policy edits against) someone else's vaults. In an
+// installed package (files: ["src"]) the demo registry is absent and
+// the console silently served an empty fleet instead.
+test("dashboard args: --registry / TOLLGATE_REGISTRY select the owner's fleet", () => {
+  assert.deepEqual(parseDashboardArgs([], {}),
+    { registryPath: null, help: false });
+  assert.deepEqual(parseDashboardArgs(["--registry", "mine.json"], {}),
+    { registryPath: "mine.json", help: false });
+  assert.deepEqual(parseDashboardArgs(["--registry=mine.json"], {}),
+    { registryPath: "mine.json", help: false });
+  assert.deepEqual(
+    parseDashboardArgs([], { TOLLGATE_REGISTRY: " env.json " }),
+    { registryPath: "env.json", help: false });
+  // argv wins over env; empty env means unset.
+  assert.deepEqual(
+    parseDashboardArgs(["--registry", "argv.json"],
+      { TOLLGATE_REGISTRY: "env.json" }),
+    { registryPath: "argv.json", help: false });
+  assert.deepEqual(parseDashboardArgs([], { TOLLGATE_REGISTRY: "  " }),
+    { registryPath: null, help: false });
+  assert.deepEqual(parseDashboardArgs(["--help"], {}),
+    { registryPath: null, help: true });
+  // Fail closed, named: unknown flags and missing/flag-like values
+  // must never fall back to serving the demo fleet.
+  assert.throws(() => parseDashboardArgs(["--vault", VAULT], {}),
+    /unknown argument: --vault/);
+  assert.throws(() => parseDashboardArgs(["--registry"], {}),
+    /--registry requires a value/);
+  assert.throws(() => parseDashboardArgs(["--registry", "--help"], {}),
+    /--registry requires a value/);
+  assert.throws(() => parseDashboardArgs(["--registry="], {}),
+    /--registry requires a value/);
+});
+
+test("dashboard registry: owner's file loads, malformed entries fail named", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tollgate-dash-"));
+  const write = (name, body) => {
+    const p = join(dir, name);
+    writeFileSync(p, typeof body === "string" ? body : JSON.stringify(body));
+    return p;
+  };
+  // Minimal own-vault entry: name/asset default, never "undefined".
+  const mine = write("mine.json", [{ contractId: VAULT, agent: AGENT }]);
+  const [entry] = loadRegistry(mine);
+  assert.equal(entry.contractId, VAULT);
+  assert.equal(entry.agent, AGENT);
+  assert.ok(entry.name && entry.name !== "undefined");
+  assert.equal(entry.asset, "unknown");
+  // Full entries pass through (demo registry shape).
+  const full = write("full.json",
+    [{ name: "mine", contractId: VAULT, agent: AGENT, asset: "USDC" }]);
+  assert.deepEqual(loadRegistry(full),
+    [{ name: "mine", contractId: VAULT, agent: AGENT, asset: "USDC" }]);
+  // Every malformed shape is a named startup error, never a silent
+  // fallback to the demo fleet or an empty console.
+  assert.throws(() => loadRegistry(join(dir, "nope.json")),
+    /registry not found/);
+  assert.throws(() => loadRegistry(write("bad.json", "{nope")),
+    /registry .*not valid JSON/);
+  assert.throws(() => loadRegistry(write("obj.json", { contractId: VAULT })),
+    /registry .*JSON array/);
+  assert.throws(() => loadRegistry(write("empty.json", [])),
+    /registry .*no vaults/);
+  assert.throws(
+    () => loadRegistry(write("noagent.json", [{ contractId: VAULT }])),
+    /registry entry 1.*agent/);
+  // A checksum-typo'd contract id (last char flipped) is caught by
+  // StrKey validation, not discovered as a dark vault at index time.
+  const typo = VAULT.slice(0, -1) + (VAULT.endsWith("A") ? "B" : "A");
+  assert.throws(
+    () => loadRegistry(write("typo.json",
+      [{ contractId: typo, agent: AGENT }])),
+    /registry entry 1.*contractId/);
+  assert.throws(
+    () => loadRegistry(write("dup.json",
+      [{ contractId: VAULT, agent: AGENT },
+       { contractId: VAULT, agent: AGENT }])),
+    /registry .*duplicate/);
+});
+
+test("dashboard registry: no default registry fails loud, never empty fleet", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tollgate-dash-"));
+  // Installed-package shape: no demo/vaults.json beside src/. Serving
+  // an empty console silently reads as "my vault has no activity".
+  assert.throws(
+    () => loadRegistry(null,
+      { defaultRegistryPath: join(dir, "vaults.json") }),
+    /--registry|TOLLGATE_REGISTRY/);
+  // Clone shape: the demo default still loads when present.
+  const demo = join(dir, "vaults.json");
+  writeFileSync(demo, JSON.stringify(
+    [{ name: "demo", contractId: VAULT, agent: AGENT, asset: "XLM" }]));
+  assert.equal(
+    loadRegistry(null, { defaultRegistryPath: demo })[0].name, "demo");
 });

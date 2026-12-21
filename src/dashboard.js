@@ -10,18 +10,112 @@
 // before anything is applied on-chain. Preview is read-only: this
 // server holds no keys and signs nothing. /api/preview returns the
 // same preview as JSON for agents/scripts.
+//
+// Which fleet: --registry <file> (or TOLLGATE_REGISTRY) points the
+// console at the owner's own vaults — same JSON shape report.js
+// takes, [{name?, contractId, agent, asset?}]. Without it the demo
+// fleet (demo/vaults.json) is served, and when that file is absent
+// (installed package: files is ["src"] only) startup fails named
+// instead of silently serving an empty console that reads as "my
+// vault has no activity". The registry used to be hardcoded to the
+// demo fleet with --registry rejected as an unknown argument, so an
+// adopter who deployed their own vault operated — and previewed
+// policy edits against — someone else's vaults.
 import { createServer } from "node:http";
 import { readFileSync, existsSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, fileURLToPath } from "node:url";
 import { indexFleet } from "./indexer.js";
 import { fromStroops, explorerTx, explorerContract, OWNER_ADMIN_METHODS } from "./vault.js";
-import { lintPolicy, fmtStroops } from "./lint.js";
+import { lintPolicy, fmtStroops, checkStrKey } from "./lint.js";
 import { diffPolicies } from "./diff.js";
-import { guardNoArgs } from "./no-args.js";
 
-const registryPath = new URL("../demo/vaults.json", import.meta.url);
-const registry = existsSync(registryPath)
-  ? JSON.parse(readFileSync(registryPath)) : [];
+export const DASHBOARD_USAGE =
+  "usage: npm run dashboard -- [--registry <vaults.json>]  " +
+  "(env: TOLLGATE_REGISTRY, PORT default 4020, HOST default " +
+  "127.0.0.1 loopback-only; no registry = demo fleet)";
+
+/** Dashboard argv/env: --registry <file> wins over TOLLGATE_REGISTRY
+ *  (trimmed, empty-means-unset); sole --help/-h is help. Anything
+ *  else fails closed named — an argument the operator typed must
+ *  never be silently dropped on a path that starts a server, and a
+ *  missing/flag-like --registry value must never fall back to
+ *  serving the demo fleet as if it were the owner's. */
+export function parseDashboardArgs(argv, env = {}) {
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h"))
+    return { registryPath: null, help: true };
+  let registryPath = env.TOLLGATE_REGISTRY?.trim() || null;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--registry" || a.startsWith("--registry=")) {
+      const value = a === "--registry" ? argv[++i] : a.slice(11);
+      if (!value || value.startsWith("--"))
+        throw new Error(`--registry requires a value\n${DASHBOARD_USAGE}`);
+      registryPath = value;
+    } else {
+      throw new Error(`unknown argument: ${a}\n${DASHBOARD_USAGE}`);
+    }
+  }
+  return { registryPath, help: false };
+}
+
+/** Load + validate a fleet registry. Explicit path: must exist and
+ *  be a non-empty JSON array of {contractId (C…), agent (G…),
+ *  name?, asset?} — StrKey checksum/type checked here so a typo'd
+ *  id is a named startup error, not a dark vault at index time;
+ *  agent is required (it is the simulation source account for live
+ *  reads). name/asset default (never rendered "undefined"; an
+ *  unlabelled asset buckets as "unknown", matching the indexer).
+ *  No explicit path: the demo registry when present, else a named
+ *  error — never a silent empty fleet. */
+export function loadRegistry(registryPath, {
+  defaultRegistryPath = fileURLToPath(
+    new URL("../demo/vaults.json", import.meta.url)),
+} = {}) {
+  const path = registryPath ?? defaultRegistryPath;
+  if (!existsSync(path)) {
+    throw new Error(registryPath
+      ? `registry not found: ${path}`
+      : `no fleet registry: pass --registry <vaults.json> or set ` +
+        `TOLLGATE_REGISTRY to your own vaults ` +
+        `([{contractId, agent, name?, asset?}]); the demo registry ` +
+        `(${path}) is not present in this install`);
+  }
+  let parsed;
+  try { parsed = JSON.parse(readFileSync(path, "utf8")); } catch (e) {
+    throw new Error(`registry ${path} is not valid JSON: ${e.message}`);
+  }
+  if (!Array.isArray(parsed))
+    throw new Error(`registry ${path} must be a JSON array of vault entries`);
+  if (!parsed.length)
+    throw new Error(`registry ${path} names no vaults (empty array)`);
+  const seen = new Set();
+  return parsed.map((entry, i) => {
+    const where = `registry entry ${i + 1} in ${path}`;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry))
+      throw new Error(`${where} must be an object {contractId, agent, name?, asset?}`);
+    for (const [field, kind] of [["contractId", "contract"],
+                                 ["agent", "account"]]) {
+      const check = checkStrKey(entry[field]);
+      if (check.error || check.kind !== kind)
+        throw new Error(
+          `${where}: ${field} must be a valid ` +
+          `${kind === "contract" ? "C…" : "G…"} StrKey` +
+          (entry[field] ? ` (got ${JSON.stringify(entry[field])})` : " (missing)"));
+    }
+    if (seen.has(entry.contractId))
+      throw new Error(`registry ${path} has a duplicate contractId ${entry.contractId}`);
+    seen.add(entry.contractId);
+    for (const field of ["name", "asset"])
+      if (entry[field] != null
+          && (typeof entry[field] !== "string" || !entry[field].trim()))
+        throw new Error(`${where}: ${field} must be a non-empty string`);
+    return {
+      ...entry,
+      name: entry.name?.trim() ?? `vault-${entry.contractId.slice(1, 7)}`,
+      asset: entry.asset?.trim() ?? "unknown",
+    };
+  });
+}
 // A full index scan takes ~1 minute against the public RPC's
 // getEvents limits (src/indexer.js), so cache for 5 minutes — the
 // page shows indexedAt — and share one in-flight scan across
@@ -67,11 +161,6 @@ export function createFleetCache({ load, ttlMs = 300_000,
   }
   return { fleet };
 }
-
-const { fleet } = createFleetCache({
-  load: async () => annotateFleet(await indexFleet(registry)),
-  onError: (e) => console.log("fleet index failed: " + e.message),
-});
 
 /**
  * Live on-chain state (indexer shape: snake_case policy, stroop
@@ -428,9 +517,20 @@ export function listenConfig(env = process.env) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  guardNoArgs("usage: npm run dashboard  (no arguments; env: PORT " +
-    "default 4020, HOST default 127.0.0.1 loopback-only)");
-  const { host, port } = listenConfig();
+  let args, registry, host, port;
+  try {
+    args = parseDashboardArgs(process.argv.slice(2), process.env);
+    if (args.help) { console.log(DASHBOARD_USAGE); process.exit(0); }
+    registry = loadRegistry(args.registryPath);
+    ({ host, port } = listenConfig());
+  } catch (e) {
+    console.error(e.message);
+    process.exit(2);
+  }
+  const { fleet } = createFleetCache({
+    load: async () => annotateFleet(await indexFleet(registry)),
+    onError: (e) => console.log("fleet index failed: " + e.message),
+  });
   createServer(async (req, res) => {
     try {
       const { status, contentType, body } = routeRequest(req.url, await fleet());
@@ -442,6 +542,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     }
   }).listen(port, host, () => {
     console.log(`dashboard on http://${host}:${port}`);
+    // Name the fleet being served: demo vs the owner's own registry
+    // must never be a guess from the page contents.
+    console.log(`registry: ${args.registryPath ?? "demo/vaults.json (demo fleet)"} ` +
+      `(${registry.length} vault${registry.length === 1 ? "" : "s"})`);
     if (host !== "127.0.0.1" && host !== "::1" && host !== "localhost")
       console.log("warning: HOST exposes this unauthenticated console beyond loopback");
     // Warm the fleet cache at boot: a full index scan takes ~20-60 s

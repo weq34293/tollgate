@@ -33,7 +33,7 @@ skipping a wrapper, and parallel spends cannot race a stale counter.
 1. **Evaluate offline, no keys, no chain.** `npm run quickstart` runs the
    402 → policy gate → typed-denial self-correction loop against a local
    merchant; `npm run scenarios` replays the three buyers above;
-   `npm test` runs the 334 JS tests. This is the "feel it before funding
+   `npm test` runs the 337 JS tests. This is the "feel it before funding
    anything" step.
 2. **Design the policy before funding.** One policy JSON flows through
    `npm run lint` (dead guards and contract-rejected configs fail before
@@ -62,8 +62,12 @@ skipping a wrapper, and parallel spends cannot race a stale counter.
    `payViaFacilitator` for native x402 through a facilitator (policy
    preflight → `/verify` → re-check → `/settle`, unknowable outcomes
    flagged `outcomeUnknown`, never a clean-looking failure).
-5. **Operate.** `npm run dashboard` (fleet console, per-vault lint and
-   diff preview), `npm run notify` (approval requests pushed to
+5. **Operate.** `npm run dashboard -- --registry my-vaults.json`
+   (your fleet console — `[{name?, contractId, agent, asset?}]`, or
+   `TOLLGATE_REGISTRY`; bare `npm run dashboard` serves the demo
+   fleet, and a malformed/missing registry fails named at startup
+   instead of silently showing the demo or an empty console;
+   per-vault lint and diff preview), `npm run notify` (approval requests pushed to
    Slack/Discord/generic webhooks), `npm run report -- --format csv
    --out audit.csv` (accounting-ready audit export, exact stroops,
    per-asset totals), `npm run ttl-keeper` (weekly cron so an idle vault
