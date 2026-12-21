@@ -6,8 +6,9 @@
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { guardNoArgs } from "../src/no-args.js";
 import { assertEnvPresent, needSecret, optionalSecret } from "../src/demo-env.js";
+import { horizonFromEnv } from "../src/vault.js";
 
-guardNoArgs("usage: node demo/usdc-setup.js  (no arguments; env: TOLLGATE_USDC_ISSUER_SECRET/OWNER_SECRET/MERCHANT — running it submits trustline + mint transactions)");
+guardNoArgs("usage: node demo/usdc-setup.js  (no arguments; env: TOLLGATE_USDC_ISSUER_SECRET/OWNER_SECRET/MERCHANT, optional TOLLGATE_HORIZON_URL own Horizon provider — running it submits trustline + mint transactions)");
 
 assertEnvPresent(
   ["TOLLGATE_USDC_ISSUER_SECRET", "TOLLGATE_OWNER_SECRET", "TOLLGATE_MERCHANT"],
@@ -15,7 +16,12 @@ assertEnvPresent(
 // Validate the optional merchant secret up front too: malformed must
 // fail named before the owner trustline tx, not after it.
 const merchantKeypair = optionalSecret("TOLLGATE_MERCHANT_SECRET");
-const horizon = new StellarSdk.Horizon.Server("https://horizon-testnet.stellar.org");
+// Own Horizon provider (TOLLGATE_HORIZON_URL), validated eagerly:
+// junk refuses named instead of silently reading/submitting
+// through the public endpoint.
+const { horizonBase } = horizonFromEnv(process.env);
+const horizon = new StellarSdk.Horizon.Server(horizonBase,
+  horizonBase.startsWith("http:") ? { allowHttp: true } : undefined);
 const issuer = needSecret("TOLLGATE_USDC_ISSUER_SECRET");
 const owner = needSecret("TOLLGATE_OWNER_SECRET");
 const merchantPub = process.env.TOLLGATE_MERCHANT;

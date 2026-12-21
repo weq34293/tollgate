@@ -10,7 +10,8 @@
 export {
   VaultClient, OwnerClient, DENY_REASONS, SOROBAN_RPC, rpc,
   invokeContract, extractContractErrorCode, assertRpcUrl, rpcUrlFromEnv,
-  rpcFromEnv, rotateAgent,
+  rpcFromEnv, HORIZON_URL, assertHorizonUrl, horizonUrlFromEnv,
+  horizonFromEnv, rotateAgent,
   setMerchantCap, getMerchantCap, approveSpend, rejectSpend,
   getPending, explorerTx, explorerContract,
   toStroops, fromStroops,

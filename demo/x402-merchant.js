@@ -12,11 +12,11 @@
 import { createServer } from "node:http";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { readFileSync } from "node:fs";
-import { VaultClient, rpc, explorerTx } from "../src/vault.js";
+import { VaultClient, rpc, explorerTx, horizonFromEnv } from "../src/vault.js";
 import { guardNoArgs } from "../src/no-args.js";
 import { needSecret } from "../src/demo-env.js";
 
-guardNoArgs("usage: node demo/x402-merchant.js  (no arguments; env: TOLLGATE_AGENT_SECRET — running it pays 0.25 XLM testnet from the vault)");
+guardNoArgs("usage: node demo/x402-merchant.js  (no arguments; env: TOLLGATE_AGENT_SECRET, optional TOLLGATE_HORIZON_URL own Horizon provider — running it pays 0.25 XLM testnet from the vault)");
 
 // Refuse before binding a port or fetching the merchant balance:
 // missing/malformed secret is a config error, not a network result.
@@ -24,7 +24,12 @@ const agentKeypair = needSecret("TOLLGATE_AGENT_SECRET", process.env,
   "stellar keys secret tollgate-agent");
 const dep = JSON.parse(readFileSync(new URL("./vault-deployment.json", import.meta.url)));
 const PRICE_XLM = "0.25";
-const horizon = new StellarSdk.Horizon.Server("https://horizon-testnet.stellar.org");
+// Own Horizon provider (TOLLGATE_HORIZON_URL), validated eagerly:
+// junk refuses named instead of silently reading/submitting
+// through the public endpoint.
+const { horizonBase } = horizonFromEnv(process.env);
+const horizon = new StellarSdk.Horizon.Server(horizonBase,
+  horizonBase.startsWith("http:") ? { allowHttp: true } : undefined);
 
 async function merchantBalance() {
   const acct = await horizon.loadAccount(dep.merchant);

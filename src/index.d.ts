@@ -97,6 +97,28 @@ export declare function rpcFromEnv(
   env?: Record<string, string | undefined>):
   { rpcImpl: Rpc.Server; rpcUrl: string | null };
 
+/** Public testnet Horizon (default denial-history base). */
+export declare const HORIZON_URL: string;
+
+/** Validate a bring-your-own-Horizon endpoint: https anywhere,
+ *  http only loopback, no userinfo/query/fragment; returns it
+ *  trimmed with trailing slashes stripped. Errors name `label`
+ *  and never echo the value. */
+export declare function assertHorizonUrl(
+  horizonUrl: string, label?: string): string;
+
+/** TOLLGATE_HORIZON_URL from env: normalized URL, undefined when
+ *  unset or empty; junk throws named, value never echoed. */
+export declare function horizonUrlFromEnv(
+  env?: Record<string, string | undefined>): string | undefined;
+
+/** Horizon base for TOLLGATE_HORIZON_URL (dashboard/report denial
+ *  history): unset keeps the public testnet default with
+ *  horizonUrl null. */
+export declare function horizonFromEnv(
+  env?: Record<string, string | undefined>):
+  { horizonUrl: string | null; horizonBase: string };
+
 export declare function explorerTx(hash: string): string;
 export declare function explorerContract(contractId: string): string;
 

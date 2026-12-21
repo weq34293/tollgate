@@ -30,31 +30,61 @@ export const rpc = new StellarSdk.rpc.Server(SOROBAN_RPC);
 // echo the URL: provider API keys ride in its path/query.
 const LOOPBACK_HOST = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
 
-/** Validate an rpcUrl, return it trimmed. `label` names the
- *  config surface in errors (rpcUrl / TOLLGATE_RPC_URL). */
-export function assertRpcUrl(rpcUrl, label = "rpcUrl") {
-  if (typeof rpcUrl !== "string" || !rpcUrl.trim()) {
-    throw new Error(`${label} must be a non-empty https RPC URL string`);
+/** Shared endpoint discipline (Soroban RPC + Horizon): https
+ *  anywhere, plaintext http only to a loopback node/mock, no
+ *  userinfo/fragment, value never echoed (provider keys ride in
+ *  the path/query). `kind` only changes the wording of the
+ *  refusal; the rules are identical. Horizon adds one: no query
+ *  string, because the base is path-appended (/accounts/…,
+ *  /transactions/…) and a ?key=… base would silently break every
+ *  scan instead of failing named at startup. */
+function assertEndpointUrl(value, label, kind) {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error(`${label} must be a non-empty https ${kind} URL string`);
   }
-  const trimmed = rpcUrl.trim();
+  const trimmed = value.trim();
   let url;
   try { url = new URL(trimmed); } catch {
     throw new Error(
-      `${label} must be a valid https RPC URL (value not echoed: ` +
-      `provider keys ride in the path/query)`);
+      `${label} must be a valid https ${kind} URL (value not echoed: ` +
+      `provider keys ride in the path${kind === "RPC" ? "/query" : ""})`);
   }
-  if (url.username || url.password || url.hash) {
+  if (url.username || url.password || url.hash
+      || (kind === "Horizon" && url.search)) {
     throw new Error(
-      `${label} must not carry userinfo or a fragment (value not echoed)`);
+      `${label} must not carry userinfo${kind === "Horizon" ? ", a query string," : ""} ` +
+      `or a fragment (value not echoed)`);
   }
   if (url.protocol !== "https:"
       && !(url.protocol === "http:" && LOOPBACK_HOST.test(url.hostname))) {
     throw new Error(
       `${label} must be https (http is only allowed for a loopback ` +
-      `RPC node): a plaintext route could fake simulations and ` +
-      `confirmations for signed spends (value not echoed)`);
+      `${kind} node): a plaintext route could fake ` +
+      (kind === "RPC"
+        ? `simulations and confirmations for signed spends`
+        : `the denial history the dashboard and audit export present ` +
+          `as on-chain fact`) +
+      ` (value not echoed)`);
   }
   return trimmed;
+}
+
+/** Validate an rpcUrl, return it trimmed. `label` names the
+ *  config surface in errors (rpcUrl / TOLLGATE_RPC_URL). */
+export function assertRpcUrl(rpcUrl, label = "rpcUrl") {
+  return assertEndpointUrl(rpcUrl, label, "RPC");
+}
+
+/** Public testnet Horizon: the denial-history scan's default. */
+export const HORIZON_URL = "https://horizon-testnet.stellar.org";
+
+/** Validate a horizonUrl, return it trimmed with trailing
+ *  slashes stripped (the base is path-appended, so a trailing
+ *  slash would double up). `label` names the config surface in
+ *  errors (horizonUrl / TOLLGATE_HORIZON_URL). */
+export function assertHorizonUrl(horizonUrl, label = "horizonUrl") {
+  return assertEndpointUrl(horizonUrl, label, "Horizon")
+    .replace(/\/+$/, "");
 }
 
 /** {rpcUrl?, rpcImpl?} -> {rpcImpl, rpcUrl|null}: both set is
@@ -111,6 +141,34 @@ export function rpcFromEnv(env = process.env) {
   return rpcUrl === undefined
     ? { rpcImpl: rpc, rpcUrl: null }
     : { rpcImpl: resolveRpc({ rpcUrl }).rpcImpl, rpcUrl };
+}
+
+/** Own Horizon endpoint from env, validated eagerly: trimmed,
+ *  empty-means-unset, https (http loopback only), named
+ *  TOLLGATE_HORIZON_URL, value never echoed. Returns the
+ *  normalized URL or undefined. Denial history is the one read
+ *  Soroban RPC cannot serve (denied txs emit no events), so it
+ *  scans Horizon account history instead — dashboard/report via
+ *  the indexer, verify-live's tx checks. Before this the base was
+ *  a hardcoded public constant and the env var was silently
+ *  ignored: an operator who configured their own Horizon kept
+ *  scanning through the public endpoint, the same
+ *  silently-ignored-config failure TOLLGATE_RPC_URL had. */
+export function horizonUrlFromEnv(env = process.env) {
+  const raw = env.TOLLGATE_HORIZON_URL?.trim() || null;
+  if (!raw) return undefined;
+  return assertHorizonUrl(raw, "TOLLGATE_HORIZON_URL");
+}
+
+/** {horizonUrl|null, horizonBase} for TOLLGATE_HORIZON_URL:
+ *  unset keeps the public testnet default exactly (horizonUrl
+ *  null, base HORIZON_URL); junk throws named at startup instead
+ *  of being silently ignored while denial history keeps scanning
+ *  the public endpoint. Callers log only the class (own/public),
+ *  never the URL. */
+export function horizonFromEnv(env = process.env) {
+  const horizonUrl = horizonUrlFromEnv(env) ?? null;
+  return { horizonUrl, horizonBase: horizonUrl ?? HORIZON_URL };
 }
 
 export const DENY_REASONS = {

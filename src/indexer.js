@@ -12,17 +12,20 @@
 // Plus live reads (policy / window / balance / allowlist) via simulation,
 // so the dashboard shows budget remaining as the contract itself sees it.
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { DENY_REASONS, OWNER_ADMIN_METHODS, SOROBAN_RPC, extractContractErrorCode } from "./vault.js";
+import { DENY_REASONS, OWNER_ADMIN_METHODS, SOROBAN_RPC, HORIZON_URL, assertHorizonUrl, extractContractErrorCode } from "./vault.js";
 
 export { extractContractErrorCode };
 
-export const HORIZON = "https://horizon-testnet.stellar.org";
+/** Public testnet Horizon (default denial-history base; the
+ *  operator's own endpoint rides {horizonUrl} / TOLLGATE_HORIZON_URL,
+ *  resolved in vault.js horizonFromEnv). */
+export const HORIZON = HORIZON_URL;
 // Default Soroban RPC: the public testnet endpoint. Every reader
 // below takes {rpcImpl} so the operate tools can route through
 // the operator's own provider (TOLLGATE_RPC_URL, resolved in
 // vault.js rpcFromEnv); unset keeps this default exactly. The
-// Horizon history scan in fetchDenials is a separate surface and
-// still reads the public Horizon endpoint.
+// Horizon history scan in fetchDenials takes {horizonUrl} the
+// same way (TOLLGATE_HORIZON_URL); unset keeps HORIZON exactly.
 const rpc = new StellarSdk.rpc.Server(SOROBAN_RPC);
 
 /** Owner audit-event topics emitted by the vault (see lib.rs). */
@@ -374,11 +377,15 @@ export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
  *  "0 denials found" during a Horizon outage must never read as
  *  "never denied" on the dashboard or in the audit export. */
 export async function fetchDenials({ agent, owner, contractId }, checkSpend,
-    { fetchImpl = fetch, getTransaction, maxPages = 5, replayRpc, rpcImpl = rpc } = {}) {
+    { fetchImpl = fetch, getTransaction, maxPages = 5, replayRpc, rpcImpl = rpc, horizonUrl } = {}) {
+  // Own Horizon provider, validated before any fetch: junk fails
+  // named here instead of silently scanning the public endpoint.
+  const horizonBase = horizonUrl == null
+    ? HORIZON : assertHorizonUrl(horizonUrl);
   const scanAccount = async (account) => {
     const found = { records: [], complete: false, pagesFetched: 0,
       truncated: false, error: null };
-    let url = `${HORIZON}/accounts/${account}/transactions?include_failed=true&order=desc&limit=200`;
+    let url = `${horizonBase}/accounts/${account}/transactions?include_failed=true&order=desc&limit=200`;
     for (let page = 0; page < maxPages && url; page++) {
       let res;
       try {
@@ -609,6 +616,7 @@ export function summarizeFleet(vaults) {
 export async function indexFleet(registry, {
   checkSpendFor,
   rpcImpl,
+  horizonUrl,
   fetchState = fetchVaultState,
   fetchEvents = fetchVaultEvents,
   fetchDenialsImpl = fetchDenials,
@@ -635,7 +643,7 @@ export async function indexFleet(registry, {
     const owner = stateResults[i].state?.policy?.owner ?? entry.owner ?? null;
     const { denials, coverage: denialsCoverage } =
       await fetchDenialsImpl({ ...entry, owner },
-        checkSpendFor?.(entry), { rpcImpl }).catch((e) => ({
+        checkSpendFor?.(entry), { rpcImpl, horizonUrl }).catch((e) => ({
         denials: [],
         coverage: { complete: false, pagesFetched: 0, truncated: false,
           error: String(e?.message ?? e), ownerScanned: false },

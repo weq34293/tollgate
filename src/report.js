@@ -36,7 +36,7 @@
 // keys, no signing.
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { fromStroops, explorerTx, OWNER_ADMIN_METHODS, rpcFromEnv } from "./vault.js";
+import { fromStroops, explorerTx, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
 
 const amountFields = (amount) => amount == null
   ? { amountStroops: null, amount: null }
@@ -241,9 +241,10 @@ complete). No --registry means the demo fleet
 (demo/vaults.json); pass your own registry for your vaults, and
 --out for CSV so npm's banner lines stay out of the file.
 Env: TOLLGATE_RPC_URL points the index scan at your own Soroban
-RPC provider (https; http only loopback — unset reads the public
-testnet endpoint; junk refuses startup named, value never
-echoed). Denial history still scans the public Horizon endpoint.`;
+RPC provider and TOLLGATE_HORIZON_URL points the denial-history
+scan at your own Horizon provider (https; http only loopback —
+unset reads the public testnet endpoints; junk refuses startup
+named, value never echoed).`;
 
 export function parseReportArgs(argv) {
   const out = { format: "json", out: null, registry: null };
@@ -284,6 +285,9 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   // named instead of indexing through the public endpoint the
   // operator thought they had replaced.
   const { rpcImpl } = rpcFromEnv(env);
+  // Own Horizon provider for denial history, same discipline.
+  const { horizonUrl } = horizonFromEnv(env);
+  console.error(`horizon: ${horizonUrl ? "own endpoint (TOLLGATE_HORIZON_URL)" : "public testnet endpoint"}`);
   const registryPath = args.registry
     ?? fileURLToPath(new URL("../demo/vaults.json", import.meta.url));
   if (!existsSync(registryPath)) {
@@ -291,7 +295,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   }
   const registry = JSON.parse(readFileSync(registryPath, "utf8"));
   const { indexFleet } = await import("./indexer.js");
-  const report = buildAuditReport(await indexFleet(registry, { rpcImpl }));
+  const report = buildAuditReport(await indexFleet(registry, { rpcImpl, horizonUrl: horizonUrl ?? undefined }));
   const text = args.format === "csv"
     ? reportToCsv(report) : JSON.stringify(report, null, 2) + "\n";
   if (args.out) {

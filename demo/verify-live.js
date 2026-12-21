@@ -21,12 +21,19 @@
 //   npm ci && npm run verify-live
 import { readFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { VaultClient, explorerContract, rpc, fromStroops } from "../src/vault.js";
+import { VaultClient, explorerContract, rpc, fromStroops, horizonFromEnv } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
-import { extractContractErrorCode, HORIZON } from "../src/indexer.js";
+import { extractContractErrorCode } from "../src/indexer.js";
 import { guardNoArgs } from "../src/no-args.js";
 
-guardNoArgs("usage: npm run verify-live  (no arguments; no keys, read-only live testnet checks, nothing is signed)");
+guardNoArgs("usage: npm run verify-live  (no arguments; no keys, read-only live testnet checks, nothing is signed; env: TOLLGATE_HORIZON_URL own Horizon provider, https, http only loopback, junk refuses startup)");
+// Own Horizon provider for the tx checks, resolved eagerly: junk
+// refuses named instead of silently verifying through the public
+// endpoint. Only the class is logged, never the URL.
+let horizonBase, horizonUrl;
+try { ({ horizonBase, horizonUrl } = horizonFromEnv(process.env)); }
+catch (e) { console.error(e.message); process.exit(2); }
+console.log(`horizon: ${horizonUrl ? "own endpoint (TOLLGATE_HORIZON_URL)" : "public testnet endpoint"}`);
 
 // Friendly failure: network/RPC problems should read as "cannot reach
 // testnet, run the offline suite", not a stack trace.
@@ -250,7 +257,7 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
     for (const step of ev.steps ?? []) {
       if (!step.txHash) continue;
       try {
-        const res = await fetch(`${HORIZON}/transactions/${step.txHash}`);
+        const res = await fetch(`${horizonBase}/transactions/${step.txHash}`);
         if (res.status === 404) {
           expect(`native x402 ${step.label} tx exists on Horizon`, false, step.txHash);
         } else if (!res.ok) {
@@ -291,7 +298,7 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
         const tx = a.settle?.body?.transaction;
         if (!tx || a.payer !== ev.contractId || a.settle?.body?.success !== true) continue;
         try {
-          const res = await fetch(`${HORIZON}/transactions/${tx}`);
+          const res = await fetch(`${horizonBase}/transactions/${tx}`);
           if (!res.ok) {
             console.log(`SKIP  Horizon HTTP ${res.status} for ${a.facilitator} settle tx`);
           } else {
@@ -369,7 +376,7 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
   } else {
     console.log(`\nfleet native-x402 vault  ${fev.fleetAgent}  ${explorerContract(fev.vault)}`);
     try {
-      const res = await fetch(`${HORIZON}/transactions/${settle.txHash}`);
+      const res = await fetch(`${horizonBase}/transactions/${settle.txHash}`);
       if (res.status === 404) {
         expect("fleet native x402 settle tx exists on Horizon", false, settle.txHash);
       } else if (!res.ok) {

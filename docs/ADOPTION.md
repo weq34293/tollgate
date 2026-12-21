@@ -33,11 +33,12 @@ skipping a wrapper, and parallel spends cannot race a stale counter.
 1. **Evaluate offline, no keys, no chain.** `npm run quickstart` runs the
    402 → policy gate → typed-denial self-correction loop against a local
    merchant; `npm run scenarios` replays the three buyers above;
-   `npm test` runs the 352 JS tests. Spend paths can point at your own
+   `npm test` runs the 353 JS tests. Spend paths can point at your own
    RPC provider (`rpcUrl` on the clients, `TOLLGATE_RPC_URL` for MCP
-   and the operate tools dashboard/report/notify/ttl-keeper;
-   https-only off loopback, junk refuses startup named) instead of
-   the rate-limited public endpoint. This is the "feel it before funding
+   and the operate tools dashboard/report/notify/ttl-keeper, and
+   `TOLLGATE_HORIZON_URL` for the dashboard/report denial-history
+   scan; https-only off loopback, junk refuses startup named)
+   instead of the rate-limited public endpoints. This is the "feel it before funding
    anything" step.
 2. **Design the policy before funding.** One policy JSON flows through
    `npm run lint` (dead guards and contract-rejected configs fail before
