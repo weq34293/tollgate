@@ -138,3 +138,34 @@ test("MCP server serves when launched through a bin symlink", () => {
   assertServes("node symlink", process.execPath, [link]);
   assertServes("exec symlink", link, []);
 });
+
+// The README advertises the subpaths and TypeScript declarations
+// together, but only the root export carried a "types" condition:
+// a strict TypeScript adopter importing tollgate/intent (or /lint,
+// /facilitator, ...) got implicit any (TS7016) for exactly the
+// surfaces the docs push. Every curated subpath must ship a .d.ts
+// declaring its module's full runtime export surface, so a new
+// export cannot silently ship untyped.
+test("every subpath export ships types declaring its full surface", async () => {
+  const pkg = JSON.parse(readFileSync(
+    new URL("../package.json", import.meta.url), "utf8"));
+  const subpaths = Object.entries(pkg.exports).filter(([key]) =>
+    key !== "." && key !== "./package.json" && !key.includes("*"));
+  assert.ok(subpaths.length >= 8, "expected the curated subpaths");
+  for (const [key, entry] of subpaths) {
+    assert.equal(typeof entry, "object",
+      `${key} must be a conditions object with types, got ${JSON.stringify(entry)}`);
+    assert.ok(entry.types, `${key} must declare a types condition`);
+    assert.ok(entry.default, `${key} must keep a default condition`);
+    const dtsUrl = new URL("../" + entry.types.replace(/^\.\//, ""),
+      import.meta.url);
+    assert.ok(existsSync(dtsUrl), `${key} types file missing: ${entry.types}`);
+    const dts = readFileSync(dtsUrl, "utf8");
+    const mod = await import("tollgate" + key.slice(1));
+    for (const name of Object.keys(mod))
+      assert.match(dts, new RegExp(
+        `export\\s+(declare\\s+)?(class|function|const)\\s+${name}\\b` +
+        `|export\\s*\\{[^}]*\\b${name}\\b[^}]*\\}`),
+        `${entry.types} must declare ${key} export: ${name}`);
+  }
+});

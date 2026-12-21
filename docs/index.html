@@ -25,7 +25,7 @@ can self-correct from.</p>
 <p><b>Verify in ~1 minute</b> (no keys, Node &ge; 22.12): <code>git clone
 https://github.com/weq34293/tollgate &amp;&amp; cd tollgate &amp;&amp; npm ci
 &amp;&amp; npm test</code> — offline proof first (expect
-<code>tests 337, pass 337, fail 0</code>, ~25 s; only <code>npm ci</code>
+<code>tests 338, pass 338, fail 0</code>, ~25 s; only <code>npm ci</code>
 needs internet). Then <code>npm run verify-live</code> (network,
 ~10-30 s) dry-runs spends against the fleet below;
 the deployed contracts themselves deny over-cap (#5), stranger (#6),
@@ -52,7 +52,7 @@ read-only mode needs only the agent public key).</p>
     <a href="https://stellar.expert/explorer/testnet/tx/830b5364c1b078fd501b25c15cd1af71a91a2efc0ddc3276be62d7099ed330d7">failed tx</a></li>
   <li>x402 merchant paid through the vault
     <a href="https://stellar.expert/explorer/testnet/tx/c2393acc2e6d179dab17d04771013c10855012bee643ebf20c431d20e038cd15">tx</a></li>
-  <li>Repo, tests (337 JS + 67 contract), scenarios, MCP server:
+  <li>Repo, tests (338 JS + 67 contract), scenarios, MCP server:
     <a href="https://github.com/weq34293/tollgate">github.com/weq34293/tollgate</a></li>
 </ul>
 <p>Honest limit: testnet only, unaudited, no external users yet — the fleet,

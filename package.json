@@ -12,14 +12,38 @@
       "types": "./src/index.d.ts",
       "default": "./src/index.js"
     },
-    "./simulate": "./src/simulate.js",
-    "./intent": "./src/intent.js",
-    "./lint": "./src/lint.js",
-    "./diff": "./src/diff.js",
-    "./recommend": "./src/recommend.js",
-    "./facilitator": "./src/facilitator.js",
-    "./deploy-vault": "./src/deploy-vault.js",
-    "./x402-auth": "./src/x402-auth.js",
+    "./simulate": {
+      "types": "./src/simulate.d.ts",
+      "default": "./src/simulate.js"
+    },
+    "./intent": {
+      "types": "./src/intent.d.ts",
+      "default": "./src/intent.js"
+    },
+    "./lint": {
+      "types": "./src/lint.d.ts",
+      "default": "./src/lint.js"
+    },
+    "./diff": {
+      "types": "./src/diff.d.ts",
+      "default": "./src/diff.js"
+    },
+    "./recommend": {
+      "types": "./src/recommend.d.ts",
+      "default": "./src/recommend.js"
+    },
+    "./facilitator": {
+      "types": "./src/facilitator.d.ts",
+      "default": "./src/facilitator.js"
+    },
+    "./deploy-vault": {
+      "types": "./src/deploy-vault.d.ts",
+      "default": "./src/deploy-vault.js"
+    },
+    "./x402-auth": {
+      "types": "./src/x402-auth.d.ts",
+      "default": "./src/x402-auth.js"
+    },
     "./src/*": "./src/*",
     "./package.json": "./package.json"
   },
