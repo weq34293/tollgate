@@ -57,3 +57,37 @@ test("x402-merchant demo: agent selects the quote, never pays accepts[0] blind",
     "typed INVALID_QUOTE refusal must precede vault.spend");
   assert.match(src, /vault\.spend\(\{ to: quote\.payTo, amountXlm: quote\.amount \}\)/);
 });
+
+test("x402-merchant demo: post-payment delivery failure is named, never exit 0", () => {
+  const src = readFileSync(new URL("../demo/x402-merchant.js", import.meta.url), "utf8");
+  // After vault.spend succeeds the money has left the vault; a
+  // rejected proof (402), a non-JSON body, or a dropped connection
+  // must not read as success. Probe (stub spend/RPC/Horizon, real
+  // merchant+client): balance-flat 402 and tx-FAILED 402 both
+  // exited 0; non-JSON crashed with a bare SyntaxError; a dropped
+  // socket crashed with a bare fetch TypeError — hash printed at
+  // step 2 but the failure itself unnamed and, for 402, green.
+  const spendAt = src.indexOf("vault.spend");
+  const namedAt = src.indexOf("PAID_UNDELIVERED: paid");
+  assert.ok(namedAt > spendAt && spendAt !== -1,
+    "PAID_UNDELIVERED naming must follow the spend");
+  // The retry response is status-checked and parse-guarded, and
+  // delivery is bound to our proof hash, not any 200 body.
+  assert.match(src, /res\.status !== 200/);
+  assert.match(src, /res\.json\(\)\.catch\(/);
+  assert.match(src, /paidTx !== pay\.hash/);
+  // Failure exits nonzero and restates the hash for reconciliation.
+  const tail = src.slice(namedAt);
+  assert.match(tail, /pay\.hash/);
+  assert.match(tail, /process\.exit\(1\)/);
+});
+
+test("x402-merchant demo: merchant handler errors answer structured, not crash", () => {
+  const src = readFileSync(new URL("../demo/x402-merchant.js", import.meta.url), "utf8");
+  // rpc.getTransaction / merchantBalance throwing inside the async
+  // handler was an unhandled rejection that killed the whole
+  // process after payment (probe: rpc-throw). The handler must
+  // catch and answer a structured 502 the agent can name.
+  assert.match(src, /catch \(e\) \{[^}]*send\(502/s);
+  assert.match(src, /merchant verification failed/);
+});

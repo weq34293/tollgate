@@ -60,6 +60,13 @@ const server = createServer(async (req, res) => {
     res.writeHead(code, { "content-type": "application/json" });
     res.end(JSON.stringify(obj));
   };
+  // A verification read (RPC/Horizon) throwing inside this async
+  // handler used to be an unhandled rejection that killed the
+  // whole process — after the agent had already paid. Answer a
+  // structured 502 instead, so the agent can name the failure
+  // (PAID_UNDELIVERED) and reconcile by hash; the proof is not
+  // marked redeemed on this path, so the same hash can retry.
+  try {
   if (req.url !== "/data") return send(404, { error: "not found" });
   const txHash = req.headers["x-payment-tx"];
   if (!txHash) {
@@ -82,6 +89,7 @@ const server = createServer(async (req, res) => {
   redeemedTx.add(txHash);
   quoteBalance = null; // quote consumed; next purchase needs a fresh 402
   return send(200, { data: "premium agent dataset", paidTx: txHash, explorer: explorerTx(txHash) });
+  } catch (e) { return send(502, { error: `merchant verification failed: ${e.message}` }); }
 });
 await new Promise((r) => server.listen(0, r));
 const base = `http://localhost:${server.address().port}`;
@@ -110,6 +118,26 @@ console.log("  ", JSON.stringify(pay));
 if (!pay.ok) { server.close(); process.exit(1); }
 
 console.log("3) agent retries with payment proof");
-const res = await fetch(`${base}/data`, { headers: { "x-payment-tx": pay.hash } });
-console.log("  ", res.status, JSON.stringify(await res.json()));
+// The money has left the vault. Anything short of a 200 whose
+// paidTx is our proof hash — rejected proof (402), merchant
+// verification failure (502), non-JSON body, dropped connection —
+// is PAID_UNDELIVERED: named with the hash for reconciliation and
+// a nonzero exit, never a bare crash and never exit 0. Do not
+// pay again; retry/reconcile with this same hash.
+let delivered = null, deliveryError = null;
+try {
+  const res = await fetch(`${base}/data`, { headers: { "x-payment-tx": pay.hash } });
+  const body = await res.json().catch(() => null);
+  if (res.status !== 200 || body?.paidTx !== pay.hash)
+    deliveryError = `merchant answered ${res.status} ${JSON.stringify(body)}`;
+  else delivered = body;
+} catch (e) { deliveryError = `retry fetch failed: ${e.cause?.message ?? e.message}`; }
+if (!delivered) {
+  console.log(`   PAID_UNDELIVERED: paid ${quote.amount} ${quote.asset} ` +
+    `tx ${pay.hash} (${explorerTx(pay.hash)}) but delivery unconfirmed: ` +
+    `${deliveryError}; reconcile/retry with the same hash, do not pay again`);
+  server.close();
+  process.exit(1);
+}
+console.log("  ", 200, JSON.stringify(delivered));
 server.close();
