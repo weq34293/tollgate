@@ -233,17 +233,57 @@ export function policyFromState(v) {
   } catch { return null; }
 }
 
-/** Attach currentPolicy + lint to every vault; total the findings. */
+/**
+ * State present but malformed (untrusted RPC shape policyFromState
+ * rejects, or window/merchant-window/pending shapes the card
+ * renderer would BigInt()/slice): distinct from state absent
+ * (dark vault, already labelled unavailable). A malformed vault
+ * must never 500 the whole fleet page, truthy-coerce a junk
+ * kill-switch value into PAUSED/REVOKED, or total as lint-clean.
+ */
+export function stateMalformed(v) {
+  if (!v?.state) return false;
+  if (!policyFromState(v)) return true;
+  try {
+    const w = v.state.window;
+    BigInt(w.effective_spent ?? w.spent);
+    if (typeof w.tx_count !== "number" || !Number.isFinite(w.tx_count))
+      return true;
+    BigInt(v.budgetRemaining);
+    const windows = v.state.merchantWindows ?? {};
+    if (typeof windows !== "object" || Array.isArray(windows)) return true;
+    for (const mw of Object.values(windows))
+      if (mw?.effective_spent != null) BigInt(mw.effective_spent);
+    const pending = v.state.pending ?? [];
+    if (!Array.isArray(pending)) return true;
+    for (const r of pending) {
+      BigInt(r.amount);
+      if (typeof r.to !== "string") return true;
+      for (const f of ["id", "expiresLedger"])
+        if (typeof r[f] !== "number" && typeof r[f] !== "bigint")
+          return true;
+    }
+    return false;
+  } catch { return true; }
+}
+
+/** Attach currentPolicy + lint to every vault; total the findings.
+ *  Present-but-malformed state counts as lintUnavailable, never as
+ *  zero findings. */
 export function annotateFleet(data) {
-  let lintErrors = 0, lintWarnings = 0;
+  let lintErrors = 0, lintWarnings = 0, lintUnavailable = 0;
   for (const v of data.vaults) {
     v.currentPolicy = policyFromState(v);
-    v.lint = v.currentPolicy ? lintPolicy(v.currentPolicy) : null;
+    v.stateMalformed = stateMalformed(v);
+    v.lint = v.currentPolicy && !v.stateMalformed
+      ? lintPolicy(v.currentPolicy) : null;
+    if (v.stateMalformed) lintUnavailable += 1;
     lintErrors += v.lint?.errors ?? 0;
     lintWarnings += v.lint?.warnings ?? 0;
   }
   data.totals.lintErrors = lintErrors;
   data.totals.lintWarnings = lintWarnings;
+  data.totals.lintUnavailable = lintUnavailable;
   return data;
 }
 
@@ -317,6 +357,9 @@ const short = (a) => a ? `${a.slice(0, 6)}…${a.slice(-4)}` : "—";
 const amt = (v, asset) => `${fromStroops(v)} ${asset}`;
 
 function lintSection(v) {
+  if (v.stateMalformed ?? stateMalformed(v))
+    return `<div class=lint><p>🧹 policy lint unavailable — ` +
+      `state malformed, not lint-clean</p></div>`;
   const current = v.currentPolicy ?? policyFromState(v);
   if (!current) return "";
   const lint = v.lint ?? lintPolicy(current);
@@ -361,10 +404,12 @@ function lintSection(v) {
 }
 
 function vaultCard(v) {
-  const p = v.state?.policy, w = v.state?.window;
+  const malformed = v.stateMalformed ?? stateMalformed(v);
+  const p = malformed ? null : v.state?.policy, w = v.state?.window;
   const pct = p && BigInt(p.window_limit) > 0n
     ? Number(BigInt(w.effective_spent ?? w.spent) * 100n / BigInt(p.window_limit)) : 0;
-  const status = p?.revoked ? "⛔ REVOKED" : p?.paused ? "⏸ PAUSED" : "🟢 ACTIVE";
+  const status = malformed ? "⚠️ STATE MALFORMED"
+    : p?.revoked ? "⛔ REVOKED" : p?.paused ? "⏸ PAUSED" : "🟢 ACTIVE";
   const rows = [
     ...v.events.filter((e) => e.kind === "spend").map((e) => ({
       ledger: e.ledger, html: `✅ spend <b>${amt(e.amount, v.asset)}</b> → ${short(e.to)} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
@@ -386,9 +431,9 @@ function vaultCard(v) {
           ? `🚫 denied owner ${esc(d.via)}${d.merchant ? ` ${short(d.merchant)}` : ""}${d.cap != null ? ` cap ${amt(d.cap, v.asset)}` : ""}${d.amount != null ? ` <b>${amt(d.amount, v.asset)}</b>` : ""}${d.merchantCount != null ? ` count ${d.merchantCount}` : ""}${d.newAgent ? ` → ${short(d.newAgent)}` : ""} · ${esc(d.reason?.code ?? "no typed contract error")} · <a href="${explorerTx(d.txHash)}">tx</a>`
           : `🚫 denied${d.via === "request_spend" ? " approval request" : ""} <b>${amt(d.amount, v.asset)}</b> → ${short(d.to)} · ${esc(d.reason?.code ?? "DENIED")} · <a href="${explorerTx(d.txHash)}">tx</a>` })),
   ].sort((a, b) => b.ledger - a.ledger).slice(0, 8);
-  const pending = (v.state?.pending ?? []).map((r) =>
+  const pending = malformed ? [] : (v.state?.pending ?? []).map((r) =>
     `⏳ pending approval #${r.id}: <b>${amt(r.amount, v.asset)}</b> → ${short(r.to)} (expires ledger ${r.expiresLedger})`);
-  const subBudgets = Object.entries(v.state?.merchantCaps ?? {})
+  const subBudgets = malformed ? [] : Object.entries(v.state?.merchantCaps ?? {})
     .filter(([, cap]) => BigInt(cap) > 0n)
     .map(([merchant, cap]) => {
       const used = v.state.merchantWindows?.[merchant]?.effective_spent ?? 0n;
@@ -403,7 +448,9 @@ function vaultCard(v) {
   <div class=bar><div style="width:${Math.min(100, pct)}%"></div></div>
   ${p.approval_threshold > 0n ? `<p>human approval above <b>${amt(p.approval_threshold, v.asset)}</b> — small spends automatic, large spends queue for the owner</p>` : ""}
   ${pending.length ? `<p>${pending.join("<br>")}</p>` : ""}
-  ${subBudgets.length ? `<p>${subBudgets.join(" · ")}</p>` : ""}` : `<p>state unavailable${v.stateError ? ` (${esc(v.stateError)})` : ""}</p>`}
+  ${subBudgets.length ? `<p>${subBudgets.join(" · ")}</p>` : ""}` : malformed
+    ? `<p>state malformed — live policy could not be validated; caps, balance and kill-switch status are not shown rather than guessed</p>`
+    : `<p>state unavailable${v.stateError ? ` (${esc(v.stateError)})` : ""}</p>`}
   ${lintSection(v)}
   <p>${v.spendCount} spends (${amt(v.spentTotal, v.asset)} total)${v.eventsError ? " (event history incomplete — lower bound)" : ""} · ${v.denialCount} denials indexed${v.denialsCoverage && !v.denialsCoverage.complete ? " (denial history incomplete — lower bound)" : ""} · ${v.ownerActionCount ?? 0} owner actions · approvals ${v.approvalCounts?.requested ?? 0} requested / ${v.approvalCounts?.approved ?? 0} approved / ${v.approvalCounts?.rejected ?? 0} rejected · ${v.pendingCount ?? 0} pending</p>
   ${rows.map((r) => `<p class=row>${r.html}</p>`).join("") || "<p class=row>no activity indexed yet</p>"}
@@ -467,7 +514,7 @@ Every spend and denial below is indexed live from Stellar testnet
 (Soroban events + failed transactions), indexed at ${esc(indexedAt)}.
 Each card lints the vault's live policy and previews policy changes
 as a weakening/tightening diff before the owner applies anything.</p>${partial}
-<p><b>${totals.agents} agents</b> · ${totals.spends} spends${spentSegment} · ${totals.denials} denials stopped by contract${totals.adminDenials ? ` (incl. ${totals.adminDenials} refused owner admin)` : ""} · ${totals.revoked} revoked · ${totals.approvalsApproved ?? 0} owner-approved large spends · ${totals.pending ?? 0} pending approval · policy lint: ${totals.lintErrors ?? 0} error(s) / ${totals.lintWarnings ?? 0} warning(s) across the fleet</p>
+<p><b>${totals.agents} agents</b> · ${totals.spends} spends${spentSegment} · ${totals.denials} denials stopped by contract${totals.adminDenials ? ` (incl. ${totals.adminDenials} refused owner admin)` : ""} · ${totals.revoked} revoked · ${totals.approvalsApproved ?? 0} owner-approved large spends · ${totals.pending ?? 0} pending approval · policy lint: ${totals.lintErrors ?? 0} error(s) / ${totals.lintWarnings ?? 0} warning(s) across the fleet${(totals.lintUnavailable ?? vaults.filter((v) => stateMalformed(v)).length) ? ` · lint unavailable for ${totals.lintUnavailable ?? vaults.filter((v) => stateMalformed(v)).length} malformed vault(s)` : ""}</p>
 ${vaults.map(vaultCard).join("")}`;
 }
 
