@@ -316,6 +316,40 @@ export function fleetNativeSettleStep(fev) {
     ?? null;
 }
 
+// Facilitator-evidence settle selection (2026-12-23 probe):
+// verify-live looped demo/facilitator-evidence.json attempts with
+// a bare continue and recorded no check when nothing matched, so
+// a present file with no bound successful settle for this vault
+// (attempts empty, only rejections/interrupted runs, a success
+// body with no transaction, successes only for another payer)
+// was indistinguishable from an absent file — which did not even
+// print a SKIP — and the run could exit 0 all-PASS with no
+// facilitator settle ever verified. Junk/non-string transaction
+// values, a settle body naming another payer, and an
+// error-status settle carrying a success body were all selected
+// for the Horizon check; a null attempt died unnamed and aborted
+// the remaining attempts. Selection binds the shape the writer
+// emits (demo/facilitator-demo.js): this vault as attempt payer,
+// settle body success naming a 64-hex transaction and (when
+// present) this vault as body payer, settle status (when
+// present) 2xx. Anything else selects nothing — the caller
+// FAILs a present file with no bound settle, only a genuinely
+// absent file may SKIP.
+export function facilitatorSettleAttempts(fev, vaultId) {
+  const attempts = Array.isArray(fev?.attempts) ? fev.attempts : [];
+  return attempts.filter((a) =>
+    a && typeof a === "object" && !Array.isArray(a)
+    && a.payer === vaultId
+    && a.settle?.body?.success === true
+    && typeof a.settle.body.transaction === "string"
+    && /^[0-9a-f]{64}$/i.test(a.settle.body.transaction)
+    && (a.settle.body.payer === undefined
+      || a.settle.body.payer === vaultId)
+    && (a.settle.status === undefined
+      || (Number.isInteger(a.settle.status)
+        && a.settle.status >= 200 && a.settle.status < 300)));
+}
+
 // force-denials plan (2026-12-22 probe): entries without merchant,
 // with unknown names, or with no name at all were filtered out of
 // the plan, so a registry where nothing matched exited 0 having

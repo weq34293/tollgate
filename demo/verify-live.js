@@ -29,7 +29,7 @@ import {
   parseDemoJson, readOptionalDemoJson, validateVaultDeployment,
   validateFleetRegistry, validateNativeX402Evidence,
   validateFleetNativeEvidence, validateFacilitatorEvidence,
-  fleetNativeSettleStep,
+  fleetNativeSettleStep, facilitatorSettleAttempts,
 } from "../src/demo-env.js";
 
 guardNoArgs("usage: npm run verify-live  (no arguments; no keys, read-only live testnet checks, nothing is signed; env: TOLLGATE_RPC_URL/TOLLGATE_HORIZON_URL own RPC/Horizon providers, https, http only loopback, junk refuses startup)");
@@ -405,23 +405,46 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
     // Third-party facilitator settles (demo/facilitator-evidence.json):
     // each recorded successful settle for THIS vault must be a
     // SUCCESS tx on Horizon. Rejections stay in the evidence file
-    // as measured history; only successes are asserted here.
+    // as measured history; only successes are asserted here. Only
+    // a genuinely absent file SKIPs: a present file with no bound
+    // successful settle for this vault (empty attempts, only
+    // rejections/interrupted runs, a success body with no
+    // transaction) FAILs named — the bare-continue loop this
+    // replaces recorded no check at all then and the run could
+    // exit 0 all-PASS with no facilitator settle ever verified.
+    let fev = null;
+    let fevPresent = false;
     try {
-      const fev = readOptionalDemoJson(
+      fev = readOptionalDemoJson(
         new URL("./facilitator-evidence.json", import.meta.url),
         "demo/facilitator-evidence.json");
-      if (fev) validateFacilitatorEvidence(fev, null);
-      for (const a of fev?.attempts ?? []) {
-        const tx = a.settle?.body?.transaction;
-        if (!tx || a.payer !== ev.contractId || a.settle?.body?.success !== true) continue;
+      if (fev) {
+        fevPresent = true;
+        validateFacilitatorEvidence(fev, null);
+      }
+    } catch (e) {
+      expect("facilitator evidence file usable", false, e.message);
+      fev = null;
+      fevPresent = true;
+    }
+    if (!fevPresent) {
+      console.log("SKIP  no facilitator evidence file (demo/facilitator-evidence.json)");
+    } else if (fev) {
+      const settles = facilitatorSettleAttempts(fev, ev.contractId);
+      if (!settles.length) {
+        expect("facilitator evidence records a successful settle for this vault", false,
+          "demo/facilitator-evidence.json is present but no attempt is a bound "
+          + "successful facilitator settle for this vault; regenerate it with "
+          + "demo/facilitator-demo.js or remove the incomplete file");
+      }
+      for (const a of settles) {
+        const tx = a.settle.body.transaction;
         const rec = await horizonTxRecord(tx, `${a.facilitator} settle tx`);
         if (rec) {
           expect(`facilitator ${a.facilitator} settle tx SUCCESS on Horizon`,
             rec.successful === true, `ledger ${rec.ledger}`);
         }
       }
-    } catch (e) {
-      expect("facilitator evidence file usable", false, e.message);
     }
     // Bogus-signer __check_auth probe (enforce-mode simulation).
     try {
