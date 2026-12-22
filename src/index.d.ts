@@ -145,6 +145,28 @@ export declare function invokeContract(opts: {
   pollIntervalMs?: number;
 }): Promise<InvokeResult>;
 
+/** Sign, submit and confirm an already-built envelope. Confirmation
+ *  is only SUCCESS/FAILED for the locally computed hash; the RPC's
+ *  returned hash is never polled or reported. TRY_AGAIN_LATER
+ *  (retryable) / SEND_FAILED / TX_UNCONFIRMED throw carrying the
+ *  local hash. */
+export declare function submitAndConfirmTx(tx: {
+  sign(signer: Keypair): void;
+  hash(): Uint8Array;
+}, opts?: {
+  rpcImpl?: unknown;
+  signer?: Keypair | null;
+  pollAttempts?: number;
+  pollIntervalMs?: number;
+  sleepImpl?: (ms: number) => Promise<void>;
+}): Promise<{
+  hash: string;
+  status: "SUCCESS" | "FAILED";
+  ledger?: number;
+  diagnosticEvents?: unknown;
+  diagnosticEventsXdr?: unknown;
+}>;
+
 export declare class VaultClient {
   /** intentPolicy: owner-declared purposes (see IntentPolicy);
    *  when wired, spend entry points bind each payment to its

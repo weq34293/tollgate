@@ -28,7 +28,7 @@
 // failure cannot lose hashes already on-chain.
 import { writeFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { rpcFromEnv, DENY_REASONS, fromStroops, explorerTx, explorerContract } from "../src/vault.js";
+import { rpcFromEnv, DENY_REASONS, fromStroops, explorerTx, explorerContract, submitAndConfirmTx } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { extractContractErrorCode } from "../src/indexer.js";
 import { guardNoArgs } from "../src/no-args.js";
@@ -137,23 +137,18 @@ async function simulatePayment(opts) {
   return { ok: true };
 }
 
+// Submission goes through the shared submitAndConfirmTx: the RPC
+// (possibly bring-your-own via TOLLGATE_RPC_URL) is untrusted for
+// evidence, so confirmation is only SUCCESS/FAILED for the locally
+// computed hash of the signed envelope — never the hash the RPC
+// returns, which could name a foreign tx. TRY_AGAIN_LATER / send
+// ERROR / unconfirmed throw named with that local hash.
 async function submitAndPoll(tx) {
-  tx.sign(settlerKeypair);
-  const sent = await rpc.sendTransaction(tx);
-  if (sent.status === "ERROR") {
-    throw new Error(`send rejected: ${JSON.stringify(sent.errorResult ?? sent).slice(0, 300)}`);
-  }
-  for (let i = 0; i < 45; i++) {
-    const got = await rpc.getTransaction(sent.hash);
-    if (got.status !== "NOT_FOUND") {
-      return {
-        hash: sent.hash, status: got.status, ledger: got.ledger,
-        errorCode: extractContractErrorCode(got.diagnosticEventsXdr ?? got.diagnosticEvents, VAULT),
-      };
-    }
-    await new Promise((r) => setTimeout(r, 2000));
-  }
-  throw new Error(`tx not confirmed in time: ${sent.hash}`);
+  const r = await submitAndConfirmTx(tx, { rpcImpl: rpc, signer: settlerKeypair });
+  return {
+    ...r,
+    errorCode: extractContractErrorCode(r.diagnosticEventsXdr ?? r.diagnosticEvents, VAULT),
+  };
 }
 
 // Settle a compliant payment: enforce-simulate, assemble (existing

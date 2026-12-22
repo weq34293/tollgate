@@ -392,6 +392,68 @@ async function invokeContractOnce({ contractId, method, args, signer,
     + (lastRpcError ? ` (last RPC error: ${lastRpcError.message ?? lastRpcError})` : ""));
 }
 
+/** Sign (when signer given), submit and confirm an already-built tx
+ *  envelope — the submission half of invokeContractOnce for callers
+ *  that build their own envelope (the native x402 demo's auth-entry
+ *  payment). The RPC is untrusted for evidence: confirmation is
+ *  only ever SUCCESS/FAILED for the LOCALLY computed hash of the
+ *  signed envelope; the hash sendTransaction returns is never
+ *  polled or reported (a foreign/junk hash must not mint evidence
+ *  for a tx that was not this payment, least of all over a
+ *  bring-your-own RPC). TRY_AGAIN_LATER throws {code, retryable,
+ *  hash} without polling (nothing was submitted); send ERROR throws
+ *  SEND_FAILED with the local hash; a send transport throw or
+ *  transient poll errors keep confirming by local hash instead of
+ *  surfacing a hash-less error a caller might rerun into a double
+ *  settle; unknown send/get statuses never confirm — the poll
+ *  budget ends in TX_UNCONFIRMED carrying the hash to check before
+ *  retrying. Returns {hash, status, ledger, diagnosticEvents,
+ *  diagnosticEventsXdr}. */
+export async function submitAndConfirmTx(tx, {
+  rpcImpl = rpc, signer = null,
+  pollAttempts = 45, pollIntervalMs = 2000,
+  sleepImpl = (ms) => new Promise((r) => setTimeout(r, ms)),
+} = {}) {
+  if (signer) tx.sign(signer);
+  const hash = Buffer.from(tx.hash()).toString("hex");
+  let sent;
+  try {
+    sent = await rpcImpl.sendTransaction(tx);
+  } catch (e) {
+    sent = { status: "PENDING", sendError: e };
+  }
+  if (sent?.status === "TRY_AGAIN_LATER") {
+    throw submitError("TRY_AGAIN_LATER", hash,
+      `RPC did not accept the tx (TRY_AGAIN_LATER), nothing was submitted; safe to resubmit: ${hash}`,
+      { retryable: true });
+  }
+  if (sent?.status === "ERROR") {
+    throw submitError("SEND_FAILED", hash,
+      `send rejected: ${JSON.stringify(sent.errorResult ?? sent).slice(0, 300)}`);
+  }
+  let lastRpcError = sent?.sendError ?? null;
+  for (let i = 0; i < pollAttempts; i++) {
+    let got;
+    try {
+      got = await rpcImpl.getTransaction(hash);
+    } catch (e) {
+      lastRpcError = e;
+    }
+    if (got?.status === "SUCCESS" || got?.status === "FAILED") {
+      return {
+        hash, status: got.status, ledger: got.ledger,
+        diagnosticEvents: got.diagnosticEvents,
+        diagnosticEventsXdr: got.diagnosticEventsXdr,
+      };
+    }
+    if (i + 1 < pollAttempts) await sleepImpl(pollIntervalMs);
+  }
+  throw submitError("TX_UNCONFIRMED", hash,
+    `tx not confirmed in time: ${hash} — check this hash on-chain before retrying; `
+    + `a blind retry can double-spend if it landed`
+    + (lastRpcError ? ` (last RPC error: ${lastRpcError.message ?? lastRpcError})` : ""));
+}
+
 const invoke = invokeContract;
 
 const addr = (a) => StellarSdk.Address.fromString(a).toScVal();
