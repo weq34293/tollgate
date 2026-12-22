@@ -6,7 +6,7 @@
 // owner runs before funding a vault, with the traffic that actually
 // worries them — including the attack traffic.
 import { simulate } from "../src/simulate.js";
-import { fromStroops } from "../src/vault.js";
+import { parseStroops, fromStroops } from "../src/amount.js";
 import { guardNoArgs } from "../src/no-args.js";
 
 const DAY = 17_280; // ledgers/day at ~5s/ledger
@@ -98,8 +98,27 @@ export const SCENARIOS = [
 
 export function runScenario(s) {
   const r = simulate(s.policy, s.traffic);
-  const attempted = Number(fromStroops(s.traffic.reduce((a, p) => a + BigInt(Math.round(p.amount * 1e7)), 0n)));
-  return { ...r, attempted, spent: Number(fromStroops(r.totalSpentStroops)) };
+  // Exact stroops, same parser as simulate()/the contract: attempts
+  // that deny #4 (junk, missing, non-positive, sub-stroop) can never
+  // move on-chain, so they add nothing to attempted — the old float
+  // form crashed on junk, counted negatives/bools, rounded sub-stroop
+  // amounts up, and lost a stroop at large magnitudes. Numeric
+  // spent/attempted stay for convenience; the *Exact strings are the
+  // stroop-true summary the CLI prints.
+  let attemptedStroops = 0n;
+  for (const p of s.traffic) {
+    try {
+      const v = parseStroops(p.amount);
+      if (v > 0n) attemptedStroops += v;
+    } catch { /* denied #4 in the verdicts; never attempted on-chain */ }
+  }
+  const spentExact = fromStroops(r.totalSpentStroops);
+  const attemptedExact = fromStroops(attemptedStroops);
+  return {
+    ...r,
+    attempted: Number(attemptedExact), attemptedExact,
+    spent: Number(spentExact), spentExact,
+  };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -114,7 +133,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         `${v.allowed ? "" : `  [${v.code}]`}  (${v.label})`);
     console.log(
       `  => ${r.allowed} allowed, ${r.denied} denied ` +
-      `${JSON.stringify(r.byCode)}; spent ${r.spent} of ${r.attempted} attempted`);
+      `${JSON.stringify(r.byCode)}; spent ${r.spentExact} of ${r.attemptedExact} attempted`);
     console.log(`  Expected: ${s.expect}`);
   }
 }

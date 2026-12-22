@@ -226,7 +226,7 @@ export async function runQuickstart({ log = console.log } = {}) {
     await agent.buy("/report");                          // #15 -> owner queue
     await agent.buy("/deal");                            // #6  -> refused
     const spent = agent.journal.filter((j) => j.outcome === "paid")
-      .reduce((a, j) => a + BigInt(Math.round(Number(j.amount) * 1e7)), 0n);
+      .reduce((a, j) => a + toStroops(j.amount), 0n);
     const summary = {
       paid: agent.journal.filter((j) => j.outcome === "paid").length,
       denied: agent.journal.filter((j) => j.outcome === "denied")
