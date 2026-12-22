@@ -353,8 +353,27 @@ export function buildPreview(v, params) {
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const short = (a) => a ? `${a.slice(0, 6)}…${a.slice(-4)}` : "—";
-const amt = (v, asset) => `${fromStroops(v)} ${asset}`;
+const short = (a) => typeof a === "string" && a
+  ? `${a.slice(0, 6)}…${a.slice(-4)}` : "—";
+/** Amounts render through the shared exact parser (amount.js), but
+ *  a malformed value from untrusted RPC/Horizon decoding must label
+ *  itself instead of throwing the whole fleet page into a 500 —
+ *  the same fail-closed labelling malformed state already gets.
+ *  History amounts (spend/denial/cap rows, spent totals) additionally
+ *  cannot be negative: a -5 XLM "spend" is malformed, not a refund.
+ *  Policy/budget amounts keep amt(): budget-left is honestly
+ *  negative when window spend passes a lowered limit. */
+const amt = (v, asset) => {
+  try { return `${fromStroops(v)} ${asset}`; }
+  catch { return `⚠️ amount malformed (${esc(asset)})`; }
+};
+const isNegativeStroops = (v) =>
+  (typeof v === "bigint" && v < 0n)
+  || (typeof v === "number" && v < 0)
+  || (typeof v === "string" && /^-\d+$/.test(v.trim())
+      && BigInt(v.trim()) < 0n);
+const rowAmt = (v, asset) => isNegativeStroops(v)
+  ? `⚠️ amount malformed (${esc(asset)})` : amt(v, asset);
 
 function lintSection(v) {
   if (v.stateMalformed ?? stateMalformed(v))
@@ -410,14 +429,24 @@ function vaultCard(v) {
     ? Number(BigInt(w.effective_spent ?? w.spent) * 100n / BigInt(p.window_limit)) : 0;
   const status = malformed ? "⚠️ STATE MALFORMED"
     : p?.revoked ? "⛔ REVOKED" : p?.paused ? "⏸ PAUSED" : "🟢 ACTIVE";
+  // History is untrusted decoded shape: a non-array events/denials
+  // or non-object rows label the card history-malformed instead of
+  // TypeErroring the fleet page; well-formed rows still render.
+  const rawEvents = Array.isArray(v.events) ? v.events : null;
+  const rawDenials = Array.isArray(v.denials) ? v.denials : null;
+  const events = (rawEvents ?? []).filter((e) => e && typeof e === "object");
+  const denials = (rawDenials ?? []).filter((d) => d && typeof d === "object");
+  const historyMalformed = !rawEvents || !rawDenials
+    || events.length !== rawEvents.length
+    || denials.length !== rawDenials.length;
   const rows = [
-    ...v.events.filter((e) => e.kind === "spend").map((e) => ({
-      ledger: e.ledger, html: `✅ spend <b>${amt(e.amount, v.asset)}</b> → ${short(e.to)} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
-    ...v.events.filter((e) => e.kind === "owner").map((e) => ({
-      ledger: e.ledger, html: `🛠 owner ${esc(e.action)}${e.merchant ? ` ${short(e.merchant)}` : ""}${e.cap != null ? ` cap ${amt(e.cap, v.asset)}` : ""}${e.amount != null ? ` <b>${amt(e.amount, v.asset)}</b>` : ""}${e.count != null ? ` count ${e.count}` : ""}${e.newAgent ? ` → ${short(e.newAgent)}` : ""} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
-    ...v.events.filter((e) => e.kind === "approval").map((e) => ({
-      ledger: e.ledger, html: `${e.action === "requested" ? "🙋" : e.action === "approved" ? "✅" : "🚫"} approval ${esc(e.action)} #${e.id} <b>${amt(e.amount, v.asset)}</b> → ${short(e.to)} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
-    ...v.denials.map((d) => ({
+    ...events.filter((e) => e.kind === "spend").map((e) => ({
+      ledger: e.ledger, html: `✅ spend <b>${rowAmt(e.amount, v.asset)}</b> → ${short(e.to)} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
+    ...events.filter((e) => e.kind === "owner").map((e) => ({
+      ledger: e.ledger, html: `🛠 owner ${esc(e.action)}${e.merchant ? ` ${short(e.merchant)}` : ""}${e.cap != null ? ` cap ${rowAmt(e.cap, v.asset)}` : ""}${e.amount != null ? ` <b>${rowAmt(e.amount, v.asset)}</b>` : ""}${e.count != null ? ` count ${e.count}` : ""}${e.newAgent ? ` → ${short(e.newAgent)}` : ""} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
+    ...events.filter((e) => e.kind === "approval").map((e) => ({
+      ledger: e.ledger, html: `${e.action === "requested" ? "🙋" : e.action === "approved" ? "✅" : "🚫"} approval ${esc(e.action)} #${e.id} <b>${rowAmt(e.amount, v.asset)}</b> → ${short(e.to)} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
+    ...denials.map((d) => ({
       ledger: d.ledger, html: d.via === "approve_spend" || d.via === "reject_spend"
         // Refused owner approval/rejection: envelope carries only
         // the request id, no amount/payee to render.
@@ -428,8 +457,8 @@ function vaultCard(v) {
           // pause/unpause/revoke/remove_merchant have no typed
           // contract error — say so instead of inventing a code
           // or rendering a payee that never existed.
-          ? `🚫 denied owner ${esc(d.via)}${d.merchant ? ` ${short(d.merchant)}` : ""}${d.cap != null ? ` cap ${amt(d.cap, v.asset)}` : ""}${d.amount != null ? ` <b>${amt(d.amount, v.asset)}</b>` : ""}${d.merchantCount != null ? ` count ${d.merchantCount}` : ""}${d.newAgent ? ` → ${short(d.newAgent)}` : ""} · ${esc(d.reason?.code ?? "no typed contract error")} · <a href="${explorerTx(d.txHash)}">tx</a>`
-          : `🚫 denied${d.via === "request_spend" ? " approval request" : ""} <b>${amt(d.amount, v.asset)}</b> → ${short(d.to)} · ${esc(d.reason?.code ?? "DENIED")} · <a href="${explorerTx(d.txHash)}">tx</a>` })),
+          ? `🚫 denied owner ${esc(d.via)}${d.merchant ? ` ${short(d.merchant)}` : ""}${d.cap != null ? ` cap ${rowAmt(d.cap, v.asset)}` : ""}${d.amount != null ? ` <b>${rowAmt(d.amount, v.asset)}</b>` : ""}${d.merchantCount != null ? ` count ${d.merchantCount}` : ""}${d.newAgent ? ` → ${short(d.newAgent)}` : ""} · ${esc(d.reason?.code ?? "no typed contract error")} · <a href="${explorerTx(d.txHash)}">tx</a>`
+          : `🚫 denied${d.via === "request_spend" ? " approval request" : ""} <b>${rowAmt(d.amount, v.asset)}</b> → ${short(d.to)} · ${esc(d.reason?.code ?? "DENIED")} · <a href="${explorerTx(d.txHash)}">tx</a>` })),
   ].sort((a, b) => b.ledger - a.ledger).slice(0, 8);
   const pending = malformed ? [] : (v.state?.pending ?? []).map((r) =>
     `⏳ pending approval #${r.id}: <b>${amt(r.amount, v.asset)}</b> → ${short(r.to)} (expires ledger ${r.expiresLedger})`);
@@ -452,8 +481,9 @@ function vaultCard(v) {
     ? `<p>state malformed — live policy could not be validated; caps, balance and kill-switch status are not shown rather than guessed</p>`
     : `<p>state unavailable${v.stateError ? ` (${esc(v.stateError)})` : ""}</p>`}
   ${lintSection(v)}
-  <p>${v.spendCount} spends (${amt(v.spentTotal, v.asset)} total)${v.eventsError ? " (event history incomplete — lower bound)" : ""} · ${v.denialCount} denials indexed${v.denialsCoverage && !v.denialsCoverage.complete ? " (denial history incomplete — lower bound)" : ""} · ${v.ownerActionCount ?? 0} owner actions · approvals ${v.approvalCounts?.requested ?? 0} requested / ${v.approvalCounts?.approved ?? 0} approved / ${v.approvalCounts?.rejected ?? 0} rejected · ${v.pendingCount ?? 0} pending</p>
+  <p>${v.spendCount} spends (${rowAmt(v.spentTotal, v.asset)} total)${v.eventsError ? " (event history incomplete — lower bound)" : ""} · ${v.denialCount} denials indexed${v.denialsCoverage && !v.denialsCoverage.complete ? " (denial history incomplete — lower bound)" : ""} · ${v.ownerActionCount ?? 0} owner actions · approvals ${v.approvalCounts?.requested ?? 0} requested / ${v.approvalCounts?.approved ?? 0} approved / ${v.approvalCounts?.rejected ?? 0} rejected · ${v.pendingCount ?? 0} pending</p>
   ${rows.map((r) => `<p class=row>${r.html}</p>`).join("") || "<p class=row>no activity indexed yet</p>"}
+  ${historyMalformed ? `<p class=row>⚠️ history malformed — some event/denial rows could not be read and are not shown; counts above may be incomplete</p>` : ""}
   </div>`;
 }
 
@@ -501,7 +531,7 @@ export function renderFleetPage({ vaults, totals, indexedAt, coverage }) {
     .sort(([a], [b]) => a.localeCompare(b));
   const spentSegment = spentEntries.length
     ? " · spent " + spentEntries
-      .map(([asset, v]) => `<b>${fromStroops(v)} ${esc(asset)}</b>`)
+      .map(([asset, v]) => `<b>${rowAmt(v, asset)}</b>`)
       .join(" + ")
     : "";
   const partial = gaps.length ? `
