@@ -287,6 +287,35 @@ export function validateFleetNativeEvidence(fev, label = "demo/fleet-native-evid
   return fev;
 }
 
+// Fleet-native settle selection (2026-12-23 probe): verify-live
+// picked its settle step with two bare finds — any step with
+// settle.body.success, else any step with txStatus SUCCESS — so a
+// success body naming a different transaction than txHash, a
+// payer that was another vault, a junk hash, and even a
+// denial-labelled SUCCESS step all selected for the Horizon
+// check, and a null step crashed unnamed. Selection binds the
+// step kind the writer actually emits (demo/fleet-native-demo.js):
+// a facilitator settle whose body success names this txHash and
+// this vault as payer, else the merchant-direct fallback step
+// confirmed SUCCESS for this vault. Anything else is no settle
+// evidence (null) — the caller FAILs a present file with none,
+// only a genuinely absent file may SKIP.
+export function fleetNativeSettleStep(fev) {
+  const steps = Array.isArray(fev?.steps) ? fev.steps : [];
+  const usable = steps.filter(
+    (s) => s && typeof s === "object" && !Array.isArray(s)
+      && s.payer === fev.vault
+      && typeof s.txHash === "string" && /^[0-9a-f]{64}$/i.test(s.txHash));
+  return usable.find((s) => s.label === "facilitator settle"
+      && s.settle?.body?.success === true
+      && s.settle.body.transaction === s.txHash
+      && (s.settle.body.payer === undefined
+        || s.settle.body.payer === fev.vault))
+    ?? usable.find((s) => s.label === "merchant-direct settle (facilitator fallback)"
+      && s.txStatus === "SUCCESS")
+    ?? null;
+}
+
 // force-denials plan (2026-12-22 probe): entries without merchant,
 // with unknown names, or with no name at all were filtered out of
 // the plan, so a registry where nothing matched exited 0 having

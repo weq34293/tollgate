@@ -29,6 +29,7 @@ import {
   parseDemoJson, readOptionalDemoJson, validateVaultDeployment,
   validateFleetRegistry, validateNativeX402Evidence,
   validateFleetNativeEvidence, validateFacilitatorEvidence,
+  fleetNativeSettleStep,
 } from "../src/demo-env.js";
 
 guardNoArgs("usage: npm run verify-live  (no arguments; no keys, read-only live testnet checks, nothing is signed; env: TOLLGATE_RPC_URL/TOLLGATE_HORIZON_URL own RPC/Horizon providers, https, http only loopback, junk refuses startup)");
@@ -482,20 +483,37 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
 // current fleet registry member (a redeployed fleet would make the
 // evidence historical, which SKIPs instead of failing).
 {
+  // Only a genuinely absent file SKIPs. A present-but-broken file
+  // already FAILed above; a present file with no bound successful
+  // settle (interrupted incremental run: steps empty, only denial
+  // sims, facilitator refused) FAILs named — it used to print the
+  // no-file SKIP and the run could exit 0 all-PASS with the fleet
+  // settle never verified.
   let fev = null;
+  let fevPresent = false;
   try {
     fev = readOptionalDemoJson(
       new URL("./fleet-native-evidence.json", import.meta.url),
       "demo/fleet-native-evidence.json");
-    if (fev) validateFleetNativeEvidence(fev);
+    if (fev) {
+      fevPresent = true;
+      validateFleetNativeEvidence(fev);
+    }
   } catch (e) {
     expect("fleet native x402 evidence file usable", false, e.message);
     fev = null;
+    fevPresent = true;
   }
-  const settle = (fev?.steps ?? []).find((s) => s.txHash && s.settle?.body?.success === true)
-    ?? (fev?.steps ?? []).find((s) => s.txHash && s.txStatus === "SUCCESS");
-  if (!fev?.vault || !settle) {
+  const settle = fev ? fleetNativeSettleStep(fev) : null;
+  if (!fevPresent) {
     console.log("\nSKIP  no fleet native x402 evidence file (demo/fleet-native-evidence.json)");
+  } else if (fev && !settle) {
+    expect("fleet native x402 evidence records a successful settle", false,
+      "demo/fleet-native-evidence.json is present but no step is a bound "
+      + "successful facilitator/direct settle for its vault; regenerate it "
+      + "with demo/fleet-native-demo.js or remove the incomplete file");
+  } else if (!fev) {
+    // Present-but-unusable already FAILed named above; no SKIP line.
   } else if (!fleet.some((f) => f.contractId === fev.vault)) {
     console.log(`\nSKIP  fleet native x402 payer ${fev.vault} is no longer in the fleet registry (historical evidence)`);
   } else {
