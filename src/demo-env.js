@@ -20,6 +20,7 @@
 // - secrets are parsed through needSecret/optionalSecret so a
 //   malformed value names its variable and never echoes the value.
 import * as StellarSdk from "@stellar/stellar-sdk";
+import { checkStrKey } from "./lint.js";
 
 const I128_MAX = 2n ** 127n - 1n;
 // Node timers overflow above 2^31-1 ms (warning + clamped to 1 ms),
@@ -105,4 +106,54 @@ export function needSecret(name, env = process.env, hint = "") {
 export function optionalSecret(name, env = process.env) {
   if (!env[name]) return null;
   return parseSecret(name, env[name]);
+}
+
+// ---- demo deployment/evidence files ---------------------------------
+// The facilitator demo trusted demo/native-x402-deployment.json and
+// demo/facilitator-evidence.json blindly: merchant set to the token
+// contract built a payment paying the token contract itself, a
+// missing merchant died late in the SDK after secret + RPC, a missing
+// agent blamed the secret, network:"mainnet" was ignored, malformed
+// JSON named no file, non-array attempts died as an unnamed
+// TypeError, and attempts for a new vault were appended to an
+// evidence file still labelled with the previous vault. Validate
+// shape/kinds up front, named, before any secret/network/spend.
+export function parseDemoJson(text, label) {
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    throw new Error(`${label} is not valid JSON (${e.message}); fix or regenerate it before running the demo`);
+  }
+}
+
+const DEPLOYMENT_FIELDS = [
+  ["contractId", "contract", "contract (C...)"],
+  ["token", "contract", "contract (C...)"],
+  ["merchant", "account", "account (G...)"],
+  ["agent", "account", "account (G...)"],
+];
+
+export function validateFacilitatorDeployment(dep, label = "demo/native-x402-deployment.json") {
+  if (!dep || typeof dep !== "object" || Array.isArray(dep))
+    throw new Error(`${label} must contain a deployment object with contractId/token/merchant/agent; regenerate it with demo/native-x402-demo.js`);
+  const problems = [];
+  if (dep.network !== undefined && dep.network !== "testnet")
+    problems.push(`network must be "testnet" (this demo settles testnet only), got ${JSON.stringify(dep.network)}`);
+  for (const [field, kind, labelKind] of DEPLOYMENT_FIELDS) {
+    const r = checkStrKey(dep[field]);
+    if (r.kind !== kind || r.error)
+      problems.push(`${field} must be a valid ${labelKind} StrKey, got ${JSON.stringify(dep[field] ?? null)}`);
+  }
+  if (problems.length)
+    throw new Error(`${label} is not a usable facilitator deployment: ${problems.join("; ")}; fix or regenerate it before running the demo (nothing was signed or settled)`);
+  return dep;
+}
+
+export function validateFacilitatorEvidence(evidence, dep, label = "demo/facilitator-evidence.json") {
+  if (!evidence || typeof evidence !== "object" || Array.isArray(evidence) ||
+      !Array.isArray(evidence.attempts))
+    throw new Error(`${label} must be an object with an attempts array; fix it or archive/rename it to start a fresh evidence file (nothing was signed or settled)`);
+  if (evidence.vault !== undefined && evidence.vault !== dep.contractId)
+    throw new Error(`${label} is labelled for vault ${evidence.vault}, but the deployment vault is ${dep.contractId}; archive or rename the old evidence file instead of appending this vault's attempts under another vault's label (nothing was signed or settled)`);
+  return evidence;
 }

@@ -171,7 +171,7 @@ below went through the facilitators' own endpoints.
   (legacy + V2 credentials settle and record exactly once; over-cap
   transfer denied by host auth; `spend`/`withdraw` do not
   double-count).
-- `npm test`: 374 JS tests, including 11 for demo submission trust (native/approval/force-denials/fleet-native all confirm only SUCCESS/FAILED for the locally computed envelope hash via shared submitAndConfirmTx; an RPC-returned foreign/junk hash never mints evidence; fleet facilitator verdicts shared, unknown settle blocks fallback), 5 for the entry builder, 6 for the
+- `npm test`: 378 JS tests, including 4 for facilitator deployment/evidence file trust (StrKey kinds + testnet label + evidence vault match validated before secret/network/spend; a contract-id merchant or another vault's evidence file refuses named), 11 for demo submission trust (native/approval/force-denials/fleet-native all confirm only SUCCESS/FAILED for the locally computed envelope hash via shared submitAndConfirmTx; an RPC-returned foreign/junk hash never mints evidence; fleet facilitator verdicts shared, unknown settle blocks fallback), 5 for the entry builder, 6 for the
   `payViaFacilitator` buyer path (incl. facilitator-endpoint transport safety: https-only off loopback, no userinfo/query/fragment, so the apiKey and signed payload never travel in cleartext or misroute) and 13 adversarial tests against it
   (malformed inputs, hostile facilitator bodies, seeded fuzz; gap 4)
   (exact-transfer shape, vault-as-payer credentials, signature

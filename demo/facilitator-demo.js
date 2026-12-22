@@ -35,7 +35,10 @@ import {
   facilitatorVerifyAccepted, facilitatorSettleVerdict,
 } from "../src/facilitator.js";
 import { guardNoArgs } from "../src/no-args.js";
-import { envBigInt, envInt, needEnv, needSecret } from "../src/demo-env.js";
+import {
+  envBigInt, envInt, needEnv, needSecret,
+  parseDemoJson, validateFacilitatorDeployment, validateFacilitatorEvidence,
+} from "../src/demo-env.js";
 
 guardNoArgs("usage: node demo/facilitator-demo.js  (no arguments; env: TOLLGATE_AGENT_SECRET, FACILITATOR_URL, optional TOLLGATE_RPC_URL own RPC provider — running it settles a real testnet payment via the facilitator)");
 
@@ -43,14 +46,26 @@ guardNoArgs("usage: node demo/facilitator-demo.js  (no arguments; env: TOLLGATE_
 // any secret/network/spend: junk refuses named, unset keeps the
 // public testnet default exactly.
 const { rpcImpl: rpc } = rpcFromEnv(process.env);
-const deployment = JSON.parse(
-  readFileSync(new URL("./native-x402-deployment.json", import.meta.url), "utf8"),
-);
 // Validate numerics before touching the secret: a bad AMOUNT_STROOPS
 // must not be masked by (or settle as) the wrong amount.
 const amountStroops = envBigInt("AMOUNT_STROOPS", 5000000n);
 const timeoutMs = envInt("TIMEOUT_MS", 120000);
 const maxTimeoutSeconds = envInt("MAX_TIMEOUT_SECONDS", 600);
+// Deployment + evidence files are validated (shape, StrKey kinds,
+// testnet label, evidence vault matches this deployment) before any
+// secret is read, any network call, or any spend: a merchant field
+// holding a contract id would otherwise settle to the wrong payee,
+// and another vault's evidence file must not collect this vault's
+// attempts under its label.
+const deployment = validateFacilitatorDeployment(parseDemoJson(
+  readFileSync(new URL("./native-x402-deployment.json", import.meta.url), "utf8"),
+  "demo/native-x402-deployment.json"));
+const evidenceUrl = new URL("./facilitator-evidence.json", import.meta.url);
+const evidence = existsSync(evidenceUrl)
+  ? validateFacilitatorEvidence(parseDemoJson(
+      readFileSync(evidenceUrl, "utf8"), "demo/facilitator-evidence.json"),
+      deployment)
+  : { network: "testnet", vault: deployment.contractId, attempts: [] };
 const agentKeypair = needSecret("TOLLGATE_AGENT_SECRET", process.env,
   "see header of demo/facilitator-demo.js");
 if (agentKeypair.publicKey() !== deployment.agent) {
@@ -60,10 +75,6 @@ const facilitatorUrl = needEnv("FACILITATOR_URL", process.env,
   "see header of demo/facilitator-demo.js");
 const apiKey = process.env.FACILITATOR_API_KEY || undefined;
 
-const evidenceUrl = new URL("./facilitator-evidence.json", import.meta.url);
-const evidence = existsSync(evidenceUrl)
-  ? JSON.parse(readFileSync(evidenceUrl, "utf8"))
-  : { network: "testnet", vault: deployment.contractId, attempts: [] };
 const save = () => writeFileSync(evidenceUrl, JSON.stringify(evidence, null, 2) + "\n");
 // Optional append-only checkpoint log (CHECKPOINT_LOG=/path): intent is
 // appended BEFORE each request and the raw response right after it
