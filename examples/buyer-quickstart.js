@@ -25,7 +25,9 @@
 // another asset, an unknown scheme, or a malformed body refuses
 // before the gate instead of paying accepts[0] blind. The live version
 // of the same loop is demo/x402-merchant.js (real vault spend on
-// testnet, merchant verifies the tx); swapping this file's
+// testnet, merchant verifies the tx), and it selects its quote with
+// this same selectQuote, additionally bound to network and vault;
+// swapping this file's
 // `policyGate` for `VaultClient.spend` / `requestSpend` (README
 // "Integrate in an agent") is the only change a real buyer makes —
 // the denial handling below is written against the same
@@ -130,11 +132,20 @@ export function createPaymentLedger() {
  * amount is payable; anything else never reaches the policy gate.
  * (The gate stays the backstop for allowlist/caps — this check is
  * about paying the thing that was actually quoted.)
+ *
+ * Live buyers pass `expect` ({network, vault}): the quote must also
+ * name the network about to be paid on and the vault about to
+ * spend — a mainnet quote settled on testnet, or a quote for some
+ * other vault, is not payable however well-formed the rest is
+ * (demo/x402-merchant.js). Offline quotes carry neither field, so
+ * omitting `expect` keeps the quickstart discipline unchanged.
  */
-export function selectQuote(body) {
+export function selectQuote(body, expect = {}) {
   const accepts = Array.isArray(body?.accepts) ? body.accepts : [];
   for (const q of accepts) {
     if (!q || q.scheme !== "tollgate-vault" || q.asset !== "XLM") continue;
+    if (expect.network !== undefined && q.network !== expect.network) continue;
+    if (expect.vault !== undefined && q.vault !== expect.vault) continue;
     if (typeof q.payTo !== "string" || !q.payTo) continue;
     try { if (toStroops(q.amount) <= 0n) continue; }
     catch { continue; }

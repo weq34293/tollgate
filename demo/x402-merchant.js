@@ -9,10 +9,17 @@
 // is an x402-STYLE loop with a custom scheme, not the x402 protocol's
 // exact scheme / facilitator flow.
 // Denials come back structured, so the agent can self-correct.
+// The agent treats the 402 quote as untrusted input, exactly as the
+// offline quickstart does: it selects the payable entry with the
+// shared selectQuote (tollgate-vault/XLM, positive stroop-exact
+// amount) bound to this network and this vault, and refuses typed
+// (INVALID_QUOTE) before any spend when none is payable — never
+// pays the first entry blind.
 import { createServer } from "node:http";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { readFileSync } from "node:fs";
 import { VaultClient, rpcFromEnv, explorerTx, horizonFromEnv } from "../src/vault.js";
+import { selectQuote } from "../examples/buyer-quickstart.js";
 import { guardNoArgs } from "../src/no-args.js";
 import { needSecret } from "../src/demo-env.js";
 
@@ -80,11 +87,19 @@ const vault = new VaultClient({
 });
 
 console.log("1) agent requests /data");
-const quote = await (await fetch(`${base}/data`)).json();
-console.log("   402:", JSON.stringify(quote.accepts[0]));
+const quoteBody = await (await fetch(`${base}/data`)).json().catch(() => null);
+const quote = selectQuote(quoteBody,
+  { network: "stellar-testnet", vault: dep.contractId });
+if (!quote) {
+  console.log("   INVALID_QUOTE: no payable tollgate-vault/XLM quote " +
+    "for this network/vault in the 402; refusing before any spend");
+  server.close();
+  process.exit(1);
+}
+console.log("   402:", JSON.stringify(quote));
 
 console.log("2) agent pays through the vault (policy enforced on-chain)");
-const pay = await vault.spend({ to: quote.accepts[0].payTo, amountXlm: quote.accepts[0].amount });
+const pay = await vault.spend({ to: quote.payTo, amountXlm: quote.amount });
 console.log("  ", JSON.stringify(pay));
 if (!pay.ok) { server.close(); process.exit(1); }
 

@@ -171,7 +171,7 @@ below went through the facilitators' own endpoints.
   (legacy + V2 credentials settle and record exactly once; over-cap
   transfer denied by host auth; `spend`/`withdraw` do not
   double-count).
-- `npm test`: 358 JS tests, including 5 for the entry builder, 6 for the
+- `npm test`: 360 JS tests, including 5 for the entry builder, 6 for the
   `payViaFacilitator` buyer path (incl. facilitator-endpoint transport safety: https-only off loopback, no userinfo/query/fragment, so the apiKey and signed payload never travel in cleartext or misroute) and 13 adversarial tests against it
   (malformed inputs, hostile facilitator bodies, seeded fuzz; gap 4)
   (exact-transfer shape, vault-as-payer credentials, signature
