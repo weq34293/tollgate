@@ -143,6 +143,26 @@ async function readCall(contractId, method, sourceAccount, args = []) {
   return StellarSdk.scValToNative(sim.result.retval);
 }
 
+// Capability gate for the #14/#15 blocks: ONLY a missing contract
+// method means the vault predates the guard. The bare catch-all
+// this replaces printed the same predates SKIP for RPC 500s and
+// malformed retvals and exited 0 all-PASS (probe: transport fault
+// and genuine legacy vault were indistinguishable).
+function isMissingMethod(e) {
+  return /non-existent contract function/.test(e?.message ?? String(e));
+}
+// Fleet checkSpend dry-runs: a transport failure or non-denial
+// simulation error (wasm trap) is a named FAIL, not a raw stack
+// trace — top-level await rejections bypass the unhandledRejection
+// handler above, and one vault's crash left every later check
+// unrun. Returns null after logging the FAIL.
+async function spendCheck(label, fn) {
+  try { return await fn(); } catch (e) {
+    expect(`${label} runnable`, false, e?.message ?? String(e));
+    return null;
+  }
+}
+
 for (const v of fleet.filter((f) => f.asset === "XLM")) {
   const client = new VaultClient({
     contractId: v.contractId,
@@ -152,7 +172,9 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
   console.log(`\n${v.name}  ${explorerContract(v.contractId)}`);
   const merchant = v.merchant ?? MERCHANT;
 
-  const okSpend = await client.checkSpend({ to: merchant, amountXlm: "0.1" });
+  const okSpend = await spendCheck("compliant spend check",
+    () => client.checkSpend({ to: merchant, amountXlm: "0.1" }));
+  if (!okSpend) continue;
   // A deployment record left by a full deploy-testnet.sh run ends revoked
   // by design; that is a completed demo, not a verification failure.
   if (v.checkRevoked && !okSpend.ok && okSpend.denied?.code === "REVOKED") {
@@ -162,8 +184,9 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
   expect("compliant 0.1 XLM to allowlisted merchant passes", okSpend.ok === true,
     okSpend.ok ? "" : okSpend.denied?.code);
 
-  const overCap = await client.checkSpend({ to: merchant, amountXlm: "100" });
-  expect("100 XLM denied by contract", overCap.ok === false,
+  const overCap = await spendCheck("over-cap spend check",
+    () => client.checkSpend({ to: merchant, amountXlm: "100" }));
+  if (overCap) expect("100 XLM denied by contract", overCap.ok === false,
     overCap.denied ? `#${overCap.denied.errorCode} ${overCap.denied.code}` : "not denied");
 
   {
@@ -171,8 +194,11 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
     // with the guard answers SELF_DEALING for agent->agent; a vault
     // deployed before the guard falls through to the allowlist
     // (#6 MERCHANT_NOT_ALLOWED) and skips instead of failing.
-    const selfPay = await client.checkSpend({ to: v.agent, amountXlm: "0.1" });
-    if (selfPay.ok === false && selfPay.denied?.code === "MERCHANT_NOT_ALLOWED") {
+    const selfPay = await spendCheck("self-dealing spend check",
+      () => client.checkSpend({ to: v.agent, amountXlm: "0.1" }));
+    if (!selfPay) {
+      // named FAIL already logged by spendCheck
+    } else if (selfPay.ok === false && selfPay.denied?.code === "MERCHANT_NOT_ALLOWED") {
       console.log("SKIP  vault predates the self-dealing guard (#13)");
     } else {
       expect("agent paying itself denied (self-dealing guard)",
@@ -227,8 +253,12 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
               : "not denied");
         }
       }
-    } catch {
-      console.log("SKIP  vault predates merchant caps (no get_merchant_cap)");
+    } catch (e) {
+      if (isMissingMethod(e)) {
+        console.log("SKIP  vault predates merchant caps (no get_merchant_cap)");
+      } else {
+        expect("merchant sub-budget check runnable", false, e?.message ?? String(e));
+      }
     }
   }
 
@@ -244,6 +274,9 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
         readCall(v.contractId, "window_state", v.agent),
         readCall(v.contractId, "vault_balance", v.agent),
       ]);
+      if (!policy || typeof policy !== "object") {
+        throw new Error(`get_policy returned ${typeof policy}, not a policy struct`);
+      }
       const threshold = BigInt(policy.approval_threshold ?? 0);
       if (threshold === 0n) {
         console.log("SKIP  no approval threshold set on this vault");
@@ -262,7 +295,7 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
             const capRoom = cap - BigInt(merchantWindow.effective_spent);
             if (capRoom < room) room = capRoom;
           }
-        } catch { /* pre-merchant-cap vault: nothing extra binds */ }
+        } catch (e) { if (!isMissingMethod(e)) throw e; }
         // Velocity headroom: effective tx count with the same decay.
         let velocityFull = false;
         if (policy.max_txs_per_window) {
@@ -290,13 +323,18 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
         expect("pending approval queue readable on-chain", Array.isArray(pending),
           `${pending.length} pending`);
       }
-    } catch {
-      console.log("SKIP  vault predates approvals (no approval_threshold/get_pending)");
+    } catch (e) {
+      if (isMissingMethod(e)) {
+        console.log("SKIP  vault predates approvals (no approval_threshold/get_pending)");
+      } else {
+        expect("approval check runnable", false, e?.message ?? String(e));
+      }
     }
   }
 
-  const strangerSpend = await client.checkSpend({ to: stranger, amountXlm: "0.1" });
-  expect("stranger denied by contract (default-deny allowlist)",
+  const strangerSpend = await spendCheck("stranger spend check",
+    () => client.checkSpend({ to: stranger, amountXlm: "0.1" }));
+  if (strangerSpend) expect("stranger denied by contract (default-deny allowlist)",
     strangerSpend.ok === false && strangerSpend.denied?.code === "MERCHANT_NOT_ALLOWED",
     strangerSpend.denied ? `#${strangerSpend.denied.errorCode} ${strangerSpend.denied.code}` : "not denied");
 }
