@@ -65,6 +65,7 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { fetchVaultEvents } from "./indexer.js";
 import { getPending, fromStroops, rpcFromEnv } from "./vault.js";
+import { parseDemoJson, validateVaultDeployment } from "./demo-env.js";
 
 export const DEFAULT_INTERVAL_SEC = 15;
 /** Re-notify a pending request this many ledgers before it expires
@@ -345,13 +346,26 @@ Env: TOLLGATE_VAULT (comma-separated for several vaults),
 
 /** Default vault + a funded source account for get_pending simulation,
  *  from the deployment evidence files (public ids only, no secrets). */
-export function deploymentDefaults() {
+export function deploymentDefaults(demoDir = null) {
   for (const name of ["approval-deployment.json", "vault-deployment.json"]) {
+    let text;
     try {
-      const d = JSON.parse(readFileSync(
-        new URL(`../demo/${name}`, import.meta.url), "utf8"));
-      if (d.contractId) return { vault: d.contractId, sourceAccount: d.owner ?? d.agent ?? null };
-    } catch { /* try the next evidence file */ }
+      text = readFileSync(demoDir
+        ? join(demoDir, name)
+        : fileURLToPath(new URL(`../demo/${name}`, import.meta.url)), "utf8");
+    } catch (e) {
+      if (e?.code === "ENOENT") continue; // absent file: try the next
+      throw new Error(`demo/${name} could not be read (${e.message})`);
+    }
+    // Present-but-broken refuses named (2026-12-22 probe: a malformed
+    // approval-deployment.json silently fell back to watching the
+    // vault-deployment vault, and an account id was accepted as the
+    // vault). Shared deployment validation kind-checks contractId
+    // and owner/agent/merchant/token when present.
+    const d = validateVaultDeployment(
+      parseDemoJson(text, `demo/${name}`), `demo/${name}`,
+      { require: ["contractId"] });
+    return { vault: d.contractId, sourceAccount: d.owner ?? d.agent ?? null };
   }
   return { vault: null, sourceAccount: null };
 }
@@ -367,8 +381,27 @@ export function loadState(statePath) {
     // Never silently reset: that would re-notify the whole backlog.
     throw new Error(`notify state file ${statePath} is unreadable (${e.message}); fix or delete it explicitly`);
   }
-  if (parsed?.version !== 1 || typeof parsed.vaults !== "object" || parsed.vaults === null) {
-    throw new Error(`notify state file ${statePath} has an unknown format; fix or delete it explicitly`);
+  const badShape = () => new Error(
+    `notify state file ${statePath} has an unknown format; fix or delete it explicitly`);
+  if (parsed?.version !== 1 || typeof parsed.vaults !== "object"
+      || parsed.vaults === null || Array.isArray(parsed.vaults)) {
+    throw badShape();
+  }
+  // Per-vault shape (2026-12-22 probe): vaults:[] passed and dedupe
+  // state silently vanished on save (array props do not serialize),
+  // seen-as-string became a char-wise Set, seeded:"yes" reseeded
+  // and could swallow the backlog — all re-notify/spam or silence
+  // instead of a named refusal.
+  for (const state of Object.values(parsed.vaults)) {
+    if (!state || typeof state !== "object" || Array.isArray(state)) throw badShape();
+    if (state.seen !== undefined
+        && (!Array.isArray(state.seen)
+            || state.seen.some((k) => typeof k !== "string"))) throw badShape();
+    if (state.seeded !== undefined && typeof state.seeded !== "boolean")
+      throw badShape();
+    if (state.cursorLedger !== undefined
+        && (!Number.isInteger(state.cursorLedger) || state.cursorLedger < 0))
+      throw badShape();
   }
   return parsed;
 }

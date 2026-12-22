@@ -34,9 +34,10 @@
 // Indexes the live fleet (same scan as the dashboard, ~1 minute on
 // the public RPC) and prints or writes the report. Read-only: no
 // keys, no signing.
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { fromStroops, explorerTx, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
+import { loadRegistry } from "./dashboard.js";
 
 const amountFields = (amount) => amount == null
   ? { amountStroops: null, amount: null }
@@ -288,12 +289,12 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   // Own Horizon provider for denial history, same discipline.
   const { horizonUrl } = horizonFromEnv(env);
   console.error(`horizon: ${horizonUrl ? "own endpoint (TOLLGATE_HORIZON_URL)" : "public testnet endpoint"}`);
-  const registryPath = args.registry
-    ?? fileURLToPath(new URL("../demo/vaults.json", import.meta.url));
-  if (!existsSync(registryPath)) {
-    throw new Error(`registry not found: ${registryPath}`);
-  }
-  const registry = JSON.parse(readFileSync(registryPath, "utf8"));
+  // Same validated registry load as the dashboard (2026-12-22
+  // probe: bare parse died unnamed on malformed/non-array files,
+  // an empty registry exported a zero-row audit report exit 0,
+  // and missing fields surfaced as unnamed SDK errors inside
+  // stateError). Refuses named before any indexing.
+  const registry = loadRegistry(args.registry);
   const { indexFleet } = await import("./indexer.js");
   const report = buildAuditReport(await indexFleet(registry, { rpcImpl, horizonUrl: horizonUrl ?? undefined }));
   const text = args.format === "csv"

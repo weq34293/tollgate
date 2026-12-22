@@ -31,6 +31,7 @@ import {
 } from "./ttl.js";
 import { parseVaultList } from "./notify.js";
 import { rpcFromEnv } from "./vault.js";
+import { checkStrKey } from "./lint.js";
 
 export const HELP = `Tollgate TTL keeper — extend/restore vault storage TTLs before archival.
 
@@ -121,12 +122,40 @@ export function parseArgs(argv, env = {}) {
   return opts;
 }
 
-function fleetVaults() {
+/** Fleet vault ids from the registry file. Present-but-broken is a
+ *  named startup error (2026-12-22 probe: every error used to
+ *  swallow into [] and a misleading "no vault: pass --vault", and
+ *  entries without contractId were silently dropped — that vault
+ *  then never maintained while the pass could still exit healthy).
+ *  Only a genuinely absent file means "no fleet default". */
+export function fleetVaults(
+  registryPath = fileURLToPath(new URL("../demo/vaults.json", import.meta.url))) {
+  let text;
   try {
-    const fleet = JSON.parse(readFileSync(
-      new URL("../demo/vaults.json", import.meta.url), "utf8"));
-    return fleet.map((v) => v.contractId).filter(Boolean);
-  } catch { return []; }
+    text = readFileSync(registryPath, "utf8");
+  } catch (e) {
+    if (e?.code === "ENOENT") return [];
+    throw new Error(`fleet registry ${registryPath} could not be read (${e.message})`);
+  }
+  let fleet;
+  try { fleet = JSON.parse(text); } catch (e) {
+    throw new Error(`fleet registry ${registryPath} is not valid JSON: ${e.message}`);
+  }
+  if (!Array.isArray(fleet))
+    throw new Error(`fleet registry ${registryPath} must be a JSON array of vault entries`);
+  if (!fleet.length)
+    throw new Error(`fleet registry ${registryPath} names no vaults (empty array)`);
+  const ids = fleet.map((entry, i) => {
+    const check = checkStrKey(entry?.contractId);
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)
+        || check.error || check.kind !== "contract")
+      throw new Error(
+        `fleet registry entry ${i + 1} in ${registryPath}: contractId ` +
+        `must be a valid C… StrKey` +
+        (entry?.contractId ? ` (got ${JSON.stringify(entry.contractId)})` : " (missing)"));
+    return entry.contractId;
+  });
+  return [...new Set(ids)];
 }
 
 /** One keeper pass over every vault; per-vault failures are isolated

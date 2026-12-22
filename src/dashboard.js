@@ -93,6 +93,7 @@ export function loadRegistry(registryPath, {
   if (!parsed.length)
     throw new Error(`registry ${path} names no vaults (empty array)`);
   const seen = new Set();
+  const seenNames = new Set();
   return parsed.map((entry, i) => {
     const where = `registry entry ${i + 1} in ${path}`;
     if (!entry || typeof entry !== "object" || Array.isArray(entry))
@@ -113,9 +114,29 @@ export function loadRegistry(registryPath, {
       if (entry[field] != null
           && (typeof entry[field] !== "string" || !entry[field].trim()))
         throw new Error(`${where}: ${field} must be a non-empty string`);
+    // Optional fields are trusted downstream (merchant/owner label
+    // denial scans, name keys fleet lookups): kind-check them when
+    // present, refuse a mainnet label on a testnet console, and
+    // refuse duplicate names (2026-12-22 operate-file probe).
+    for (const field of ["merchant", "owner"])
+      if (entry[field] != null) {
+        const check = checkStrKey(entry[field]);
+        if (check.error || check.kind !== "account")
+          throw new Error(
+            `${where}: ${field} must be a valid G… StrKey ` +
+            `(got ${JSON.stringify(entry[field])})`);
+      }
+    if (entry.network != null && entry.network !== "testnet")
+      throw new Error(
+        `${where}: network must be "testnet" (this console reads ` +
+        `testnet only), got ${JSON.stringify(entry.network)}`);
+    const name = entry.name?.trim() ?? `vault-${entry.contractId.slice(1, 7)}`;
+    if (seenNames.has(name))
+      throw new Error(`registry ${path} has a duplicate entry name ${JSON.stringify(name)}`);
+    seenNames.add(name);
     return {
       ...entry,
-      name: entry.name?.trim() ?? `vault-${entry.contractId.slice(1, 7)}`,
+      name,
       asset: entry.asset?.trim() ?? "unknown",
     };
   });
