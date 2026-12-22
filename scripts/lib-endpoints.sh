@@ -24,6 +24,16 @@ _tollgate_endpoint() { # $1=env name, $2=raw value; echoes trimmed URL or fails
   case "$v" in *[[:space:]]*)
     echo "$name must be a single URL without whitespace" >&2; return 1 ;;
   esac
+  # The friendbot base gets "?addr=..." appended by the deploy
+  # scripts: a base already carrying ?query/#fragment would put
+  # addr inside the fragment, funding would silently never happen
+  # (curl ... || true) and the deploy would fail later, unnamed.
+  if [ "$name" = "TOLLGATE_FRIENDBOT_URL" ]; then
+    case "$v" in *'?'*|*'#'*)
+      echo "$name must be a base URL without query or fragment (scripts append ?addr=...)" >&2
+      return 1 ;;
+    esac
+  fi
   printf '%s' "${v%/}"
 }
 
