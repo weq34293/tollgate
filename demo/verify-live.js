@@ -68,6 +68,44 @@ function expect(label, cond, detail) {
   console.log(`${cond ? "PASS" : "FAIL"}  ${label}${detail ? ` — ${detail}` : ""}`);
   if (!cond) failures++;
 }
+// Horizon tx evidence, one SKIP/FAIL semantics for all three tx
+// checks below. Unreachable / HTTP 5xx SKIPs (cannot check now).
+// But an endpoint that answers 200 with a body that is not a tx
+// record for THIS hash FAILs — it answered, and the evidence does
+// not match; skipping it printed all-PASS with the settle tx never
+// verified (probe: 200 text/html and 200 null SKIPped as "Horizon
+// unreachable" at all three sites, exit 0; a 200 record for a
+// different hash PASSed; facilitator 404 SKIPped while the other
+// two sites FAILed it). Returns the record, or null after logging
+// the SKIP/FAIL.
+async function horizonTxRecord(txHash, label) {
+  let res;
+  try {
+    res = await fetch(`${horizonBase}/transactions/${txHash}`);
+  } catch (e) {
+    console.log(`SKIP  Horizon unreachable for ${label} (${e?.message ?? e})`);
+    return null;
+  }
+  if (res.status === 404) {
+    expect(`${label} exists on Horizon`, false, txHash);
+    return null;
+  }
+  if (!res.ok) {
+    console.log(`SKIP  Horizon HTTP ${res.status} for ${label}`);
+    return null;
+  }
+  let rec;
+  try {
+    rec = await res.json();
+  } catch { expect(`${label} record readable on Horizon`, false, "HTTP 200 but body is not JSON"); return null; }
+  if (!rec || typeof rec !== "object" || typeof rec.successful !== "boolean"
+      || rec.hash !== txHash) {
+    expect(`${label} record matches evidence on Horizon`, false,
+      `record hash ${rec?.hash ?? "?"} successful ${rec?.successful ?? "?"}, expected hash ${txHash}`);
+    return null;
+  }
+  return rec;
+}
 // Also verify the latest deploy-testnet.sh vault (demo/vault-deployment.json)
 // when it is not already a fleet member, so a fresh deploy of the current
 // contract code is what judges check — not only the older fleet vaults.
@@ -292,20 +330,11 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
     console.log(`\nnative-x402 vault  ${explorerContract(ev.contractId)}`);
     for (const step of ev.steps ?? []) {
       if (!step.txHash) continue;
-      try {
-        const res = await fetch(`${horizonBase}/transactions/${step.txHash}`);
-        if (res.status === 404) {
-          expect(`native x402 ${step.label} tx exists on Horizon`, false, step.txHash);
-        } else if (!res.ok) {
-          console.log(`SKIP  Horizon HTTP ${res.status} for ${step.label} tx`);
-        } else {
-          const rec = await res.json();
-          expect(`native x402 ${step.label} tx ${step.txStatus} on Horizon`,
-            rec.successful === (step.txStatus === "SUCCESS"),
-            `ledger ${rec.ledger}`);
-        }
-      } catch (e) {
-        console.log(`SKIP  Horizon unreachable for ${step.label} tx (${e?.message ?? e})`);
+      const rec = await horizonTxRecord(step.txHash, `native x402 ${step.label} tx`);
+      if (rec) {
+        expect(`native x402 ${step.label} tx ${step.txStatus} on Horizon`,
+          rec.successful === (step.txStatus === "SUCCESS"),
+          `ledger ${rec.ledger}`);
       }
       if (step.errorCode != null) {
         try {
@@ -335,62 +364,63 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
       for (const a of fev?.attempts ?? []) {
         const tx = a.settle?.body?.transaction;
         if (!tx || a.payer !== ev.contractId || a.settle?.body?.success !== true) continue;
-        try {
-          const res = await fetch(`${horizonBase}/transactions/${tx}`);
-          if (!res.ok) {
-            console.log(`SKIP  Horizon HTTP ${res.status} for ${a.facilitator} settle tx`);
-          } else {
-            const rec = await res.json();
-            expect(`facilitator ${a.facilitator} settle tx SUCCESS on Horizon`,
-              rec.successful === true, `ledger ${rec.ledger}`);
-          }
-        } catch (e) {
-          console.log(`SKIP  Horizon unreachable for ${a.facilitator} settle tx (${e?.message ?? e})`);
+        const rec = await horizonTxRecord(tx, `${a.facilitator} settle tx`);
+        if (rec) {
+          expect(`facilitator ${a.facilitator} settle tx SUCCESS on Horizon`,
+            rec.successful === true, `ledger ${rec.ledger}`);
         }
       }
     } catch (e) {
       expect("facilitator evidence file usable", false, e.message);
     }
     // Bogus-signer __check_auth probe (enforce-mode simulation).
-    const latest = await rpc.getLatestLedger();
-    const { entry } = buildNativeX402AuthEntry({
-      vaultId: ev.contractId, tokenId: ev.token, to: ev.merchant,
-      amountStroops: 1000000n, agentKeypair: StellarSdk.Keypair.random(),
-      signatureExpirationLedger: latest.sequence + 100,
-    });
-    const account = await rpc.getAccount(ev.merchant);
-    const func = StellarSdk.xdr.HostFunction.hostFunctionTypeInvokeContract(
-      new StellarSdk.xdr.InvokeContractArgs({
-        contractAddress: StellarSdk.Address.fromString(ev.token).toScAddress(),
-        functionName: "transfer",
-        args: [
-          StellarSdk.Address.fromString(ev.contractId).toScVal(),
-          StellarSdk.Address.fromString(ev.merchant).toScVal(),
-          StellarSdk.nativeToScVal(1000000n, { type: "i128" }),
-        ],
-      }));
-    const tx = new StellarSdk.TransactionBuilder(account, {
-      fee: "1000000", networkPassphrase: StellarSdk.Networks.TESTNET,
-    }).addOperation(StellarSdk.Operation.invokeHostFunction({ func, auth: [entry] }))
-      .setTimeout(60).build();
-    const sim = await rpc.simulateTransaction(tx, undefined, "enforce");
-    if (!StellarSdk.rpc.Api.isSimulationError(sim)) {
-      expect("bogus-signer native x402 entry rejected by __check_auth", false,
-        "simulation SUCCEEDED with a non-agent signature");
-    } else {
-      const diag = (sim.events ?? []).map((e) => {
-        try {
-          return JSON.stringify(StellarSdk.xdr.DiagnosticEvent.fromXDR(String(e), "base64"));
-        } catch { return ""; }
-      }).join("\n");
-      if (diag.includes("non-existent contract function")) {
-        expect("deployed vault wasm implements __check_auth", false,
-          "host reports non-existent contract function (pre-__check_auth wasm)");
+    try {
+      const latest = await rpc.getLatestLedger();
+      const { entry } = buildNativeX402AuthEntry({
+        vaultId: ev.contractId, tokenId: ev.token, to: ev.merchant,
+        amountStroops: 1000000n, agentKeypair: StellarSdk.Keypair.random(),
+        signatureExpirationLedger: latest.sequence + 100,
+      });
+      const account = await rpc.getAccount(ev.merchant);
+      const func = StellarSdk.xdr.HostFunction.hostFunctionTypeInvokeContract(
+        new StellarSdk.xdr.InvokeContractArgs({
+          contractAddress: StellarSdk.Address.fromString(ev.token).toScAddress(),
+          functionName: "transfer",
+          args: [
+            StellarSdk.Address.fromString(ev.contractId).toScVal(),
+            StellarSdk.Address.fromString(ev.merchant).toScVal(),
+            StellarSdk.nativeToScVal(1000000n, { type: "i128" }),
+          ],
+        }));
+      const tx = new StellarSdk.TransactionBuilder(account, {
+        fee: "1000000", networkPassphrase: StellarSdk.Networks.TESTNET,
+      }).addOperation(StellarSdk.Operation.invokeHostFunction({ func, auth: [entry] }))
+        .setTimeout(60).build();
+      const sim = await rpc.simulateTransaction(tx, undefined, "enforce");
+      if (!StellarSdk.rpc.Api.isSimulationError(sim)) {
+        expect("bogus-signer native x402 entry rejected by __check_auth", false,
+          "simulation SUCCEEDED with a non-agent signature");
       } else {
-        expect("bogus-signer native x402 entry rejected inside __check_auth",
-          diag.includes("failed ED25519 verification") && diag.includes(ev.contractId),
-          "vault __check_auth ran and rejected the non-agent signature");
+        const diag = (sim.events ?? []).map((e) => {
+          try {
+            return JSON.stringify(StellarSdk.xdr.DiagnosticEvent.fromXDR(String(e), "base64"));
+          } catch { return ""; }
+        }).join("\n");
+        if (diag.includes("non-existent contract function")) {
+          expect("deployed vault wasm implements __check_auth", false,
+            "host reports non-existent contract function (pre-__check_auth wasm)");
+        } else {
+          expect("bogus-signer native x402 entry rejected inside __check_auth",
+            diag.includes("failed ED25519 verification") && diag.includes(ev.contractId),
+            "vault __check_auth ran and rejected the non-agent signature");
+        }
       }
+    } catch (e) {
+      // Bare await here crashed with a stack trace (exit 1, fleet
+      // section never ran); a probe that cannot run is a named
+      // FAIL and the remaining checks still report.
+      expect("bogus-signer native x402 probe runnable", false,
+        `RPC probe failed: ${e?.message ?? e}`);
     }
   }
 }
@@ -421,19 +451,10 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
     console.log(`\nSKIP  fleet native x402 payer ${fev.vault} is no longer in the fleet registry (historical evidence)`);
   } else {
     console.log(`\nfleet native-x402 vault  ${fev.fleetAgent}  ${explorerContract(fev.vault)}`);
-    try {
-      const res = await fetch(`${horizonBase}/transactions/${settle.txHash}`);
-      if (res.status === 404) {
-        expect("fleet native x402 settle tx exists on Horizon", false, settle.txHash);
-      } else if (!res.ok) {
-        console.log(`SKIP  Horizon HTTP ${res.status} for fleet native x402 settle tx`);
-      } else {
-        const rec = await res.json();
-        expect(`fleet vault native x402 settle (${settle.facilitator ?? settle.label}) tx SUCCESS on Horizon`,
-          rec.successful === true, `ledger ${rec.ledger}`);
-      }
-    } catch (e) {
-      console.log(`SKIP  Horizon unreachable for fleet native x402 settle tx (${e?.message ?? e})`);
+    const rec = await horizonTxRecord(settle.txHash, "fleet native x402 settle tx");
+    if (rec) {
+      expect(`fleet vault native x402 settle (${settle.facilitator ?? settle.label}) tx SUCCESS on Horizon`,
+        rec.successful === true, `ledger ${rec.ledger}`);
     }
   }
 }
