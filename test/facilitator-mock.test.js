@@ -1,15 +1,13 @@
 // Facilitator acceptance tests against a local mock (127.0.0.1 only).
 //
-// Scope note, matching the real API in src/facilitator.js: the module
-// exports buildFacilitatorPayment + facilitatorPost only. There is no
-// verify->settle orchestrator, no /supported parser, and no typed
-// error type in src — facilitatorPost returns { status, body } for
-// every HTTP response (non-JSON becomes { raw }) and only transport
-// errors throw. The gate/matcher helpers below therefore encode the
-// caller discipline those return values must support (the demo in
-// demo/facilitator-demo.js gates settle on isValid === true); these
-// tests pin the client contract that makes that discipline possible,
-// so a change to status/body/error shape fails here first.
+// Scope note: facilitatorPost returns { status, body } for every
+// HTTP response (non-JSON becomes { raw }) and only transport errors
+// throw. The shared verdict helpers (facilitatorVerifyAccepted /
+// facilitatorSettleVerdict, used by payViaFacilitator and
+// demo/facilitator-demo.js) are pinned in
+// test/facilitator-demo-trust.test.js; the gate/matcher helpers
+// below encode the same caller discipline against a live mock, so a
+// change to status/body/error shape fails here first.
 import { test } from "node:test";
 import assert from "node:assert";
 import http from "node:http";

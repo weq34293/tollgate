@@ -218,6 +218,44 @@ export async function facilitatorPost({
 }
 
 /**
+ * Verdict on a facilitator /verify response ({status, body} as
+ * facilitatorPost returns). Accepted only on a 2xx status AND
+ * body.isValid === true: an error response (500/404/redirect) whose
+ * body happens to carry isValid:true must never authorize a settle.
+ * The facilitator is untrusted input. payViaFacilitator and the live
+ * evidence demo share this one discipline.
+ */
+export function facilitatorVerifyAccepted(resp) {
+  return !!resp
+    && Number.isInteger(resp.status)
+    && resp.status >= 200 && resp.status < 300
+    && resp.body?.isValid === true;
+}
+
+/**
+ * Verdict on a facilitator /settle response. "settled" only on a 2xx
+ * status AND body.success === true AND a non-empty transaction
+ * string; "refused" only on 2xx + success === false (definitive,
+ * even if a transaction field rides along); everything else —
+ * non-2xx, missing/non-boolean success, success without a hash,
+ * non-JSON — is "unknown": the payment may have landed, so callers
+ * must reconcile before retrying and must not record
+ * settled-looking evidence (explorer links) for it.
+ */
+export function facilitatorSettleVerdict(resp) {
+  const httpOk = !!resp
+    && Number.isInteger(resp.status)
+    && resp.status >= 200 && resp.status < 300;
+  const body = resp?.body;
+  if (httpOk && body?.success === true
+      && typeof body.transaction === "string" && body.transaction.length > 0) {
+    return { outcome: "settled", transaction: body.transaction };
+  }
+  if (httpOk && body?.success === false) return { outcome: "refused" };
+  return { outcome: "unknown" };
+}
+
+/**
  * One-call buyer path: pay a merchant through a facilitator with the
  * vault's policy checked on both sides of the facilitator round-trip.
  *
@@ -384,7 +422,7 @@ export async function payViaFacilitator({
     });
 
   const verify = await post("/verify");
-  if (!(verify.status >= 200 && verify.status < 300) || verify.body?.isValid !== true) {
+  if (!facilitatorVerifyAccepted(verify)) {
     return {
       ok: false,
       stage: "verify",
@@ -413,23 +451,18 @@ export async function payViaFacilitator({
     };
   }
   const body = settle.body;
-  const httpOk = settle.status >= 200 && settle.status < 300;
-  if (
-    httpOk &&
-    body?.success === true &&
-    typeof body.transaction === "string" &&
-    body.transaction.length > 0
-  ) {
+  const verdict = facilitatorSettleVerdict(settle);
+  if (verdict.outcome === "settled") {
     return {
       ok: true,
       stage: "settled",
-      transaction: body.transaction,
+      transaction: verdict.transaction,
       signatureExpirationLedger,
       verify,
       settle,
     };
   }
-  if (httpOk && body?.success === false) {
+  if (verdict.outcome === "refused") {
     return {
       ok: false,
       stage: "settle",

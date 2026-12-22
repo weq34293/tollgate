@@ -4,8 +4,12 @@
 // Builds ONE compliant exact payment (default 0.5 XLM, payer = the
 // live native-x402 vault, payTo = its allowlisted merchant) with the
 // hand-built client in src/facilitator.js — no @x402/* packages —
-// then POSTs it to a real facilitator's /verify and, only if the
-// facilitator says the payment is valid, to /settle. A rejection is
+// then POSTs it to a real facilitator's /verify and, only on the
+// shared verdict (2xx + isValid === true; an error-status body
+// carrying isValid:true never authorizes a settle), to /settle.
+// The settle verdict is recorded too, and explorer evidence is
+// minted only for a settled verdict with a real 64-hex tx hash.
+// A rejection is
 // recorded verbatim: a measured "no" from a facilitator is evidence
 // too, and docs must not claim acceptance that did not happen.
 //
@@ -25,8 +29,11 @@
 // Evidence (ids, responses, tx hashes — no secrets) is appended to
 // demo/facilitator-evidence.json after every step.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { rpcFromEnv, explorerTx } from "../src/vault.js";
-import { buildFacilitatorPayment, facilitatorPost } from "../src/facilitator.js";
+import { rpcFromEnv, explorerTx, fromStroops } from "../src/vault.js";
+import {
+  buildFacilitatorPayment, facilitatorPost,
+  facilitatorVerifyAccepted, facilitatorSettleVerdict,
+} from "../src/facilitator.js";
 import { guardNoArgs } from "../src/no-args.js";
 import { envBigInt, envInt, needEnv, needSecret } from "../src/demo-env.js";
 
@@ -96,7 +103,7 @@ const attempt = {
 evidence.attempts.push(attempt);
 save();
 console.log(
-  `facilitator ${attempt.facilitator}: verify 0.5 XLM exact, payer ${attempt.payer}`,
+  `facilitator ${attempt.facilitator}: verify ${fromStroops(amountStroops)} XLM exact, payer ${attempt.payer}`,
 );
 checkpoint(
   `INTENT verify facilitator=${facilitatorUrl} payer=${attempt.payer} payTo=${attempt.payTo} amountStroops=${attempt.amountStroops} ledger=${attempt.currentLedger} sigExp=${attempt.signatureExpirationLedger} timeoutMs=${timeoutMs} maxTimeoutSeconds=${maxTimeoutSeconds}`,
@@ -124,7 +131,9 @@ save();
 checkpoint(`VERIFY-RESP HTTP ${verify.status} ${JSON.stringify(verify.body)}`);
 console.log(`verify -> HTTP ${verify.status} ${JSON.stringify(verify.body)}`);
 
-if (verify.body?.isValid === true) {
+// Same verdict discipline as payViaFacilitator: an error-status
+// response carrying isValid:true must not authorize a settle.
+if (facilitatorVerifyAccepted(verify)) {
   checkpoint(`INTENT settle facilitator=${facilitatorUrl} amountStroops=${attempt.amountStroops}`);
   let settle;
   try {
@@ -144,13 +153,18 @@ if (verify.body?.isValid === true) {
     process.exit(3);
   }
   attempt.settle = settle;
-  if (settle.body?.transaction) {
-    attempt.explorer = explorerTx(settle.body.transaction);
+  // Record the verdict, and mint explorer evidence only for a
+  // settled verdict carrying a real 64-hex tx hash: a refusal or an
+  // unknown outcome must never read as settled in the evidence file.
+  const verdict = facilitatorSettleVerdict(settle);
+  attempt.settleOutcome = verdict.outcome;
+  if (verdict.outcome === "settled" && /^[0-9a-f]{64}$/i.test(verdict.transaction)) {
+    attempt.explorer = explorerTx(verdict.transaction);
   }
   save();
   checkpoint(`SETTLE-RESP HTTP ${settle.status} ${JSON.stringify(settle.body)}`);
   console.log(`settle -> HTTP ${settle.status} ${JSON.stringify(settle.body)}`);
 } else {
-  console.log("verify not valid; settle not attempted (recorded verbatim above)");
+  console.log(`verify not accepted (HTTP ${verify.status}); settle not attempted (recorded verbatim above)`);
 }
 console.log("evidence appended to demo/facilitator-evidence.json");

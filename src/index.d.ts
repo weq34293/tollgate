@@ -373,6 +373,19 @@ export declare function facilitatorPost(opts: {
   fetchImpl?: typeof fetch;
 }): Promise<{ status: number; body: unknown }>;
 
+/** /verify verdict: accepted only on 2xx + body.isValid === true;
+ *  an error-status body carrying isValid:true never authorizes settle. */
+export declare function facilitatorVerifyAccepted(
+  resp: { status: number; body: unknown } | null | undefined): boolean;
+
+/** /settle verdict: "settled" only on 2xx + success === true + a
+ *  non-empty transaction string; "refused" only on 2xx +
+ *  success === false; everything else "unknown" (reconcile first). */
+export declare function facilitatorSettleVerdict(
+  resp: { status: number; body: unknown } | null | undefined):
+  { outcome: "settled"; transaction: string }
+  | { outcome: "refused" } | { outcome: "unknown" };
+
 /** One-call buyer path: policy preflight -> /verify -> policy
  *  re-check -> /settle. outcomeUnknown means reconcile before
  *  retrying (a blind retry can double-pay). */

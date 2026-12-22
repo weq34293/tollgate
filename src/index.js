@@ -25,6 +25,7 @@ export { recommendPolicy } from "./recommend.js";
 export { buildNativeX402AuthEntry } from "./x402-auth.js";
 export {
   buildFacilitatorPayment, validateFacilitatorUrl, facilitatorPost,
-  payViaFacilitator, ESTIMATED_LEDGER_SECONDS,
+  payViaFacilitator, facilitatorVerifyAccepted, facilitatorSettleVerdict,
+  ESTIMATED_LEDGER_SECONDS,
 } from "./facilitator.js";
 export { buildDeployPlan, renderDeployScript, runDeployPlan } from "./deploy-vault.js";
