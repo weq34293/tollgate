@@ -230,11 +230,20 @@ export function validateFleetRegistry(fleet, label = "demo/vaults.json") {
   if (!Array.isArray(fleet))
     throw new Error(`${label} must contain an array of fleet vault entries; fix or regenerate it before running the demo`);
   const problems = [];
+  const seenNames = new Set();
   fleet.forEach((entry, i) => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-      problems.push(`entry ${i} must be an object with contractId/agent`);
+      problems.push(`entry ${i} must be an object with name/contractId/agent`);
       return;
     }
+    // name keys the secret env var (force-denials), the fleet
+    // lookup (fleet-native) and the dashboard label; a missing or
+    // duplicated name silently skipped/misrouted entries before.
+    if (typeof entry.name !== "string" || !entry.name)
+      problems.push(`entry ${i}: name must be a non-empty string, got ${JSON.stringify(entry.name ?? null)}`);
+    else if (seenNames.has(entry.name))
+      problems.push(`entry ${i}: duplicate fleet entry name ${JSON.stringify(entry.name)}`);
+    else seenNames.add(entry.name);
     for (const p of fieldProblems(entry, {
       contractId: VAULT_DEPLOYMENT_FIELDS.contractId,
       agent: VAULT_DEPLOYMENT_FIELDS.agent,
@@ -276,4 +285,30 @@ export function validateFleetNativeEvidence(fev, label = "demo/fleet-native-evid
   if (problems.length)
     throw new Error(`${label} is not usable fleet native x402 evidence: ${problems.join("; ")}; fix or regenerate it (no evidence was verified from it)`);
   return fev;
+}
+
+// force-denials plan (2026-12-22 probe): entries without merchant,
+// with unknown names, or with no name at all were filtered out of
+// the plan, so a registry where nothing matched exited 0 having
+// submitted no denied spend — a fake-green audit trail. A known
+// fleet entry missing its merchant, or a plan with nothing to
+// force, refuses named before any secret is read. Unknown names
+// stay allowed (approval-agent's denial is forced elsewhere).
+export function forceDenialPlan(fleet, attemptsFor) {
+  const known = Object.keys(attemptsFor(undefined));
+  const problems = [];
+  const planned = [];
+  for (const entry of fleet) {
+    if (!known.includes(entry.name)) continue;
+    if (!entry.merchant) {
+      problems.push(`${entry.name} has no merchant in demo/vaults.json, so its denied spends cannot be planned`);
+      continue;
+    }
+    planned.push({ entry, attempts: attemptsFor(entry.merchant)[entry.name] });
+  }
+  if (problems.length)
+    throw new Error(`demo/vaults.json is not usable for force-denials: ${problems.join("; ")}; fix or regenerate it before running the demo (nothing was submitted)`);
+  if (!planned.length)
+    throw new Error(`no fleet entries to force denials for in demo/vaults.json (expected at least one of ${known.join(", ")} with a merchant); refusing to exit green having submitted nothing`);
+  return planned;
 }

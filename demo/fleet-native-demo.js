@@ -30,7 +30,7 @@ import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { buildFacilitatorPayment, facilitatorPost, facilitatorVerifyAccepted, facilitatorSettleVerdict } from "../src/facilitator.js";
 import { extractContractErrorCode } from "../src/indexer.js";
 import { guardNoArgs } from "../src/no-args.js";
-import { envBigInt, envInt, needSecret } from "../src/demo-env.js";
+import { envBigInt, envInt, needSecret, parseDemoJson, validateFleetRegistry, validateVaultDeployment } from "../src/demo-env.js";
 
 guardNoArgs("usage: node demo/fleet-native-demo.js  (no arguments; env: TOLLGATE_AGENT_SECRET, optional TOLLGATE_RPC_URL own RPC provider — running it settles a real testnet payment from a fleet vault)");
 
@@ -51,10 +51,19 @@ if (process.env.FACILITATOR_URL === "") {
   throw new Error("FACILITATOR_URL is set but empty; " +
     "set a facilitator base URL or unset it (default https://x402.org/facilitator)");
 }
-const fleet = JSON.parse(readFileSync(new URL("./vaults.json", import.meta.url), "utf8"));
+// Registry validated (kinds, names) before any secret: malformed/
+// non-array crashed unnamed, and merchant = contract / missing
+// merchant / contractId = account were not refused until after
+// the secret read — with a matching secret the evidence file was
+// overwritten before the unnamed SDK crash.
+const fleet = validateFleetRegistry(parseDemoJson(
+  readFileSync(new URL("./vaults.json", import.meta.url), "utf8"),
+  "demo/vaults.json"));
 const name = process.env.FLEET_AGENT_NAME ?? "research-agent";
 const entry = fleet.find((f) => f.name === name);
 if (!entry) throw new Error(`no fleet vault named ${name} in demo/vaults.json`);
+validateVaultDeployment(entry, `demo/vaults.json entry ${name}`,
+  { require: ["contractId", "agent", "merchant"] });
 if (entry.asset !== "XLM") throw new Error(`${name} is ${entry.asset}, this demo pays native XLM`);
 const VAULT = entry.contractId;
 const MERCHANT = entry.merchant;

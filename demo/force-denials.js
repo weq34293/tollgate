@@ -10,7 +10,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { readFileSync } from "node:fs";
 import { rpcFromEnv, submitAndConfirmTx } from "../src/vault.js";
 import { guardNoArgs } from "../src/no-args.js";
-import { assertEnvPresent, needSecret } from "../src/demo-env.js";
+import { assertEnvPresent, needSecret, parseDemoJson, validateFleetRegistry, forceDenialPlan } from "../src/demo-env.js";
 
 guardNoArgs("usage: node demo/force-denials.js  (no arguments; env: TOLLGATE_SECRET_<NAME> per fleet entry, optional TOLLGATE_RPC_URL own RPC provider — running it submits denied spends on-chain, fees apply)");
 
@@ -81,12 +81,17 @@ async function forceSpend({ contractId, signer, merchant, to, amount, probe }) {
   return submitAndConfirmTx(tx, { rpcImpl: rpc, signer, pollAttempts: 30 });
 }
 
-const registry = JSON.parse(readFileSync(new URL("./vaults.json", import.meta.url), "utf8"));
+// Registry validated (kinds, names) and the plan checked before
+// any secret: malformed/non-array crashed unnamed, and entries
+// without merchant / with unknown or missing names filtered out
+// silently, so a registry matching nothing exited 0 having
+// submitted no denied spend.
+const registry = validateFleetRegistry(parseDemoJson(
+  readFileSync(new URL("./vaults.json", import.meta.url), "utf8"),
+  "demo/vaults.json"));
 const secretEnvFor = (entry) =>
   "TOLLGATE_SECRET_" + entry.name.replace(/-/g, "_").toUpperCase();
-const planned = registry
-  .map((entry) => ({ entry, attempts: entry.merchant ? attemptsFor(entry.merchant)[entry.name] : null }))
-  .filter(({ attempts }) => attempts);
+const planned = forceDenialPlan(registry, attemptsFor);
 // Preflight every secret before the first fee-spending submission:
 // discovering a missing secret mid-loop would leave half the fleet
 // forced and half not, with fees already spent.

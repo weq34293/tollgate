@@ -13,7 +13,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { VaultClient, approveSpend, rejectSpend, getPending, rpcFromEnv, explorerContract, submitAndConfirmTx } from "../src/vault.js";
 import { guardNoArgs } from "../src/no-args.js";
-import { assertEnvPresent, needSecret } from "../src/demo-env.js";
+import { assertEnvPresent, needSecret, parseDemoJson, validateFleetRegistry, validateVaultDeployment } from "../src/demo-env.js";
 
 guardNoArgs("usage: node demo/approval-demo.js  (no arguments; env: TOLLGATE_CONTRACT/MERCHANT/TOKEN/OWNER_SECRET/AGENT_SECRET, optional TOLLGATE_RPC_URL own RPC provider — running it spends testnet funds and rewrites demo evidence JSON)");
 
@@ -28,8 +28,25 @@ assertEnvPresent(
 const contractId = process.env.TOLLGATE_CONTRACT;
 const merchant = process.env.TOLLGATE_MERCHANT;
 const token = process.env.TOLLGATE_TOKEN;
+// Env addresses were presence-checked only: merchant = token
+// contract, contract = account, token = account and junk values
+// all sailed into the RPC/spend path (and a wrong token would be
+// recorded into the evidence files as fact). Kind-check named,
+// before any secret is read. The fleet registry is likewise read
+// and validated up front — it used to be first parsed after all
+// spends landed, so a malformed registry crashed unnamed with
+// the money already moved.
+validateVaultDeployment({ contractId, merchant, token },
+  "approval demo env (TOLLGATE_CONTRACT/TOLLGATE_MERCHANT/TOLLGATE_TOKEN)",
+  { require: ["contractId", "merchant", "token"] });
+const registryPath = new URL("./vaults.json", import.meta.url);
+const registry = validateFleetRegistry(parseDemoJson(
+  readFileSync(registryPath, "utf8"), "demo/vaults.json"))
+  .filter((v) => v.name !== "approval-agent");
 const owner = needSecret("TOLLGATE_OWNER_SECRET");
 const agent = needSecret("TOLLGATE_AGENT_SECRET");
+if (owner.publicKey() === agent.publicKey())
+  throw new Error("TOLLGATE_OWNER_SECRET and TOLLGATE_AGENT_SECRET are the same key; the approval demo must prove a separate human approver (nothing was signed or spent)");
 const client = new VaultClient({ contractId, agentKeypair: agent, rpcImpl: rpc });
 
 function must(label, cond, detail = "") {
@@ -129,10 +146,8 @@ writeFileSync(new URL("./vault-deployment.json", import.meta.url), JSON.stringif
   policy: { ...evidence.policy, merchantCapStroops: 0 },
   explorer: evidence.explorer, deployedAt: evidence.deployedAt,
 }, null, 2) + "\n");
-// Register for the dashboard/indexer (replace any prior approval vault).
-const registryPath = new URL("./vaults.json", import.meta.url);
-const registry = JSON.parse(readFileSync(registryPath, "utf8"))
-  .filter((v) => v.name !== "approval-agent");
+// Register for the dashboard/indexer (replace any prior approval
+// vault; registry was read + validated before any spend, above).
 registry.push({ name: "approval-agent", contractId, agent: agent.publicKey(), asset: "XLM", merchant });
 writeFileSync(registryPath, JSON.stringify(registry, null, 2) + "\n");
 console.log("wrote demo/approval-deployment.json, demo/vault-deployment.json, demo/vaults.json");
