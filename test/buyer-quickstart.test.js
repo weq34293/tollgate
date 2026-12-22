@@ -83,3 +83,49 @@ test("quickstart merchant: forged, predictable and cross-resource proofs are rej
     assert.equal((await get("/data", pay2.proof)).status, 200);
   } finally { server.close(); }
 });
+
+test("quickstart agent: hostile or malformed 402 quotes never reach the gate", async () => {
+  const { createServer } = await import("node:http");
+  const good = { scheme: "tollgate-vault", payTo: "GDATA_API",
+                 amount: "0.25", asset: "XLM" };
+  const cases = [
+    // Quoted in another asset: paying the XLM gate amount would pay
+    // the wrong asset at the quoted number.
+    [{ accepts: [{ ...good, asset: "USDC" }] }, "refused"],
+    // A scheme this buyer does not speak is not a payable quote.
+    [{ accepts: [{ ...good, scheme: "exact" }] }, "refused"],
+    // Malformed 402s refuse typed instead of crashing the agent.
+    [{ error: "payment required" }, "refused"],
+    [{ accepts: [] }, "refused"],
+    [{ accepts: [{ ...good, amount: "abc" }] }, "refused"],
+    [{ accepts: [{ ...good, amount: "0" }] }, "refused"],
+    [{ accepts: [{ scheme: "tollgate-vault", amount: "0.25", asset: "XLM" }] }, "refused"],
+    // Selection, not accepts[0]: skip the incompatible entry, pay the
+    // compatible one the merchant also offered.
+    [{ accepts: [{ ...good, asset: "FAKE" }, good] }, "ok"],
+  ];
+  for (const [body, want] of cases) {
+    const gate = offlinePolicyGate();
+    let gateCalls = 0;
+    const spy = async (to, amt) => { gateCalls++; return gate(to, amt); };
+    const server = createServer((req, res) => {
+      const paid = Boolean(req.headers["x-payment-proof"]);
+      res.writeHead(paid ? 200 : 402, { "content-type": "application/json" });
+      res.end(JSON.stringify(paid ? { data: "premium dataset" } : body));
+    });
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const agent = createAgent({
+        base: `http://127.0.0.1:${server.address().port}`, policyGate: spy });
+      const out = await agent.buy("/data");
+      assert.equal(out.status, want, JSON.stringify(body));
+      if (want === "refused") {
+        assert.equal(out.code, "INVALID_QUOTE", JSON.stringify(body));
+        assert.equal(gateCalls, 0, `gate reached for ${JSON.stringify(body)}`);
+        assert.ok(agent.journal.some((j) => j.outcome === "quote-rejected"));
+      } else {
+        assert.equal(gateCalls, 1);
+      }
+    } finally { server.close(); }
+  }
+});

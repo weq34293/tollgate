@@ -19,7 +19,11 @@
 // a recorded payment, bound to this resource's payTo/amount/asset,
 // and single-use. A forged, precomputed or cross-resource proof is
 // a 402, exactly as a merchant checking the tx on Horizon would
-// reject it live. The live version
+// reject it live. The agent likewise treats the 402 quote as
+// untrusted: only a tollgate-vault/XLM entry with a positive
+// stroop-exact amount is payable (selectQuote) — a quote in
+// another asset, an unknown scheme, or a malformed body refuses
+// before the gate instead of paying accepts[0] blind. The live version
 // of the same loop is demo/x402-merchant.js (real vault spend on
 // testnet, merchant verifies the tx); swapping this file's
 // `policyGate` for `VaultClient.spend` / `requestSpend` (README
@@ -116,13 +120,41 @@ export function createPaymentLedger() {
  * shape VaultClient.spend returns live. Denial handling is the
  * integration surface a buyer actually writes.
  */
+/**
+ * Pick the payable quote out of a 402 body — never accepts[0] blind.
+ * The merchant is untrusted input: a quote in another asset paid at
+ * the gate's XLM amount pays the wrong asset at the quoted number,
+ * an unknown scheme is not a language this buyer speaks, and a
+ * malformed body must refuse typed, not crash the agent. Only a
+ * tollgate-vault/XLM entry with a payTo and a positive stroop-exact
+ * amount is payable; anything else never reaches the policy gate.
+ * (The gate stays the backstop for allowlist/caps — this check is
+ * about paying the thing that was actually quoted.)
+ */
+export function selectQuote(body) {
+  const accepts = Array.isArray(body?.accepts) ? body.accepts : [];
+  for (const q of accepts) {
+    if (!q || q.scheme !== "tollgate-vault" || q.asset !== "XLM") continue;
+    if (typeof q.payTo !== "string" || !q.payTo) continue;
+    try { if (toStroops(q.amount) <= 0n) continue; }
+    catch { continue; }
+    return q;
+  }
+  return null;
+}
+
 export function createAgent({ base, policyGate, log = () => {} }) {
   const pending = [];   // #15 queue: owner decides, agent moves on
   const journal = [];   // every attempt, for the summary/tests
   async function buy(path, { fallbackPath } = {}) {
     const quoteRes = await fetch(`${base}${path}`);
     if (quoteRes.status !== 402) throw new Error(`expected 402 for ${path}`);
-    const quote = (await quoteRes.json()).accepts[0];
+    const quote = selectQuote(await quoteRes.json().catch(() => null));
+    if (!quote) {
+      log(`QUOTE ${path}: no payable tollgate-vault/XLM quote in the 402; refusing before the gate`);
+      journal.push({ path, outcome: "quote-rejected", code: "INVALID_QUOTE" });
+      return { status: "refused", path, code: "INVALID_QUOTE" };
+    }
     const pay = await policyGate(quote.payTo, quote.amount);
     if (!pay.ok) {
       const { code, fix } = pay.denied;
