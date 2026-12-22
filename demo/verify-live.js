@@ -375,18 +375,29 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
           `ledger ${rec.ledger}`);
       }
       if (step.errorCode != null) {
+        // Only NOT_FOUND is retention expiry. The bare catch-all
+        // this replaces SKIPped HTTP 500s, JSON-RPC errors and
+        // malformed results identically and exited 0 all-PASS
+        // with the denial code never re-decoded (probe: all five
+        // fault shapes SKIPped, exit 0). A getTransaction fault is
+        // a named FAIL, like the fleet RPC faults above; later
+        // checks still run.
         try {
           const got = await rpc.getTransaction(step.txHash);
           if (got.status === "NOT_FOUND") {
             console.log(`SKIP  ${step.label} tx beyond RPC retention; denial code #${step.errorCode} not re-decoded`);
+          } else if (got.status !== "SUCCESS" && got.status !== "FAILED") {
+            expect(`native x402 ${step.label} tx status readable via RPC`, false,
+              `status ${got.status ?? "?"}`);
           } else {
             const code = extractContractErrorCode(
               got.diagnosticEventsXdr ?? got.diagnosticEvents, ev.contractId);
             expect(`native x402 ${step.label} code re-decoded from diagnostics`,
               code === step.errorCode, `#${code}`);
           }
-        } catch {
-          console.log(`SKIP  RPC getTransaction failed for ${step.label} tx`);
+        } catch (e) {
+          expect(`native x402 ${step.label} code re-decode runnable`, false,
+            e?.message ?? String(e));
         }
       }
     }
