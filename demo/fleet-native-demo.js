@@ -25,9 +25,9 @@
 //   MAX_TIMEOUT_SECONDS       default 600
 import { readFileSync, writeFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { rpcFromEnv, DENY_REASONS, fromStroops, explorerTx, explorerContract } from "../src/vault.js";
+import { rpcFromEnv, DENY_REASONS, fromStroops, explorerTx, explorerContract, submitAndConfirmTx } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
-import { buildFacilitatorPayment, facilitatorPost } from "../src/facilitator.js";
+import { buildFacilitatorPayment, facilitatorPost, facilitatorVerifyAccepted, facilitatorSettleVerdict } from "../src/facilitator.js";
 import { extractContractErrorCode } from "../src/indexer.js";
 import { guardNoArgs } from "../src/no-args.js";
 import { envBigInt, envInt, needSecret } from "../src/demo-env.js";
@@ -188,6 +188,12 @@ const overCap = BigInt(policy.per_tx_cap) + 10000000n;
 
 // 2. Compliant payment via third-party facilitator /verify + /settle.
 let settledTx = null;
+// Set when the facilitator settle outcome is unknown (non-2xx /
+// malformed verdict, or transport loss after /settle was sent):
+// the payment may have landed, so the direct-settle fallback must
+// not run blind and double-pay. Refused / verify-not-accepted /
+// verify transport loss settled nothing and may fall back.
+let facilitatorUnknown = false;
 {
   const latest = await rpc.getLatestLedger();
   const { paymentPayload, paymentRequirements, signatureExpirationLedger } =
@@ -214,34 +220,49 @@ let settledTx = null;
     attempt.verify = verify;
     save();
     console.log(`verify -> HTTP ${verify.status} ${JSON.stringify(verify.body)}`);
-    if (verify.body?.isValid === true) {
+    // Shared verdict discipline (src/facilitator.js): an
+    // error-status response carrying isValid:true never settles.
+    if (facilitatorVerifyAccepted(verify)) {
+      attempt.settleAttempted = true;
       const settle = await facilitatorPost({
         facilitatorUrl, route: "/settle", paymentPayload, paymentRequirements,
         apiKey: process.env.FACILITATOR_API_KEY || undefined, timeoutMs,
       });
       attempt.settle = settle;
-      if (settle.body?.transaction) {
-        settledTx = settle.body.transaction;
+      // Record the verdict; settled evidence only for a settled
+      // verdict with a real 64-hex hash. A refusal carrying a
+      // transaction field settles nothing (fallback may run); an
+      // unknown outcome may have landed (fallback must not).
+      const verdict = facilitatorSettleVerdict(settle);
+      attempt.settleOutcome = verdict.outcome;
+      if (verdict.outcome === "settled" && /^[0-9a-f]{64}$/i.test(verdict.transaction)) {
+        settledTx = verdict.transaction;
         attempt.txHash = settledTx;
         attempt.explorer = explorerTx(settledTx);
+      } else if (verdict.outcome === "unknown") {
+        facilitatorUnknown = true;
       }
       save();
       console.log(`settle -> HTTP ${settle.status} ${JSON.stringify(settle.body)}`);
     }
   } catch (e) {
+    if (attempt.settleAttempted) facilitatorUnknown = true;
     attempt.transportError = `${e.name}: ${e.message}`;
     save();
     console.log(`facilitator transport error: ${attempt.transportError} (recorded)`);
   }
   expect(`facilitator settled ${fromStroops(amountStroops)} XLM from fleet vault`,
-    settledTx != null && attempt.settle?.body?.success === true,
-    settledTx ? `tx ${settledTx}` : "falling back to merchant-direct settle");
+    settledTx != null,
+    settledTx ? `tx ${settledTx}`
+      : facilitatorUnknown
+        ? "settle outcome unknown; not falling back (reconcile before retrying)"
+        : "falling back to merchant-direct settle");
 }
 
 // 3. Fallback only if the facilitator did not settle: merchant
 //    submits the agent-signed auth entry directly (facilitator
 //    settlement role), exactly as demo/native-x402-demo.js does.
-if (!settledTx) {
+if (!settledTx && !facilitatorUnknown) {
   failures--; // facilitator miss is recorded, not fatal if fallback settles
   const merchantKeypair = needSecret("TOLLGATE_MERCHANT_SECRET", process.env,
     "direct-settle fallback; see header of demo/fleet-native-demo.js");
@@ -267,25 +288,23 @@ if (!settledTx) {
     throw new Error(`compliant payment denied in simulation: ${sim.error}`);
   }
   const prepared = StellarSdk.rpc.assembleTransaction(tx, sim).build();
-  prepared.sign(merchantKeypair);
-  const sent = await rpc.sendTransaction(prepared);
-  if (sent.status === "ERROR") throw new Error(`send rejected: ${JSON.stringify(sent).slice(0, 300)}`);
-  let got;
-  for (let i = 0; i < 45; i++) {
-    got = await rpc.getTransaction(sent.hash);
-    if (got.status !== "NOT_FOUND") break;
-    await new Promise((r) => setTimeout(r, 2000));
-  }
-  settledTx = sent.hash;
+  // Shared submitAndConfirmTx: only SUCCESS/FAILED for the locally
+  // computed envelope hash confirms — an RPC-returned foreign hash,
+  // an unknown status, or a NOT_FOUND poll exhaustion must not set
+  // settledTx or write settled-looking evidence. TRY_AGAIN_LATER /
+  // send ERROR / unconfirmed throw named with the local hash.
+  const r = await submitAndConfirmTx(prepared,
+    { rpcImpl: rpc, signer: merchantKeypair, pollAttempts: 45 });
+  settledTx = r.hash;
   evidence.steps.push({
     label: "merchant-direct settle (facilitator fallback)", payer: VAULT,
     payTo: MERCHANT, amountXlm: fromStroops(amountStroops),
-    txHash: settledTx, txStatus: got.status, ledger: got.ledger,
+    txHash: settledTx, txStatus: r.status, ledger: r.ledger,
     explorer: explorerTx(settledTx),
   });
   save();
-  expect("merchant-direct settle landed", got.status === "SUCCESS",
-    `tx ${settledTx} ledger ${got.ledger}`);
+  expect("merchant-direct settle landed", r.status === "SUCCESS",
+    `tx ${settledTx} ledger ${r.ledger}`);
 }
 
 // 4. Accounting: exactly one compliant payment recorded on top of the

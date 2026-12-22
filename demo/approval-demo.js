@@ -11,7 +11,7 @@
 // plus TOLLGATE_CONTRACT / TOLLGATE_MERCHANT / TOLLGATE_TOKEN.
 import { readFileSync, writeFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { VaultClient, approveSpend, rejectSpend, getPending, rpcFromEnv, explorerContract } from "../src/vault.js";
+import { VaultClient, approveSpend, rejectSpend, getPending, rpcFromEnv, explorerContract, submitAndConfirmTx } from "../src/vault.js";
 import { guardNoArgs } from "../src/no-args.js";
 import { assertEnvPresent, needSecret } from "../src/demo-env.js";
 
@@ -60,15 +60,13 @@ async function forceSpend(to, amountStroops, probeStroops) {
   ];
   op.func.invokeContract.args = args;
   op.auth[0].rootInvocation.function.contractFn.args = args;
-  tx.sign(agent);
-  const sent = await rpc.sendTransaction(tx);
-  if (sent.status === "ERROR") throw new Error("send rejected: " + JSON.stringify(sent.errorResult).slice(0, 200));
-  for (let i = 0; i < 30; i++) {
-    const got = await rpc.getTransaction(sent.hash);
-    if (got.status !== "NOT_FOUND") return { hash: sent.hash, status: got.status, ledger: got.ledger };
-    await new Promise((r) => setTimeout(r, 2000));
-  }
-  throw new Error("not confirmed: " + sent.hash);
+  // Shared submitAndConfirmTx: confirmation is only SUCCESS/FAILED
+  // for the locally computed envelope hash — the RPC (possibly
+  // bring-your-own via TOLLGATE_RPC_URL) returning a foreign FAILED
+  // hash must not mint denied-spend evidence for someone else's tx.
+  // TRY_AGAIN_LATER / send ERROR / unconfirmed throw named with
+  // that local hash.
+  return submitAndConfirmTx(tx, { rpcImpl: rpc, signer: agent, pollAttempts: 30 });
 }
 
 console.log(`approval vault ${contractId}`);
