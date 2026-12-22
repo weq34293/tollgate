@@ -30,6 +30,7 @@ import {
   validateFleetRegistry, validateNativeX402Evidence,
   validateFleetNativeEvidence, validateFacilitatorEvidence,
   fleetNativeSettleStep, facilitatorSettleAttempts,
+  nativeX402EvidenceSteps,
 } from "../src/demo-env.js";
 
 guardNoArgs("usage: npm run verify-live  (no arguments; no keys, read-only live testnet checks, nothing is signed; env: TOLLGATE_RPC_URL/TOLLGATE_HORIZON_URL own RPC/Horizon providers, https, http only loopback, junk refuses startup)");
@@ -367,8 +368,30 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
     console.log("\nSKIP  no native x402 evidence file (demo/native-x402-deployment.json)");
   } else {
     console.log(`\nnative-x402 vault  ${explorerContract(ev.contractId)}`);
-    for (const step of ev.steps ?? []) {
-      if (!step.txHash) continue;
+    // Bound step selection: a present evidence file with no bound
+    // successful settle (steps empty, only the simulation-only
+    // step, only denials, a settle step with a junk hash/status)
+    // FAILs named, as does any unbound recorded step — the bare
+    // continue loop this replaces recorded no check then and the
+    // run could exit 0 all-PASS with no native settle verified,
+    // read a missing txStatus as "expected FAILED", sent junk
+    // hashes to Horizon, and died unnamed on a null step.
+    const { txSteps, unbound } = nativeX402EvidenceSteps(ev);
+    if (!txSteps.some((s) => s.label === "compliant settle"
+        && s.txStatus === "SUCCESS")) {
+      expect("native x402 evidence records a successful settle", false,
+        "demo/native-x402-deployment.json is present but no step is a bound "
+        + "successful compliant settle; regenerate it with "
+        + "demo/native-x402-demo.js or remove the incomplete file");
+    }
+    if (unbound.length) {
+      expect("native x402 evidence steps are all bound recorded steps", false,
+        `${unbound.length} step(s) in demo/native-x402-deployment.json are `
+        + "not bound settle/denial/sim-only steps (junk hash, status, "
+        + "label or errorCode); fix or regenerate it with "
+        + "demo/native-x402-demo.js");
+    }
+    for (const step of txSteps) {
       const rec = await horizonTxRecord(step.txHash, `native x402 ${step.label} tx`);
       if (rec) {
         expect(`native x402 ${step.label} tx ${step.txStatus} on Horizon`,

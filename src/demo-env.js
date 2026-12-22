@@ -350,6 +350,45 @@ export function facilitatorSettleAttempts(fev, vaultId) {
         && a.settle.status >= 200 && a.settle.status < 300)));
 }
 
+// Native x402 steps selection (2026-12-23 probe): verify-live
+// looped demo/native-x402-deployment.json steps with a bare
+// continue and recorded no check when no step carried a txHash,
+// so a present file with steps empty, only the simulation-only
+// step, or only FAILED denials could exit 0 all-PASS with no
+// native settle ever verified. Junk/non-string hashes were sent
+// to Horizon, a missing/junk txStatus was read as "expected
+// FAILED" (a failed tx labelled "compliant settle" PASSed as a
+// denial), a string errorCode could never match the re-decoded
+// code, a null step died unnamed and aborted later sections, and
+// string/number steps skipped silently. Selection binds the
+// shape the writer emits (demo/native-x402-demo.js): the
+// "compliant settle" SUCCESS step (64-hex hash, no errorCode),
+// "<x> denial" FAILED steps (64-hex hash, positive-integer
+// errorCode), and the simulation-only step (label, no tx
+// fields). Anything else is unbound — the caller FAILs a present
+// file with no bound successful settle or with unbound recorded
+// steps; only a genuinely absent file may SKIP.
+export function nativeX402EvidenceSteps(ev) {
+  const steps = Array.isArray(ev?.steps) ? ev.steps : [];
+  const txSteps = [];
+  const unbound = [];
+  for (const s of steps) {
+    const labelled = s && typeof s === "object" && !Array.isArray(s)
+      && typeof s.label === "string" && s.label.length > 0;
+    const boundTx = labelled
+      && typeof s.txHash === "string" && /^[0-9a-f]{64}$/i.test(s.txHash)
+      && ((s.label === "compliant settle" && s.txStatus === "SUCCESS"
+          && s.errorCode === undefined)
+        || (s.label.endsWith(" denial") && s.txStatus === "FAILED"
+          && Number.isInteger(s.errorCode) && s.errorCode > 0));
+    const simOnly = labelled && s.txHash === undefined
+      && s.txStatus === undefined && s.errorCode === undefined;
+    if (boundTx) txSteps.push(s);
+    else if (!simOnly) unbound.push(s);
+  }
+  return { txSteps, unbound };
+}
+
 // force-denials plan (2026-12-22 probe): entries without merchant,
 // with unknown names, or with no name at all were filtered out of
 // the plan, so a registry where nothing matched exited 0 having
