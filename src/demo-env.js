@@ -19,6 +19,7 @@
 //   once) before anything else happens;
 // - secrets are parsed through needSecret/optionalSecret so a
 //   malformed value names its variable and never echoes the value.
+import { readFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { checkStrKey } from "./lint.js";
 
@@ -153,7 +154,126 @@ export function validateFacilitatorEvidence(evidence, dep, label = "demo/facilit
   if (!evidence || typeof evidence !== "object" || Array.isArray(evidence) ||
       !Array.isArray(evidence.attempts))
     throw new Error(`${label} must be an object with an attempts array; fix it or archive/rename it to start a fresh evidence file (nothing was signed or settled)`);
-  if (evidence.vault !== undefined && evidence.vault !== dep.contractId)
+  // dep null = shape only (verify-live filters attempts by payer,
+  // so a historical vault label is evidence, not an error there).
+  if (dep && evidence.vault !== undefined && evidence.vault !== dep.contractId)
     throw new Error(`${label} is labelled for vault ${evidence.vault}, but the deployment vault is ${dep.contractId}; archive or rename the old evidence file instead of appending this vault's attempts under another vault's label (nothing was signed or settled)`);
   return evidence;
+}
+
+// The remaining demos trusted their files the same way (2026-12-22
+// probe): vault-demo's shipped vault-deployment.json has no stranger
+// field, so step 2 spend({to: undefined}) died unnamed after step
+// 1's RPC; merchant set to the token contract passed client
+// encoding in vault-demo and selectQuote accepted payTo = token
+// contract in x402-merchant (only the on-chain allowlist would
+// deny, after a submitted tx); contractId as an account/missing and
+// merchant missing died as unnamed SDK errors after the secret
+// read + an RPC call (x402-merchant read the file after the
+// secret); network:"mainnet" was ignored. verify-live swallowed a
+// malformed vault-deployment.json silently (latest vault never
+// checked, all-PASS possible), pushed invalid fields into the
+// fleet to die unnamed under its "could not reach RPC" banner,
+// crashed unnamed on a malformed/non-array vaults.json, verified
+// zero evidence txs when native steps was missing/a string yet
+// could still PASS, silently swallowed malformed facilitator
+// evidence, and threw an unnamed TypeError on fleet-native
+// steps-as-string. Same discipline: validate shape/kinds named,
+// before secret/network/spend; a present-but-broken optional file
+// is an error, only a genuinely absent one may skip.
+export function readOptionalDemoJson(url, label) {
+  let text;
+  try {
+    text = readFileSync(url, "utf8");
+  } catch (e) {
+    if (e?.code === "ENOENT") return null;
+    throw new Error(`${label} could not be read (${e?.message ?? e})`);
+  }
+  return parseDemoJson(text, label);
+}
+
+const VAULT_DEPLOYMENT_FIELDS = {
+  contractId: ["contract", "contract (C...)"],
+  token: ["contract", "contract (C...)"],
+  merchant: ["account", "account (G...)"],
+  agent: ["account", "account (G...)"],
+  stranger: ["account", "account (G...)"],
+  owner: ["account", "account (G...)"],
+};
+
+function fieldProblems(obj, fields, require) {
+  const problems = [];
+  for (const field of Object.keys(fields)) {
+    if (obj[field] === undefined && !require.includes(field)) continue;
+    const [kind, labelKind] = fields[field];
+    const r = checkStrKey(obj[field]);
+    if (r.kind !== kind || r.error)
+      problems.push(`${field} must be a valid ${labelKind} StrKey, got ${JSON.stringify(obj[field] ?? null)}`);
+  }
+  return problems;
+}
+
+export function validateVaultDeployment(dep, label = "demo/vault-deployment.json",
+  { require = ["contractId", "merchant"] } = {}) {
+  if (!dep || typeof dep !== "object" || Array.isArray(dep))
+    throw new Error(`${label} must contain a deployment object with contractId/merchant; regenerate it with scripts/deploy-testnet.sh`);
+  const problems = [];
+  if (dep.network !== undefined && dep.network !== "testnet")
+    problems.push(`network must be "testnet" (this demo settles testnet only), got ${JSON.stringify(dep.network)}`);
+  problems.push(...fieldProblems(dep, VAULT_DEPLOYMENT_FIELDS, require));
+  if (problems.length)
+    throw new Error(`${label} is not a usable vault deployment: ${problems.join("; ")}; fix or regenerate it before running the demo (nothing was signed or settled)`);
+  return dep;
+}
+
+export function validateFleetRegistry(fleet, label = "demo/vaults.json") {
+  if (!Array.isArray(fleet))
+    throw new Error(`${label} must contain an array of fleet vault entries; fix or regenerate it before running the demo`);
+  const problems = [];
+  fleet.forEach((entry, i) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      problems.push(`entry ${i} must be an object with contractId/agent`);
+      return;
+    }
+    for (const p of fieldProblems(entry, {
+      contractId: VAULT_DEPLOYMENT_FIELDS.contractId,
+      agent: VAULT_DEPLOYMENT_FIELDS.agent,
+      merchant: VAULT_DEPLOYMENT_FIELDS.merchant,
+    }, ["contractId", "agent"]))
+      problems.push(`entry ${i} (${entry.name ?? "unnamed"}): ${p}`);
+  });
+  if (problems.length)
+    throw new Error(`${label} is not a usable fleet registry: ${problems.join("; ")}; fix or regenerate it before running the demo`);
+  return fleet;
+}
+
+export function validateNativeX402Evidence(ev, label = "demo/native-x402-deployment.json") {
+  if (!ev || typeof ev !== "object" || Array.isArray(ev))
+    throw new Error(`${label} must contain a native x402 deployment object with contractId/token/merchant/steps; regenerate it with demo/native-x402-demo.js`);
+  const problems = fieldProblems(ev, {
+    contractId: VAULT_DEPLOYMENT_FIELDS.contractId,
+    token: VAULT_DEPLOYMENT_FIELDS.token,
+    merchant: VAULT_DEPLOYMENT_FIELDS.merchant,
+    agent: VAULT_DEPLOYMENT_FIELDS.agent,
+  }, ["contractId", "token", "merchant"]);
+  if (!Array.isArray(ev.steps))
+    problems.push(`steps must be an array of evidence steps, got ${JSON.stringify(ev.steps ?? null)}`);
+  if (problems.length)
+    throw new Error(`${label} is not usable native x402 evidence: ${problems.join("; ")}; fix or regenerate it (no evidence was verified from it)`);
+  return ev;
+}
+
+export function validateFleetNativeEvidence(fev, label = "demo/fleet-native-evidence.json") {
+  if (!fev || typeof fev !== "object" || Array.isArray(fev))
+    throw new Error(`${label} must contain a fleet native x402 evidence object with vault/steps; regenerate it with demo/fleet-native-demo.js`);
+  const problems = fieldProblems(fev, {
+    vault: VAULT_DEPLOYMENT_FIELDS.contractId,
+    merchant: VAULT_DEPLOYMENT_FIELDS.merchant,
+    agent: VAULT_DEPLOYMENT_FIELDS.agent,
+  }, ["vault"]);
+  if (!Array.isArray(fev.steps))
+    problems.push(`steps must be an array of evidence steps, got ${JSON.stringify(fev.steps ?? null)}`);
+  if (problems.length)
+    throw new Error(`${label} is not usable fleet native x402 evidence: ${problems.join("; ")}; fix or regenerate it (no evidence was verified from it)`);
+  return fev;
 }

@@ -25,6 +25,11 @@ import { VaultClient, explorerContract, rpcFromEnv, fromStroops, horizonFromEnv 
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { extractContractErrorCode } from "../src/indexer.js";
 import { guardNoArgs } from "../src/no-args.js";
+import {
+  parseDemoJson, readOptionalDemoJson, validateVaultDeployment,
+  validateFleetRegistry, validateNativeX402Evidence,
+  validateFleetNativeEvidence, validateFacilitatorEvidence,
+} from "../src/demo-env.js";
 
 guardNoArgs("usage: npm run verify-live  (no arguments; no keys, read-only live testnet checks, nothing is signed; env: TOLLGATE_RPC_URL/TOLLGATE_HORIZON_URL own RPC/Horizon providers, https, http only loopback, junk refuses startup)");
 // Own Horizon provider for the tx checks, resolved eagerly: junk
@@ -46,18 +51,45 @@ process.on("unhandledRejection", (e) => {
   process.exit(1);
 });
 
-const fleet = JSON.parse(readFileSync(new URL("./vaults.json", import.meta.url)));
+// Deployment/evidence files are validated named (shape/kinds)
+// before anything is checked against them. A genuinely absent
+// optional file SKIPs visibly; a present-but-broken one FAILs —
+// silently swallowing it would let this script print all-PASS
+// with the latest vault / evidence txs never checked.
+let fleet;
+try {
+  fleet = validateFleetRegistry(parseDemoJson(
+    readFileSync(new URL("./vaults.json", import.meta.url), "utf8"),
+    "demo/vaults.json"));
+} catch (e) { console.error(e.message); process.exit(2); }
 const MERCHANT = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
+let failures = 0;
+function expect(label, cond, detail) {
+  console.log(`${cond ? "PASS" : "FAIL"}  ${label}${detail ? ` — ${detail}` : ""}`);
+  if (!cond) failures++;
+}
 // Also verify the latest deploy-testnet.sh vault (demo/vault-deployment.json)
 // when it is not already a fleet member, so a fresh deploy of the current
 // contract code is what judges check — not only the older fleet vaults.
-try {
-  const dep = JSON.parse(readFileSync(new URL("./vault-deployment.json", import.meta.url)));
-  if (dep.contractId && !fleet.some((f) => f.contractId === dep.contractId)) {
+{
+  let dep = null;
+  try {
+    dep = readOptionalDemoJson(
+      new URL("./vault-deployment.json", import.meta.url),
+      "demo/vault-deployment.json");
+    if (dep) validateVaultDeployment(dep, "demo/vault-deployment.json",
+      { require: ["contractId", "agent", "merchant"] });
+  } catch (e) {
+    expect("latest deployment record usable", false, e.message);
+    dep = null;
+  }
+  if (!dep) {
+    console.log("SKIP  no usable latest deployment record (demo/vault-deployment.json); fleet only");
+  } else if (!fleet.some((f) => f.contractId === dep.contractId)) {
     fleet.push({ name: "latest-deployment", contractId: dep.contractId,
       agent: dep.agent, asset: "XLM", merchant: dep.merchant, checkRevoked: true });
   }
-} catch { /* no deployment record: fleet only */ }
+}
 const stranger = StellarSdk.Keypair.random().publicKey();
 
 // Read-only contract call via simulation (throws on simulation error,
@@ -71,12 +103,6 @@ async function readCall(contractId, method, sourceAccount, args = []) {
   const sim = await rpc.simulateTransaction(tx);
   if (StellarSdk.rpc.Api.isSimulationError(sim)) throw new Error(sim.error);
   return StellarSdk.scValToNative(sim.result.retval);
-}
-
-let failures = 0;
-function expect(label, cond, detail) {
-  console.log(`${cond ? "PASS" : "FAIL"}  ${label}${detail ? ` — ${detail}` : ""}`);
-  if (!cond) failures++;
 }
 
 for (const v of fleet.filter((f) => f.asset === "XLM")) {
@@ -252,8 +278,14 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
 {
   let ev = null;
   try {
-    ev = JSON.parse(readFileSync(new URL("./native-x402-deployment.json", import.meta.url)));
-  } catch { /* no evidence file: skip below */ }
+    ev = readOptionalDemoJson(
+      new URL("./native-x402-deployment.json", import.meta.url),
+      "demo/native-x402-deployment.json");
+    if (ev) validateNativeX402Evidence(ev);
+  } catch (e) {
+    expect("native x402 evidence file usable", false, e.message);
+    ev = null;
+  }
   if (!ev?.contractId) {
     console.log("\nSKIP  no native x402 evidence file (demo/native-x402-deployment.json)");
   } else {
@@ -296,9 +328,11 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
     // SUCCESS tx on Horizon. Rejections stay in the evidence file
     // as measured history; only successes are asserted here.
     try {
-      const fev = JSON.parse(readFileSync(
-        new URL("./facilitator-evidence.json", import.meta.url)));
-      for (const a of fev.attempts ?? []) {
+      const fev = readOptionalDemoJson(
+        new URL("./facilitator-evidence.json", import.meta.url),
+        "demo/facilitator-evidence.json");
+      if (fev) validateFacilitatorEvidence(fev, null);
+      for (const a of fev?.attempts ?? []) {
         const tx = a.settle?.body?.transaction;
         if (!tx || a.payer !== ev.contractId || a.settle?.body?.success !== true) continue;
         try {
@@ -314,7 +348,9 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
           console.log(`SKIP  Horizon unreachable for ${a.facilitator} settle tx (${e?.message ?? e})`);
         }
       }
-    } catch { /* no facilitator evidence file: nothing to assert */ }
+    } catch (e) {
+      expect("facilitator evidence file usable", false, e.message);
+    }
     // Bogus-signer __check_auth probe (enforce-mode simulation).
     const latest = await rpc.getLatestLedger();
     const { entry } = buildNativeX402AuthEntry({
@@ -369,8 +405,14 @@ for (const v of fleet.filter((f) => f.asset === "XLM")) {
 {
   let fev = null;
   try {
-    fev = JSON.parse(readFileSync(new URL("./fleet-native-evidence.json", import.meta.url)));
-  } catch { /* no evidence file: skip below */ }
+    fev = readOptionalDemoJson(
+      new URL("./fleet-native-evidence.json", import.meta.url),
+      "demo/fleet-native-evidence.json");
+    if (fev) validateFleetNativeEvidence(fev);
+  } catch (e) {
+    expect("fleet native x402 evidence file usable", false, e.message);
+    fev = null;
+  }
   const settle = (fev?.steps ?? []).find((s) => s.txHash && s.settle?.body?.success === true)
     ?? (fev?.steps ?? []).find((s) => s.txHash && s.txStatus === "SUCCESS");
   if (!fev?.vault || !settle) {
