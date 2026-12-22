@@ -157,30 +157,96 @@ export function summarizeTtl(assessed) {
 // ---- instance discovery ------------------------------------------------------
 
 /** Allowlist + token + wasm hash out of a contract-instance ledger
- *  entry, or nulls when the entry is missing/unparseable (archived
- *  instance, or a vault predating a field). Never throws: discovery
- *  is best-effort, callers can always pass merchants/token explicitly. */
+ *  entry. Never throws. An absent entry (archived instance) returns
+ *  empty discovery with no problems — the instance entry itself is
+ *  already tracked archived-or-absent. But a PRESENT instance whose
+ *  discovery is incomplete (no Allowlist/Policy item, malformed
+ *  values, non-wasm executable, unparseable storage) names each gap
+ *  in problems [{area, message}]: the best-effort version dropped
+ *  the merchant/token/code entries from tracking and the summary
+ *  still read healthy while they archived (probe: empty storage,
+ *  missing Allowlist/Policy/executable and a null first storage
+ *  item all reported healthy=true hiding due entries; invalid
+ *  merchant/token strings crashed unnamed in the SDK). The
+ *  constructor always writes Allowlist + Policy, so a present
+ *  instance without them is not a recognizable vault instance. */
 export function parseInstanceEntry(entry) {
-  const out = { merchants: [], token: null, wasmHash: null };
-  try {
-    const instance = entry?.val?.contractData?.val?.instance;
-    if (!instance) return out;
-    const exec = instance.executable;
-    if (exec?.type === "contractExecutableWasm" && exec.value) {
-      out.wasmHash = exec.value;
-    }
-    for (const item of instance.storage ?? []) {
+  const out = { merchants: [], token: null, wasmHash: null, problems: [] };
+  if (!entry) return out;
+  const problem = (area, message) => out.problems.push({ area, message });
+  const instance = entry?.val?.contractData?.val?.instance;
+  if (!instance || typeof instance !== "object") {
+    problem("instance",
+      "instance entry present but unparseable (no contract instance " +
+      "in the ledger entry); allowlist/token/code discovery incomplete");
+    return out;
+  }
+  const exec = instance.executable;
+  const hash = exec?.value;
+  if (exec?.type === "contractExecutableWasm"
+      && ((hash instanceof Uint8Array && hash.length === 32)
+        || (typeof hash === "string" && /^[0-9a-fA-F]{64}$/.test(hash)))) {
+    out.wasmHash = hash;
+  } else {
+    problem("executable",
+      `instance executable is ${exec?.type ?? "missing"}, not a wasm ` +
+      "hash; contract code entry untracked");
+  }
+  if (!Array.isArray(instance.storage)) {
+    problem("storage",
+      "instance storage is not an array; Allowlist/Policy discovery " +
+      "incomplete, merchant/token entries may be untracked");
+    return out;
+  }
+  let allowSeen = false, policySeen = false;
+  instance.storage.forEach((item, i) => {
+    try {
       const key = StellarSdk.scValToNative(item.key);
       const variant = Array.isArray(key) ? key[0] : key;
       if (variant === "Allowlist") {
+        allowSeen = true;
         const list = StellarSdk.scValToNative(item.val);
-        if (Array.isArray(list)) out.merchants = list.filter((m) => typeof m === "string");
+        if (!Array.isArray(list)) {
+          problem("allowlist",
+            "Allowlist storage value is not an address array; " +
+            "merchant entries untracked");
+        } else {
+          const valid = list.filter((m) => typeof m === "string"
+            && (StellarSdk.StrKey.isValidEd25519PublicKey(m)
+              || StellarSdk.StrKey.isValidContract(m)));
+          if (valid.length !== list.length)
+            problem("allowlist",
+              `Allowlist contains ${list.length - valid.length} ` +
+              "entr(ies) that are not valid addresses; those " +
+              "merchant entries untracked");
+          out.merchants = valid;
+        }
       } else if (variant === "Policy") {
+        policySeen = true;
         const policy = StellarSdk.scValToNative(item.val);
-        if (typeof policy?.token === "string") out.token = policy.token;
+        if (typeof policy?.token === "string"
+            && StellarSdk.StrKey.isValidContract(policy.token)) {
+          out.token = policy.token;
+        } else {
+          problem("policy",
+            "Policy storage value carries no valid token contract " +
+            "id; token-balance entry untracked");
+        }
       }
+    } catch (e) {
+      // Per-item, not whole-scan: one bad item must not hide the
+      // Allowlist/Policy items after it.
+      problem("storage",
+        `instance storage item ${i} unparseable (${e?.message ?? e}); ` +
+        "discovery may be incomplete");
     }
-  } catch { /* unparseable instance: discovery returns what it has */ }
+  });
+  if (!allowSeen)
+    problem("allowlist",
+      "instance storage has no Allowlist item; merchant entries untracked");
+  if (!policySeen)
+    problem("policy",
+      "instance storage has no Policy item; token-balance entry untracked");
   return out;
 }
 
@@ -204,7 +270,13 @@ async function fetchEntries(rpcImpl, tracked) {
  *  entries discovery cannot see (e.g. a merchant removed from the
  *  allowlist whose bucket still matters, or an archived instance).
  *  Returns {contractId, latestLedger, thresholdLedgers,
- *  extendToLedgers, discovered:{merchants,token}, entries, summary}.
+ *  extendToLedgers, discovered:{merchants,token,problems},
+ *  discoveryProblems, entries, summary}. discoveryProblems are the
+ *  incomplete-discovery gaps nothing compensated for; any one
+ *  breaks summary.healthy — untracked entries cannot read healthy.
+ *  Explicit merchants/tokenContractId compensate their area (the
+ *  caller asserts completeness discovery cannot see, as with an
+ *  archived instance); the raw problems stay in discovered.
  *  Each entry: {kind, label, merchant?, liveUntilLedgerSeq,
  *  remainingLedgers, status, ledgerKey} — ledgerKey is the XDR object
  *  maintainVaultTtl puts in footprints; strip it before serializing. */
@@ -250,10 +322,25 @@ export async function checkVaultTtl({
     liveUntilLedgerSeq: byKey.get(keyId(t.ledgerKey))?.liveUntilLedgerSeq ?? null,
   })), { latestLedger, thresholdLedgers });
 
+  const allowlistCompensated = merchants.length > 0;
+  const policyCompensated = !includeTokenBalance || tokenContractId != null;
+  const discoveryProblems = discovered.problems
+    .filter((p) => p.area === "allowlist" ? !allowlistCompensated
+      : p.area === "policy" ? !policyCompensated
+      : p.area === "storage"
+        ? !(allowlistCompensated && policyCompensated)
+        : true)
+    .map((p) => p.message);
+  const summary = summarizeTtl(entries);
+  summary.discoveryProblems = discoveryProblems;
+  if (discoveryProblems.length) summary.healthy = false;
+
   return {
     contractId, latestLedger, thresholdLedgers, extendToLedgers,
-    discovered: { merchants: discovered.merchants, token: discovered.token },
-    entries, summary: summarizeTtl(entries),
+    discovered: { merchants: discovered.merchants, token: discovered.token,
+      problems: discovered.problems.map((p) => p.message) },
+    discoveryProblems,
+    entries, summary,
   };
 }
 

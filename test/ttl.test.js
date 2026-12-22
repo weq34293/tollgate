@@ -156,7 +156,7 @@ test("checkVaultTtl discovers allowlist/token/code from instance storage", async
     instanceVal: instanceVal({ merchants: [m1, m2], token, wasmHash }) });
   const r = await checkVaultTtl({ contractId: VAULT, merchants: [m1], rpcImpl: rpc });
   assert.equal(r.latestLedger, LATEST);
-  assert.deepEqual(r.discovered, { merchants: [m1, m2], token });
+  assert.deepEqual(r.discovered, { merchants: [m1, m2], token, problems: [] });
   const byKind = Object.fromEntries(r.entries.map((e) => [`${e.kind}:${e.merchant ?? ""}`, e.status]));
   assert.equal(byKind["instance:"], "due");
   assert.equal(byKind["code:"], "due");
@@ -181,7 +181,7 @@ test("checkVaultTtl on archived instance still tracks explicit entries", async (
   ]) });
   const r = await checkVaultTtl({ contractId: VAULT, merchants: [merchant],
     tokenContractId: token, rpcImpl: rpc });
-  assert.deepEqual(r.discovered, { merchants: [], token: null });
+  assert.deepEqual(r.discovered, { merchants: [], token: null, problems: [] });
   const status = Object.fromEntries(r.entries.map((e) => [e.kind, e.status]));
   assert.equal(status.instance, "archived-or-absent");
   assert.equal(status.tokenBalance, "archived-or-absent");
