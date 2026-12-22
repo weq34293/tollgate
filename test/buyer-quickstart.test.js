@@ -129,3 +129,76 @@ test("quickstart agent: hostile or malformed 402 quotes never reach the gate", a
     } finally { server.close(); }
   }
 });
+
+// Journal trust: the merchant's quote is untrusted input, and the
+// journal is the buyer's audit record. Extra quote fields must not
+// rewrite the entry (a spoofed `path` misattributes the payment),
+// and a payment that left the gate must be journaled even when
+// delivery then fails — otherwise spent understates real outflow.
+async function stubMerchant(quoteExtra, onProof) {
+  const { createServer } = await import("node:http");
+  const server = createServer((req, res) => {
+    if (!req.headers["x-payment-proof"]) {
+      res.writeHead(402, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ accepts: [{
+        scheme: "tollgate-vault", payTo: "GDATA_API",
+        amount: "0.25", asset: "XLM", ...quoteExtra }] }));
+    }
+    return onProof(req, res);
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return server;
+}
+
+test("quickstart journal: merchant quote fields cannot rewrite the entry", async () => {
+  const server = await stubMerchant(
+    { path: "/search", outcome: "denied", proof: "forged" },
+    (req, res) => { res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: "x" })); });
+  try {
+    const agent = createAgent({
+      base: `http://127.0.0.1:${server.address().port}`,
+      policyGate: offlinePolicyGate() });
+    const out = await agent.buy("/data");
+    assert.equal(out.status, "ok");
+    assert.equal(agent.journal.length, 1);
+    assert.equal(agent.journal[0].path, "/data");
+    assert.equal(agent.journal[0].outcome, "paid");
+    assert.notEqual(agent.journal[0].proof, "forged");
+    assert.deepEqual(Object.keys(agent.journal[0]).sort(),
+      ["amount", "asset", "outcome", "path", "payTo", "proof"]);
+  } finally { server.close(); }
+});
+
+test("quickstart journal: non-JSON reply after payment is journaled, not a crash", async () => {
+  const server = await stubMerchant({}, (req, res) => {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end("<html>thanks</html>");
+  });
+  try {
+    const agent = createAgent({
+      base: `http://127.0.0.1:${server.address().port}`,
+      policyGate: offlinePolicyGate() });
+    const out = await agent.buy("/data");
+    assert.equal(out.status, "paid-undelivered");
+    assert.equal(agent.journal.length, 1);
+    assert.equal(agent.journal[0].outcome, "paid-undelivered");
+    assert.equal(agent.journal[0].amount, "0.25");
+    assert.match(agent.journal[0].proof, /^[0-9a-f]{64}$/);
+  } finally { server.close(); }
+});
+
+test("quickstart journal: merchant 500 after payment counts as paid-undelivered", async () => {
+  const server = await stubMerchant({}, (req, res) => {
+    res.writeHead(500, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "boom" }));
+  });
+  try {
+    const agent = createAgent({
+      base: `http://127.0.0.1:${server.address().port}`,
+      policyGate: offlinePolicyGate() });
+    const out = await agent.buy("/data");
+    assert.equal(out.status, "paid-undelivered");
+    assert.equal(agent.journal[0].outcome, "paid-undelivered");
+  } finally { server.close(); }
+});

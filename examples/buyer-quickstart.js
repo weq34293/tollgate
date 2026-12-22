@@ -166,29 +166,56 @@ export function createAgent({ base, policyGate, log = () => {} }) {
       journal.push({ path, outcome: "quote-rejected", code: "INVALID_QUOTE" });
       return { status: "refused", path, code: "INVALID_QUOTE" };
     }
+    // Journal/pending entries carry only the validated quote
+    // fields, built here — never a spread of the merchant's quote
+    // object, whose extra fields (a spoofed `path`) would rewrite
+    // the buyer's own audit record.
+    const entry = { path, payTo: quote.payTo, amount: quote.amount,
+                    asset: quote.asset };
     const pay = await policyGate(quote.payTo, quote.amount);
     if (!pay.ok) {
       const { code, fix } = pay.denied;
       log(`DENY ${quote.amount} -> ${quote.payTo} [${code}] fix: ${fix}`);
-      journal.push({ path, ...quote, outcome: "denied", code });
+      journal.push({ ...entry, outcome: "denied", code });
       if (code === "MERCHANT_CAP_EXCEEDED" && fallbackPath) {
         log(`  self-correct: falling back to ${fallbackPath}`);
         return buy(fallbackPath);
       }
       if (code === "APPROVAL_REQUIRED") {
-        pending.push({ path, ...quote });
+        pending.push({ ...entry });
         log(`  self-correct: queued for owner approval (request_spend live)`);
         return { status: "queued", path };
       }
       log(`  self-correct: refusing to pay, moving on`);
       return { status: "refused", path, code };
     }
-    const res = await fetch(`${base}${path}`,
-      { headers: { "x-payment-proof": pay.proof } });
-    const body = await res.json();
+    // The payment has left the gate; from here the journal must
+    // record it whatever delivery does. A merchant that then
+    // 500s, drops the connection, or answers non-JSON has still
+    // been paid (live, the spend tx is on-chain and rejecting
+    // the proof refunds nothing) — crashing unnamed here, or
+    // filing it as not-spent, understates real outflow. Such
+    // attempts are "paid-undelivered": money out, delivery
+    // unconfirmed, proof kept for reconciliation.
+    let res, body;
+    try {
+      res = await fetch(`${base}${path}`,
+        { headers: { "x-payment-proof": pay.proof } });
+      body = await res.json();
+    } catch (e) {
+      log(`PAID-UNDELIVERED ${quote.amount} -> ${quote.payTo} for ${path}: ` +
+          `delivery unconfirmed (${e.message})`);
+      journal.push({ ...entry, outcome: "paid-undelivered", proof: pay.proof });
+      return { status: "paid-undelivered", path, proof: pay.proof,
+               error: e.message };
+    }
     log(`PAID ${quote.amount} -> ${quote.payTo} for ${path}: ${res.status} ${body.data ?? body.error}`);
-    journal.push({ path, ...quote, outcome: res.status === 200 ? "paid" : "proof-rejected", proof: pay.proof });
-    return { status: res.status === 200 ? "ok" : "proof-rejected", path, body, proof: pay.proof };
+    if (res.status !== 200) {
+      journal.push({ ...entry, outcome: "paid-undelivered", proof: pay.proof });
+      return { status: "paid-undelivered", path, body, proof: pay.proof };
+    }
+    journal.push({ ...entry, outcome: "paid", proof: pay.proof });
+    return { status: "ok", path, body, proof: pay.proof };
   }
   return { buy, pending, journal };
 }
@@ -225,10 +252,15 @@ export async function runQuickstart({ log = console.log } = {}) {
     await agent.buy("/data", { fallbackPath: "/search" }); // #14 -> backup merchant 0.1
     await agent.buy("/report");                          // #15 -> owner queue
     await agent.buy("/deal");                            // #6  -> refused
-    const spent = agent.journal.filter((j) => j.outcome === "paid")
+    // Spent counts every payment that left the gate, delivered
+    // or not — paid-undelivered money is still out.
+    const spent = agent.journal
+      .filter((j) => j.outcome === "paid" || j.outcome === "paid-undelivered")
       .reduce((a, j) => a + toStroops(j.amount), 0n);
     const summary = {
       paid: agent.journal.filter((j) => j.outcome === "paid").length,
+      undelivered: agent.journal
+        .filter((j) => j.outcome === "paid-undelivered").length,
       denied: agent.journal.filter((j) => j.outcome === "denied")
         .map((j) => j.code),
       queued: agent.pending.length,
