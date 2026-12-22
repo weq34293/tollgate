@@ -366,6 +366,7 @@ test("indexFleet keeps partial-failure evidence instead of silent null/empty", a
   assert.equal(dark.denialsCoverage.complete, false);
   assert.deepEqual(fleet.coverage,
     { complete: false, stateUnavailable: 1, denialsIncomplete: 1,
+      pendingUnavailable: 0, merchantCapsUnavailable: 0,
       eventsError: null });
   assert.equal(fleet.totals.stateUnavailable, 1);
   assert.equal(fleet.totals.denialsIncomplete, 1);
@@ -377,6 +378,7 @@ test("indexFleet keeps partial-failure evidence instead of silent null/empty", a
   });
   assert.deepEqual(okFleet.coverage,
     { complete: true, stateUnavailable: 0, denialsIncomplete: 0,
+      pendingUnavailable: 0, merchantCapsUnavailable: 0,
       eventsError: null });
 });
 

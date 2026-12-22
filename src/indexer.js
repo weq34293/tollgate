@@ -517,7 +517,15 @@ async function readCall(contractId, method, sourceAccount, args = [], rpcImpl = 
  *  merchantCaps/merchantWindows cover allowlisted merchants with a
  *  sub-budget set; vaults deployed before merchant caps have no such
  *  methods, so those reads fail soft to empty maps (never break the
- *  dashboard over an old vault). */
+ *  dashboard over an old vault). Only the host's "non-existent
+ *  contract function" report is that legacy signal, though: any other
+ *  failure (RPC transport, expired entry, …) rides along as
+ *  pendingError/merchantCapsError, because an approval queue that
+ *  could not be read is not an empty queue — the owner would miss a
+ *  queued spend until it expires — and caps that could not be read
+ *  are not "no sub-budgets" in the preview's current policy. */
+const isMissingMethod = (e) =>
+  String(e?.message ?? e).includes("non-existent contract function");
 export async function fetchVaultState({ contractId, agent, rpcImpl = rpc }) {
   const [policy, window, balance, allowlist] = await Promise.all([
     readCall(contractId, "get_policy", agent, [], rpcImpl),
@@ -527,28 +535,45 @@ export async function fetchVaultState({ contractId, agent, rpcImpl = rpc }) {
   ]);
   const merchantCaps = {};
   const merchantWindows = {};
+  let merchantCapsError = null;
   // Pending approval queue; pre-approval vaults have no get_pending,
   // so they read as an empty queue, never an error.
   let pending = [];
+  let pendingError = null;
   try {
     pending = (await readCall(contractId, "get_pending", agent, [], rpcImpl)).map((r) => ({
       id: Number(r.id), to: r.to, amount: BigInt(r.amount),
       requestedLedger: Number(r.requested_ledger),
       expiresLedger: Number(r.expires_ledger),
     }));
-  } catch { /* pre-approval vault: no queue to show */ }
+  } catch (e) {
+    if (!isMissingMethod(e)) pendingError = String(e?.message ?? e);
+  }
   await Promise.all((allowlist ?? []).map(async (merchant) => {
+    const arg = StellarSdk.Address.fromString(merchant).toScVal();
+    let cap;
     try {
-      const arg = StellarSdk.Address.fromString(merchant).toScVal();
-      const cap = BigInt(await readCall(contractId, "get_merchant_cap", agent, [arg], rpcImpl));
-      if (cap > 0n) {
-        merchantCaps[merchant] = cap;
-        merchantWindows[merchant] =
-          await readCall(contractId, "merchant_window_state", agent, [arg], rpcImpl);
-      }
-    } catch { /* pre-merchant-cap vault: no sub-budgets to show */ }
+      cap = BigInt(await readCall(contractId, "get_merchant_cap", agent, [arg], rpcImpl));
+    } catch (e) {
+      if (!isMissingMethod(e))
+        merchantCapsError ??= String(e?.message ?? e);
+      return;
+    }
+    if (cap <= 0n) return;
+    // The cap is read policy: a failed window read names the gap
+    // but must not take the cap down with it.
+    merchantCaps[merchant] = cap;
+    try {
+      merchantWindows[merchant] =
+        await readCall(contractId, "merchant_window_state", agent, [arg], rpcImpl);
+    } catch (e) {
+      if (!isMissingMethod(e))
+        merchantCapsError ??= String(e?.message ?? e);
+    }
   }));
-  return { policy, window, balance: BigInt(balance), allowlist, merchantCaps, merchantWindows, pending };
+  return { policy, window, balance: BigInt(balance), allowlist,
+    merchantCaps, merchantWindows, merchantCapsError,
+    pending, pendingError };
 }
 
 /** Pure aggregation: one screen of fleet truth from indexed records. */
@@ -557,7 +582,7 @@ export function summarizeFleet(vaults) {
   // USDC stroops is a number in no currency (report.js states the
   // same principle for the audit export). Unlabeled vaults bucket
   // under "unknown", never merged into a named asset.
-  const totals = { agents: vaults.length, spentByAsset: {}, spends: 0, denials: 0, adminDenials: 0, revoked: 0, ownerActions: 0, approvalsRequested: 0, approvalsApproved: 0, approvalsRejected: 0, pending: 0, stateUnavailable: 0, denialsIncomplete: 0 };
+  const totals = { agents: vaults.length, spentByAsset: {}, spends: 0, denials: 0, adminDenials: 0, revoked: 0, ownerActions: 0, approvalsRequested: 0, approvalsApproved: 0, approvalsRejected: 0, pending: 0, stateUnavailable: 0, denialsIncomplete: 0, pendingUnavailable: 0, merchantCapsUnavailable: 0 };
   for (const v of vaults) {
     v.spentTotal = v.events.filter((e) => e.kind === "spend")
       .reduce((s, e) => s + e.amount, 0n);
@@ -591,6 +616,11 @@ export function summarizeFleet(vaults) {
     // history could not be fully read makes the fleet totals lower
     // bounds, and the totals must say so (see indexFleet coverage).
     if (!v.state) totals.stateUnavailable += 1;
+    // Optional-read gaps inside an otherwise-live state (approval
+    // queue / merchant caps unreadable, not legacy-absent) make the
+    // pending and sub-budget totals lower bounds the same way.
+    if (v.state?.pendingError) totals.pendingUnavailable += 1;
+    if (v.state?.merchantCapsError) totals.merchantCapsUnavailable += 1;
     if (v.denialsCoverage && !v.denialsCoverage.complete) totals.denialsIncomplete += 1;
     if (v.state?.policy.revoked) totals.revoked += 1;
   }
@@ -658,9 +688,13 @@ export async function indexFleet(registry, {
   const totals = summarizeFleet(vaults);
   const coverage = {
     complete: totals.stateUnavailable === 0
-      && totals.denialsIncomplete === 0 && !eventsError,
+      && totals.denialsIncomplete === 0 && !eventsError
+      && totals.pendingUnavailable === 0
+      && totals.merchantCapsUnavailable === 0,
     stateUnavailable: totals.stateUnavailable,
     denialsIncomplete: totals.denialsIncomplete,
+    pendingUnavailable: totals.pendingUnavailable,
+    merchantCapsUnavailable: totals.merchantCapsUnavailable,
     eventsError,
   };
   return { vaults, totals, coverage, indexedAt: new Date().toISOString() };

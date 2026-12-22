@@ -442,6 +442,10 @@ export function renderFleetPage({ vaults, totals, indexedAt, coverage }) {
       ? `${coverage.denialsIncomplete} vault(s) with denial history incomplete` : null,
     coverage.eventsError
       ? `event history incomplete (${esc(coverage.eventsError)})` : null,
+    coverage.pendingUnavailable
+      ? `${coverage.pendingUnavailable} vault(s) with approval queue unavailable` : null,
+    coverage.merchantCapsUnavailable
+      ? `${coverage.merchantCapsUnavailable} vault(s) with merchant caps unavailable` : null,
   ].filter(Boolean) : [];
   // Fleet spent per asset (sorted for determinism), never summed
   // across assets; legacy totals without spentByAsset show nothing
