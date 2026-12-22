@@ -43,39 +43,99 @@ const amountFields = (amount) => amount == null
   ? { amountStroops: null, amount: null }
   : { amountStroops: BigInt(amount).toString(), amount: fromStroops(amount) };
 
+
+// Input trust (2026-12-23 probe): malformed indexer records used to
+// export as false totals or die unnamed — an unknown event kind
+// vanished (0 rows, spent 0, export looked complete), negative
+// spends/deposits totalled as negative money, a string `events`
+// iterated char-by-char into a zero report, a string `denials`
+// counted as 1, junk approval actions invented summary buckets, and
+// null/junk/float amounts, null entries and a "__proto__" merchant
+// key crashed with bare TypeError/SyntaxError. An audit export
+// refuses malformed records named instead: no guessed values, no
+// silently dropped rows. Honest shapes stay: decimal-string and
+// BigInt amounts, cap 0 (cleared sub-budget), null denial amount
+// (refused approve/reject carries no amount).
+const badRecord = (where, what) => {
+  throw new Error(`audit report input malformed: ${where} ${what}; `
+    + "refusing to export false totals — re-index or fix the record");
+};
+const isRecord = (x) => x != null && typeof x === "object" && !Array.isArray(x);
+function stroops(value, where, { nullable = false } = {}) {
+  if (value == null) {
+    if (nullable) return null;
+    badRecord(where, "amount is missing");
+  }
+  let n = null;
+  if (typeof value === "bigint") n = value;
+  else if (typeof value === "string" && /^-?\d+$/.test(value)) n = BigInt(value);
+  else if (typeof value === "number" && Number.isSafeInteger(value)) n = BigInt(value);
+  if (n == null) badRecord(where, `amount ${JSON.stringify(String(value))} is not an integer stroops value`);
+  if (n < 0n) badRecord(where, `amount ${n} stroops is negative`);
+  return n;
+}
+function ledgerOf(rec, where) {
+  if (!Number.isInteger(rec.ledger) || rec.ledger < 0)
+    badRecord(where, `ledger ${JSON.stringify(rec.ledger ?? null)} is not a non-negative integer`);
+  return rec.ledger;
+}
+function limitsOf(limits, where) {
+  if (!isRecord(limits)) badRecord(where, "limits is not an object");
+  return {
+    perTxCap: stroops(limits.perTxCap, `${where} limits.perTxCap`),
+    windowLimit: stroops(limits.windowLimit, `${where} limits.windowLimit`),
+    maxTxsPerWindow: limits.maxTxsPerWindow,
+    expiresLedger: limits.expiresLedger,
+    approvalThreshold: stroops(limits.approvalThreshold, `${where} limits.approvalThreshold`),
+  };
+}
+
 /** Pure: indexer fleet data -> audit report (JSON-safe, no BigInt).
  *  Index coverage rides along (top-level + per vault): a partial
  *  index must not export as complete, and vaults indexed before
  *  coverage existed export null (unknown), never silently complete. */
 export function buildAuditReport({ vaults = [], indexedAt = null, coverage = null } = {}) {
+  if (!Array.isArray(vaults)) badRecord("vaults", "is not an array");
   const rows = [];
   const vaultSummaries = [];
-  const totalsByAsset = {};
+  const totalsByAsset = Object.create(null);
 
-  for (const v of vaults) {
+  for (const [vi, v] of vaults.entries()) {
+    if (!isRecord(v)) badRecord(`vaults[${vi}]`, "is not an object");
+    const where = `vault ${JSON.stringify(v.name ?? vi)}`;
+    for (const field of ["events", "denials"]) {
+      if (v[field] !== undefined && !Array.isArray(v[field]))
+        badRecord(where, `${field} is not an array`);
+    }
     const base = { vault: v.name, contractId: v.contractId, asset: v.asset };
-    const spentByMerchant = {};
-    const denialsByCode = {};
+    const spentByMerchant = Object.create(null);
+    const denialsByCode = Object.create(null);
     const approvals = { requested: 0, approved: 0, rejected: 0 };
     let spent = 0n, spends = 0, nativeX402Spends = 0, ownerActions = 0;
     let deposited = 0n, withdrawn = 0n;
 
-    for (const e of v.events ?? []) {
+    for (const [ei, e] of (v.events ?? []).entries()) {
+      if (!isRecord(e)) badRecord(where, `events[${ei}] is not an object`);
+      ledgerOf(e, `${where} events[${ei}]`);
       if (e.kind === "spend") {
+        const amt = stroops(e.amount, `${where} spend at ledger ${e.ledger}`);
         const via = e.via === "transfer" ? "native-x402" : "spend";
         rows.push({ ...base, ledger: e.ledger, at: e.at ?? null, kind: "spend",
-          via, to: e.to, ...amountFields(e.amount),
+          via, to: e.to, ...amountFields(amt),
           errorCode: null, reasonCode: null, reasonSource: null,
           detail: via === "native-x402" ? "native x402 exact payment" : "vault spend",
           txHash: e.txHash, explorer: explorerTx(e.txHash) });
-        spent += BigInt(e.amount); spends += 1;
+        spent += amt; spends += 1;
         if (via === "native-x402") nativeX402Spends += 1;
         const m = spentByMerchant[e.to] ??= { stroops: 0n, spends: 0 };
-        m.stroops += BigInt(e.amount); m.spends += 1;
+        m.stroops += amt; m.spends += 1;
       } else if (e.kind === "approval") {
-        approvals[e.action] = (approvals[e.action] ?? 0) + 1;
+        if (!["requested", "approved", "rejected"].includes(e.action))
+          badRecord(where, `unknown approval action ${JSON.stringify(e.action ?? null)} at ledger ${e.ledger}`);
+        const amt = stroops(e.amount, `${where} approval at ledger ${e.ledger}`);
+        approvals[e.action] += 1;
         rows.push({ ...base, ledger: e.ledger, at: e.at ?? null, kind: "approval",
-          via: null, to: e.to ?? null, ...amountFields(e.amount),
+          via: null, to: e.to ?? null, ...amountFields(amt),
           errorCode: null, reasonCode: null, reasonSource: null,
           detail: `approval ${e.action} #${e.id}`
             + (e.expiresLedger != null ? ` expiresLedger=${e.expiresLedger}` : ""),
@@ -86,29 +146,33 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
         // data tuple so records indexed before they existed (or
         // built by hand) still export their values.
         const data = Array.isArray(e.data) ? e.data : null;
-        const money = e.amount ?? e.cap
+        const rawMoney = e.amount ?? e.cap
           ?? ((e.action === "deposit" || e.action === "withdraw"
             || e.action === "m_cap") && data ? data[0] : null);
-        if (e.action === "deposit" && money != null) deposited += BigInt(money);
-        if (e.action === "withdraw" && money != null) withdrawn += BigInt(money);
-        const limits = e.limits ?? (e.action === "limits" && data?.length >= 6 ? {
+        const money = stroops(rawMoney, `${where} owner ${e.action} at ledger ${e.ledger}`,
+          { nullable: true });
+        if (e.action === "deposit" && money != null) deposited += money;
+        if (e.action === "withdraw" && money != null) withdrawn += money;
+        const rawLimits = e.limits ?? (e.action === "limits" && data?.length >= 6 ? {
           perTxCap: data[0], windowLimit: data[1], maxTxsPerWindow: data[2],
           expiresLedger: data[3], approvalThreshold: data[4] } : null);
+        const limits = rawLimits == null ? null
+          : limitsOf(rawLimits, `${where} owner limits at ledger ${e.ledger}`);
         const count = e.count
           ?? (["allowlist", "m_added", "m_removed"].includes(e.action) && data
             ? data[0] : null);
         let detail = `owner ${e.action}`;
-        if (limits) detail += ` perTxCapStroops=${BigInt(limits.perTxCap)}`
-          + ` windowLimitStroops=${BigInt(limits.windowLimit)}`
+        if (limits) detail += ` perTxCapStroops=${limits.perTxCap}`
+          + ` windowLimitStroops=${limits.windowLimit}`
           + ` maxTxsPerWindow=${limits.maxTxsPerWindow}`
           + ` expiresLedger=${limits.expiresLedger}`
-          + ` approvalThresholdStroops=${BigInt(limits.approvalThreshold)}`;
+          + ` approvalThresholdStroops=${limits.approvalThreshold}`;
         if (count != null) detail += ` count=${count}`;
         if (e.action === "agent_rot") {
           const oldAgent = e.oldAgent ?? (data ? data[0] : null);
           if (oldAgent) detail += ` ${oldAgent} -> ${e.newAgent ?? ""}`.trimEnd();
         }
-        if (e.action === "m_cap" && money != null && BigInt(money) === 0n) {
+        if (e.action === "m_cap" && money === 0n) {
           detail += " (sub-budget cleared)";
         }
         rows.push({ ...base, ledger: e.ledger, at: e.at ?? null, kind: "owner",
@@ -123,9 +187,15 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
           errorCode: null, reasonCode: null, reasonSource: null,
           detail: "policy revoked by owner",
           txHash: e.txHash, explorer: explorerTx(e.txHash) });
+      } else {
+        badRecord(where, `unknown event kind ${JSON.stringify(e.kind ?? null)} at ledger ${e.ledger}`);
       }
     }
-    for (const d of v.denials ?? []) {
+    for (const [di, d] of (v.denials ?? []).entries()) {
+      if (!isRecord(d)) badRecord(where, `denials[${di}] is not an object`);
+      ledgerOf(d, `${where} denials[${di}]`);
+      const denialAmt = stroops(d.amount, `${where} denial at ledger ${d.ledger}`,
+        { nullable: true });
       const key = d.errorCode == null ? "unknown" : String(d.errorCode);
       const bucket = denialsByCode[key] ??=
         { count: 0, reasonCode: d.reason?.code ?? null };
@@ -138,15 +208,18 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
       if (OWNER_ADMIN_METHODS.has(d.via)) {
         adminDetail = `owner ${d.via} denied: `
           + (d.reason?.code ?? "no typed contract error");
-        if (d.cap != null) adminDetail += ` capStroops=${BigInt(d.cap)}`;
+        if (d.cap != null) adminDetail += ` capStroops=${stroops(d.cap, `${where} denial cap at ledger ${d.ledger}`)}`;
         if (d.merchantCount != null) {
           adminDetail += ` count=${d.merchantCount}`;
         }
-        if (d.limits) adminDetail += ` perTxCapStroops=${BigInt(d.limits.perTxCap)}`
-          + ` windowLimitStroops=${BigInt(d.limits.windowLimit)}`
-          + ` maxTxsPerWindow=${d.limits.maxTxsPerWindow}`
-          + ` expiresLedger=${d.limits.expiresLedger}`
-          + ` approvalThresholdStroops=${BigInt(d.limits.approvalThreshold)}`;
+        if (d.limits) {
+          const dl = limitsOf(d.limits, `${where} denial limits at ledger ${d.ledger}`);
+          adminDetail += ` perTxCapStroops=${dl.perTxCap}`
+            + ` windowLimitStroops=${dl.windowLimit}`
+            + ` maxTxsPerWindow=${dl.maxTxsPerWindow}`
+            + ` expiresLedger=${dl.expiresLedger}`
+            + ` approvalThresholdStroops=${dl.approvalThreshold}`;
+        }
       }
       rows.push({ ...base, ledger: d.ledger, at: d.at ?? null, kind: "denied",
         // via: "spend" | "request_spend" | "approve_spend" |
@@ -158,7 +231,7 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
         // amount is the attempted deposit/withdraw only.
         via: d.via ?? null,
         to: d.to ?? d.merchant ?? d.newAgent ?? null,
-        ...amountFields(d.amount),
+        ...amountFields(denialAmt),
         errorCode: d.errorCode ?? null,
         reasonCode: d.reason?.code ?? null,
         reasonSource: d.reasonSource ?? null,

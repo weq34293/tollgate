@@ -148,11 +148,17 @@ test("owner money/policy events keep their values, not just their names", () => 
 });
 
 test("CSV neutralizes spreadsheet formula injection, keeps signed numbers", () => {
-  const r = buildAuditReport({ vaults: [{
-    name: "=2+5+cmd|' /C calc'!A0", contractId: "CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG",
-    agent: M1, asset: "XLM", denials: [],
-    events: [{ kind: "owner", action: "m_cap", merchant: M1, cap: -15000000n, ledger: 1, txHash: "f1" }],
-  }] });
+  // CSV layer unit: a negative cap is a malformed record now refused
+  // by buildAuditReport (report-trust), so feed reportToCsv a row
+  // directly — the signed-number rule is the CSV escaper's own.
+  const r = { rows: [{
+    ledger: 1, at: null, vault: "=2+5+cmd|' /C calc'!A0",
+    contractId: "CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG",
+    asset: "XLM", kind: "owner", via: null, to: M1,
+    amount: "-1.5", amountStroops: "-15000000", errorCode: null,
+    reasonCode: null, reasonSource: null, detail: "owner m_cap",
+    txHash: "f1", explorer: "https://example.invalid/f1",
+  }] };
   const csv = reportToCsv(r);
   assert.ok(csv.includes("'=2+5"), csv);
   assert.ok(!/(^|,)=2\+5/m.test(csv), csv);
