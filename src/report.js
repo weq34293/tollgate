@@ -24,7 +24,10 @@
 //    balance claim: direct token transfers in are not indexed);
 //  - CSV text cells are spreadsheet-formula-neutralized (a vault
 //    named "=2+5..." must not execute in Excel/Sheets), while
-//    genuinely signed numeric amounts stay numbers;
+//    genuinely signed numeric amounts stay numbers; control/bidi
+//    chars render as visible escapes in CSV/detail/refusals so a
+//    foreign name cannot clear/overwrite or forge rows in the
+//    owner's terminal (structured JSON fields keep raw values);
 //  - a denial whose code was recovered by replaying check_spend
 //    keeps reasonSource:"replay" — state may have moved since the
 //    denial, and the export must not present it as on-chain fact.
@@ -38,6 +41,7 @@ import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { fromStroops, explorerTx, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
 import { loadRegistry } from "./dashboard.js";
+import { termSafe } from "./lint.js";
 
 const amountFields = (amount) => amount == null
   ? { amountStroops: null, amount: null }
@@ -57,8 +61,11 @@ const amountFields = (amount) => amount == null
 // BigInt amounts, cap 0 (cleared sub-budget), null denial amount
 // (refused approve/reject carries no amount).
 const badRecord = (where, what) => {
-  throw new Error(`audit report input malformed: ${where} ${what}; `
-    + "refusing to export false totals — re-index or fix the record");
+  // termSafe: `where` interpolates foreign action/kind strings, and
+  // the refusal lands on the owner's terminal (console.error) — a
+  // crafted action must not clear/overwrite the refusal itself.
+  throw new Error(termSafe(`audit report input malformed: ${where} ${what}; `
+    + "refusing to export false totals — re-index or fix the record"));
 };
 const isRecord = (x) => x != null && typeof x === "object" && !Array.isArray(x);
 // Error echoes are truncated like amount.js showAmount: indexer
@@ -90,13 +97,27 @@ function ledgerOf(rec, where) {
     badRecord(where, `ledger ${show(JSON.stringify(rec.ledger ?? null))} is not a non-negative integer`);
   return rec.ledger;
 }
+// Non-amount numerics the detail text renders as fact (limits tuple,
+// allowlist count, approval id/expiry, attempted merchant count):
+// the indexer emits u32 numbers (id: non-negative safe integer), and
+// a foreign -5 / NaN / "3\nfake" used to export as audit fact.
+function u32Of(value, where, what) {
+  if (!Number.isInteger(value) || value < 0 || value > 4294967295)
+    badRecord(where, `${what} ${show(JSON.stringify(value ?? null))} is not a u32`);
+  return value;
+}
+function idOf(value, where, what) {
+  if (!Number.isSafeInteger(value) || value < 0)
+    badRecord(where, `${what} ${show(JSON.stringify(value ?? null))} is not a non-negative integer id`);
+  return value;
+}
 function limitsOf(limits, where) {
   if (!isRecord(limits)) badRecord(where, "limits is not an object");
   return {
     perTxCap: stroops(limits.perTxCap, `${where} limits.perTxCap`),
     windowLimit: stroops(limits.windowLimit, `${where} limits.windowLimit`),
-    maxTxsPerWindow: limits.maxTxsPerWindow,
-    expiresLedger: limits.expiresLedger,
+    maxTxsPerWindow: u32Of(limits.maxTxsPerWindow, where, "limits.maxTxsPerWindow"),
+    expiresLedger: u32Of(limits.expiresLedger, where, "limits.expiresLedger"),
     approvalThreshold: stroops(limits.approvalThreshold, `${where} limits.approvalThreshold`),
   };
 }
@@ -144,12 +165,15 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
         if (!["requested", "approved", "rejected"].includes(e.action))
           badRecord(where, `unknown approval action ${show(JSON.stringify(e.action ?? null))} at ledger ${e.ledger}`);
         const amt = stroops(e.amount, `${where} approval at ledger ${e.ledger}`);
+        idOf(e.id, `${where} approval at ledger ${e.ledger}`, "approval id");
+        if (e.expiresLedger != null)
+          u32Of(e.expiresLedger, `${where} approval at ledger ${e.ledger}`, "approval expiresLedger");
         approvals[e.action] += 1;
         rows.push({ ...base, ledger: e.ledger, at: e.at ?? null, kind: "approval",
           via: null, to: e.to ?? null, ...amountFields(amt),
           errorCode: null, reasonCode: null, reasonSource: null,
-          detail: `approval ${e.action} #${e.id}`
-            + (e.expiresLedger != null ? ` expiresLedger=${e.expiresLedger}` : ""),
+          detail: termSafe(`approval ${e.action} #${e.id}`
+            + (e.expiresLedger != null ? ` expiresLedger=${e.expiresLedger}` : "")),
           txHash: e.txHash, explorer: explorerTx(e.txHash) });
       } else if (e.kind === "owner") {
         ownerActions += 1;
@@ -178,7 +202,8 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
           + ` maxTxsPerWindow=${limits.maxTxsPerWindow}`
           + ` expiresLedger=${limits.expiresLedger}`
           + ` approvalThresholdStroops=${limits.approvalThreshold}`;
-        if (count != null) detail += ` count=${count}`;
+        if (count != null)
+          detail += ` count=${u32Of(count, `${where} owner ${e.action} at ledger ${e.ledger}`, "count")}`;
         if (e.action === "agent_rot") {
           const oldAgent = e.oldAgent ?? (data ? data[0] : null);
           if (oldAgent) detail += ` ${oldAgent} -> ${e.newAgent ?? ""}`.trimEnd();
@@ -190,7 +215,9 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
           via: null, to: e.merchant ?? e.newAgent ?? null,
           ...amountFields(money ?? null),
           errorCode: null, reasonCode: null, reasonSource: null,
-          detail,
+          // detail interpolates foreign action/agent strings:
+          // termSafe at construction like lint/diff text sinks.
+          detail: termSafe(detail),
           txHash: e.txHash, explorer: explorerTx(e.txHash) });
       } else if (e.kind === "revoked") {
         rows.push({ ...base, ledger: e.ledger, at: e.at ?? null, kind: "revoked",
@@ -221,7 +248,7 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
           + (d.reason?.code ?? "no typed contract error");
         if (d.cap != null) adminDetail += ` capStroops=${stroops(d.cap, `${where} denial cap at ledger ${d.ledger}`)}`;
         if (d.merchantCount != null) {
-          adminDetail += ` count=${d.merchantCount}`;
+          adminDetail += ` count=${u32Of(d.merchantCount, `${where} denial at ledger ${d.ledger}`, "merchantCount")}`;
         }
         if (d.limits) {
           const dl = limitsOf(d.limits, `${where} denial limits at ledger ${d.ledger}`);
@@ -232,6 +259,9 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
             + ` approvalThresholdStroops=${dl.approvalThreshold}`;
         }
       }
+      if ((d.via === "approve_spend" || d.via === "reject_spend")
+          && d.requestId != null)
+        idOf(d.requestId, `${where} denial at ledger ${d.ledger}`, "requestId");
       rows.push({ ...base, ledger: d.ledger, at: d.at ?? null, kind: "denied",
         // via: "spend" | "request_spend" | "approve_spend" |
         // "reject_spend" | an owner admin method; null = indexed
@@ -246,13 +276,13 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
         errorCode: d.errorCode ?? null,
         reasonCode: d.reason?.code ?? null,
         reasonSource: d.reasonSource ?? null,
-        detail: adminDetail ?? (d.via === "request_spend"
+        detail: termSafe(adminDetail ?? (d.via === "request_spend"
           ? `approval request denied: ${d.reason?.code ?? "denied"}`
           : d.via === "approve_spend"
             ? `owner approval #${d.requestId ?? "?"} denied: ${d.reason?.code ?? "denied"}`
             : d.via === "reject_spend"
               ? `owner rejection #${d.requestId ?? "?"} denied: ${d.reason?.code ?? "denied"}`
-            : (d.reason?.code ?? "denied")),
+            : (d.reason?.code ?? "denied"))),
         txHash: d.txHash, explorer: explorerTx(d.txHash) });
     }
 
@@ -301,18 +331,40 @@ const CSV_COLUMNS = ["ledger", "at", "vault", "contractId", "asset", "kind",
 
 /** RFC 4180 CSV: CRLF rows, fields quoted when they need it. */
 export function reportToCsv(report) {
-  const esc = (x) => {
-    let s = x == null ? "" : String(x);
+  if (!isRecord(report) || !Array.isArray(report.rows))
+    throw new Error("audit report CSV: report.rows is not an array; "
+      + "refusing to export a malformed report");
+  const esc = (x, col) => {
+    if (x == null) return "";
+    if (typeof x !== "string" && typeof x !== "bigint"
+        && !(typeof x === "number" && Number.isFinite(x)))
+      throw new Error(`audit report CSV: cell ${col} is not a `
+        + "string/number; refusing to render it as audit fact");
+    // Terminal/format injection: CSV is cat-ed and opened in sheets,
+    // so control chars (ANSI ESC, CR overwrite, newline row-forge,
+    // bell/backspace) and bidi/zero-width format chars in foreign
+    // names render as visible escapes, never raw. Honest printable
+    // and unicode text passes byte-identical.
+    let s = termSafe(String(x)).replace(
+      /[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g,
+      (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
     // Spreadsheet formula injection: a text cell starting (after
-    // blanks some sheets trim) with = + - @ | % would execute on
-    // open. Prefix a quote to force text — but a plain signed
-    // number (a negative amount) must stay numeric.
+    // blanks some sheets trim — space and unicode spaces; control
+    // leaders are already visible escapes above) with = + - @ | %
+    // would execute on open. Prefix a quote to force text — but a
+    // plain signed number (a negative amount) must stay numeric.
     if (typeof x === "string" && !/^-?\d+(\.\d+)?$/.test(s)
-        && /^[ \t]*[=+\-@|%]/.test(s)) s = `'${s}`;
+        && /^[ \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]*[=+\-@|%]/.test(s))
+      s = `'${s}`;
     return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
   };
   return [CSV_COLUMNS.join(","),
-    ...report.rows.map((r) => CSV_COLUMNS.map((c) => esc(r[c])).join(",")),
+    ...report.rows.map((r, i) => {
+      if (!isRecord(r))
+        throw new Error(`audit report CSV: rows[${i}] is not an object; `
+          + "refusing to export a malformed report");
+      return CSV_COLUMNS.map((c) => esc(r[c], c)).join(",");
+    }),
   ].join("\r\n") + "\r\n";
 }
 
