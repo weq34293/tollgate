@@ -29,7 +29,7 @@
 // merchant address that passes a shape check would deploy fine and
 // then deny every spend #8, or worse, allowlist a stranger.
 import { readFileSync } from "node:fs";
-import { parseStroops } from "./amount.js";
+import { parseStroops, fromStroops } from "./amount.js";
 import { pathToFileURL } from "node:url";
 
 const U32_MAX = 4294967295;
@@ -112,13 +112,17 @@ export const showValue = (v) => {
   catch { return String(v); }
 };
 
-export const fmtStroops = (stroops) => {
-  const v = BigInt(stroops);
-  const sign = v < 0n ? "-" : "";
-  const a = v < 0n ? -v : v;
-  const frac = (a % 10_000_000n).toString().padStart(7, "0").replace(/0+$/, "");
-  return sign + (a / 10_000_000n).toString() + (frac ? `.${frac}` : "");
-};
+// Stroops -> XLM decimal, through amount.js fromStroops — the one
+// exact conversion. This was a bare BigInt() duplicate: type-
+// confused state (hex string per_tx_cap, bool/vec/""/valueOf
+// amounts) was silently reinterpreted into a real cap/limit/
+// balance in policyFromState, linting clean, and a 1M-digit string
+// allocated and rendered ~1 MB into the fleet page. fromStroops
+// accepts only bigint / integer number / signed digit string
+// within the 128-digit magnitude bound and refuses the rest named;
+// honest 0, negative (budget-left past a lowered limit) and the
+// i128 edges format exact, as before.
+export const fmtStroops = (stroops) => fromStroops(stroops);
 
 /**
  * policy: same shape as simulate() — { perTxCap, windowLimit,
@@ -348,7 +352,12 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
   // Velocity vs budget: maxTxs x perTxCap is the real per-window
   // ceiling when it undercuts windowLimit.
   let ceiling = limit;
-  if (Number.isInteger(maxTxs) && maxTxs > 0 && cap != null && limit != null) {
+  // u32 bound included: a giant maxTxsPerWindow (already a
+  // MAX_TXS_INVALID error above) must not derive a giant velocity
+  // ceiling that fmtStroops then refuses out-of-range — lint
+  // findings fail closed, they never throw.
+  if (Number.isInteger(maxTxs) && maxTxs > 0 && maxTxs <= U32_MAX
+      && cap != null && limit != null) {
     const velocityCeiling = BigInt(maxTxs) * cap;
     if (velocityCeiling < limit) {
       ceiling = velocityCeiling;

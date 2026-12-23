@@ -256,12 +256,31 @@ export function policyFromState(v) {
  * must never 500 the whole fleet page, truthy-coerce a junk
  * kill-switch value into PAUSED/REVOKED, or total as lint-clean.
  */
+// Strict stroops shape for untrusted state amounts. Bare BigInt()
+// silently reinterpreted hex-string/bool/vec effective_spent,
+// budgetRemaining, merchant-window and pending amounts as real
+// money — not-malformed, ACTIVE, fake window percent — and a
+// 1M-digit string allocated ~0.6 s per check. Non-bigint shapes
+// validate through fromStroops (integer number / signed digit
+// string, 128-digit bound before allocation), so the BigInt()
+// below only ever sees an already-validated shape. A bigint is
+// already allocated by the caller and stays magnitude-unbounded
+// here: huge effective_spent is deliberate clamp rendering
+// (percent label caps, bar clamps, amt() labels past-bound
+// magnitudes), and negative effective_spent/budget-left after a
+// limit cut render exact, as before.
+const stroopsValue = (x) => {
+  if (typeof x === "bigint") return x;
+  fromStroops(x);
+  return BigInt(typeof x === "string" ? x.trim() : x);
+};
+
 export function stateMalformed(v) {
   if (!v?.state) return false;
   if (!policyFromState(v)) return true;
   try {
     const w = v.state.window;
-    BigInt(w.effective_spent ?? w.spent);
+    stroopsValue(w.effective_spent ?? w.spent);
     // Counts are chain u32s: a string/NaN/negative/fractional/
     // beyond-u32 tx_count or max_txs_per_window is malformed state,
     // never rendered raw ("-5/20", "1.5 txs", script payload).
@@ -270,15 +289,15 @@ export function stateMalformed(v) {
     if (!u32(w.tx_count)) return true;
     const maxTxs = v.state.policy?.max_txs_per_window;
     if (maxTxs != null && !u32(maxTxs)) return true;
-    BigInt(v.budgetRemaining);
+    stroopsValue(v.budgetRemaining);
     const windows = v.state.merchantWindows ?? {};
     if (typeof windows !== "object" || Array.isArray(windows)) return true;
     for (const mw of Object.values(windows))
-      if (mw?.effective_spent != null) BigInt(mw.effective_spent);
+      if (mw?.effective_spent != null) stroopsValue(mw.effective_spent);
     const pending = v.state.pending ?? [];
     if (!Array.isArray(pending)) return true;
     for (const r of pending) {
-      BigInt(r.amount);
+      stroopsValue(r.amount);
       if (typeof r.to !== "string") return true;
       for (const f of ["id", "expiresLedger"])
         if (!((typeof r[f] === "number" && Number.isSafeInteger(r[f])
@@ -476,8 +495,9 @@ function vaultCard(v) {
   // Percentage in BigInt: Number(huge spent) is Infinity, which
   // rendered "(Infinity%)"; label caps at >1000000, bar clamps 0-100
   // (negative spent after a limit cut must not emit width:-50%).
-  const pctBig = p && BigInt(p.window_limit) > 0n
-    ? BigInt(w.effective_spent ?? w.spent) * 100n / BigInt(p.window_limit) : 0n;
+  const pctBig = p && stroopsValue(p.window_limit) > 0n
+    ? stroopsValue(w.effective_spent ?? w.spent) * 100n
+      / stroopsValue(p.window_limit) : 0n;
   const pct = pctBig > 1000000n ? ">1000000" : String(pctBig);
   const barPct = pctBig > 100n ? 100 : pctBig < 0n ? 0 : Number(pctBig);
   const status = malformed ? "⚠️ STATE MALFORMED"
@@ -522,7 +542,7 @@ function vaultCard(v) {
   const pending = malformed ? [] : (v.state?.pending ?? []).map((r) =>
     `⏳ pending approval #${count(r.id)}: <b>${amt(r.amount, v.asset)}</b> → ${short(r.to)} (expires ledger ${count(r.expiresLedger)})`);
   const subBudgets = malformed ? [] : Object.entries(v.state?.merchantCaps ?? {})
-    .filter(([, cap]) => BigInt(cap) > 0n)
+    .filter(([, cap]) => stroopsValue(cap) > 0n)
     .map(([merchant, cap]) => {
       const used = v.state.merchantWindows?.[merchant]?.effective_spent ?? 0n;
       return `merchant sub-budget ${short(merchant)}: <b>${amt(used, v.asset)} / ${amt(cap, v.asset)}</b>`;
@@ -534,7 +554,7 @@ function vaultCard(v) {
     (${pct}%) · budget left <b>${amt(v.budgetRemaining, v.asset)}</b> · vault balance <b>${amt(v.state.balance, v.asset)}</b>
     · allowlist ${count(v.state.allowlist.length)} merchant(s) · txs this window ${count(w.tx_count)}${p.max_txs_per_window ? `/${count(p.max_txs_per_window)}` : ""}</p>
   <div class=bar><div style="width:${barPct}%"></div></div>
-  ${p.approval_threshold > 0n ? `<p>human approval above <b>${amt(p.approval_threshold, v.asset)}</b> — small spends automatic, large spends queue for the owner</p>` : ""}
+  ${stroopsValue(p.approval_threshold ?? 0n) > 0n ? `<p>human approval above <b>${amt(p.approval_threshold, v.asset)}</b> — small spends automatic, large spends queue for the owner</p>` : ""}
   ${pending.length ? `<p>${pending.join("<br>")}</p>` : ""}
   ${subBudgets.length ? `<p>${subBudgets.join(" · ")}</p>` : ""}` : malformed
     ? `<p>state malformed — live policy could not be validated; caps, balance and kill-switch status are not shown rather than guessed</p>`
