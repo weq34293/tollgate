@@ -69,6 +69,30 @@ const idField = (v) => (typeof v === "bigint" && v >= 0n
 const tupleField = (v, min, field) => (Array.isArray(v) && v.length >= min
   ? v : malformedEvent(field));
 
+// Same strict shapes for denial envelopes (decodeFailedSpend):
+// once the tx is recognized as a refused call to this vault, a
+// type-confused arg (hex string/bool/vec/symbol/u32 amount,
+// rounded approval id, non-address payee, negative or past-i128
+// amount) must refuse named — bare BigInt()/Number() reinterpreted
+// it into a real denial, and where BigInt() threw the catch-all
+// returned null so the refusal vanished while coverage still read
+// complete. fetchDenials turns the throw into incomplete coverage.
+const malformedDenial = (field) => {
+  throw new Error(`malformed denial: ${field} has the wrong shape`);
+};
+const denialAmount = (v, field) => (typeof v === "bigint"
+  && v >= 0n && v <= I128_MAX ? v : malformedDenial(field));
+const denialU32 = (v, field) => (typeof v === "number"
+  && Number.isSafeInteger(v) && v >= 0 && v <= 4294967295
+  ? v : malformedDenial(field));
+const denialId = (v) => (typeof v === "bigint" && v >= 0n
+  && v <= BigInt(Number.MAX_SAFE_INTEGER)
+  ? Number(v) : malformedDenial("request id"));
+const denialAddress = (v, field) => (typeof v === "string"
+  && (StellarSdk.StrKey.isValidEd25519PublicKey(v)
+    || StellarSdk.StrKey.isValidContract(v))
+  ? v : malformedDenial(field));
+
 export function decodeEvent(ev) {
   const native = (v) => StellarSdk.scValToNative(
     typeof v === "string" ? StellarSdk.xdr.ScVal.fromXDR(v, "base64") : v);
@@ -322,63 +346,76 @@ export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000,
  *  count, attempted limits tuple, new agent); to stays null —
  *  none of these is a payment to a payee. */
 export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
+  let tx;
   try {
-    const tx = StellarSdk.TransactionBuilder.fromXDR(envelopeXdr, StellarSdk.Networks.TESTNET);
-    for (const op of tx.operations ?? []) {
-      const invoke = op.func?.invokeContract;
-      if (op.type !== "invokeHostFunction" || !invoke) continue;
-      const cid = StellarSdk.StrKey.encodeContract(
+    tx = StellarSdk.TransactionBuilder.fromXDR(envelopeXdr, StellarSdk.Networks.TESTNET);
+  } catch { return null; /* unparseable envelope: not attributable */ }
+  for (const op of tx.operations ?? []) {
+    const invoke = op.func?.invokeContract;
+    if (op.type !== "invokeHostFunction" || !invoke) continue;
+    let cid, via;
+    try {
+      cid = StellarSdk.StrKey.encodeContract(
         Buffer.from(invoke.contractAddress.contractId.value));
-      if (cid !== contractId) continue;
-      const via = Buffer.from(invoke.functionName.bytes).toString();
-      const isAdmin = OWNER_ADMIN_METHODS.has(via);
-      if (!isAdmin && via !== "spend" && via !== "request_spend"
-        && via !== "approve_spend" && via !== "reject_spend") continue;
-      const m = String(resultXdr ?? "").match(/Error\(Contract, #(\d+)\)/);
-      const errorCode = m ? Number(m[1]) : null;
-      const args = invoke.args.map((a) => StellarSdk.scValToNative(a));
-      if (via === "approve_spend" || via === "reject_spend") {
-        return {
-          kind: "denied", via, contractId, to: null, amount: null,
-          requestId: Number(args[0]), errorCode,
-        };
-      }
-      if (isAdmin) {
-        const base = { kind: "denied", via, contractId, to: null,
-          amount: null, errorCode };
-        if (via === "deposit" || via === "withdraw") {
-          return { ...base, amount: BigInt(args[0]) };
-        }
-        if (via === "add_merchant" || via === "remove_merchant") {
-          return { ...base, merchant: args[0] };
-        }
-        if (via === "set_merchant_cap") {
-          return { ...base, merchant: args[0], cap: BigInt(args[1]) };
-        }
-        if (via === "set_allowlist") {
-          return { ...base,
-            merchantCount: Array.isArray(args[0]) ? args[0].length : null };
-        }
-        if (via === "update_limits") {
-          return { ...base, limits: {
-            perTxCap: BigInt(args[0]), windowLimit: BigInt(args[1]),
-            maxTxsPerWindow: Number(args[2]),
-            expiresLedger: Number(args[3]),
-            approvalThreshold: BigInt(args[4]),
-          } };
-        }
-        if (via === "rotate_agent") {
-          return { ...base, newAgent: args[0] };
-        }
-        return base; // pause / unpause / revoke: no args to show
-      }
-      const [to, amount] = args;
+      via = Buffer.from(invoke.functionName.bytes).toString();
+    } catch { continue; /* not a recognizable contract invoke */ }
+    if (cid !== contractId) continue;
+    const isAdmin = OWNER_ADMIN_METHODS.has(via);
+    if (!isAdmin && via !== "spend" && via !== "request_spend"
+      && via !== "approve_spend" && via !== "reject_spend") continue;
+    // Recognized refusal of this vault from here on: malformed args
+    // throw named (malformedDenial), never a silent null.
+    const m = String(resultXdr ?? "").match(/Error\(Contract, #(\d+)\)/);
+    const errorCode = m ? Number(m[1]) : null;
+    let args;
+    try {
+      args = invoke.args.map((a) => StellarSdk.scValToNative(a));
+    } catch { malformedDenial("args"); }
+    if (via === "approve_spend" || via === "reject_spend") {
       return {
-        kind: "denied", via, contractId, to, amount: BigInt(amount),
-        errorCode,
+        kind: "denied", via, contractId, to: null, amount: null,
+        requestId: denialId(args[0]), errorCode,
       };
     }
-  } catch { /* not a spend tx */ }
+    if (isAdmin) {
+      const base = { kind: "denied", via, contractId, to: null,
+        amount: null, errorCode };
+      if (via === "deposit" || via === "withdraw") {
+        return { ...base, amount: denialAmount(args[0], "amount") };
+      }
+      if (via === "add_merchant" || via === "remove_merchant") {
+        return { ...base, merchant: denialAddress(args[0], "merchant") };
+      }
+      if (via === "set_merchant_cap") {
+        return { ...base, merchant: denialAddress(args[0], "merchant"),
+          cap: denialAmount(args[1], "cap") };
+      }
+      if (via === "set_allowlist") {
+        if (!Array.isArray(args[0])) malformedDenial("allowlist");
+        for (const entry of args[0]) denialAddress(entry, "allowlist");
+        return { ...base, merchantCount: args[0].length };
+      }
+      if (via === "update_limits") {
+        return { ...base, limits: {
+          perTxCap: denialAmount(args[0], "perTxCap"),
+          windowLimit: denialAmount(args[1], "windowLimit"),
+          maxTxsPerWindow: denialU32(args[2], "maxTxsPerWindow"),
+          expiresLedger: denialU32(args[3], "expiresLedger"),
+          approvalThreshold: denialAmount(args[4], "approvalThreshold"),
+        } };
+      }
+      if (via === "rotate_agent") {
+        return { ...base, newAgent: denialAddress(args[0], "new agent") };
+      }
+      return base; // pause / unpause / revoke: no args to show
+    }
+    return {
+      kind: "denied", via, contractId,
+      to: denialAddress(args[0], "to"),
+      amount: denialAmount(args[1], "amount"),
+      errorCode,
+    };
+  }
   return null;
 }
 
@@ -465,8 +502,20 @@ export async function fetchDenials({ agent, owner, contractId }, checkSpend,
   const denials = [];
   for (const rec of records) {
     if (rec.successful) continue;
-    const decoded = decodeFailedSpend(
-      { envelopeXdr: rec.envelope_xdr, resultXdr: rec.result_xdr }, contractId);
+    let decoded;
+    try {
+      decoded = decodeFailedSpend(
+        { envelopeXdr: rec.envelope_xdr, resultXdr: rec.result_xdr }, contractId);
+    } catch (e) {
+      // Recognized refusal with type-confused args: the record is
+      // not dropped silently — coverage goes incomplete, named.
+      coverage.malformedDenials = (coverage.malformedDenials ?? 0) + 1;
+      coverage.complete = false;
+      coverage.error = [coverage.error,
+        `${e?.message ?? e} (tx ${rec.hash ?? "unknown"})`]
+        .filter(Boolean).join("; ");
+      continue;
+    }
     if (!decoded) continue;
     let errorCode = decoded.errorCode;
     let reasonSource = errorCode ? "diagnostic" : null;
