@@ -91,3 +91,47 @@ test("x402-merchant demo: merchant handler errors answer structured, not crash",
   assert.match(src, /catch \(e\) \{[^}]*send\(502/s);
   assert.match(src, /merchant verification failed/);
 });
+
+test("x402-merchant demo: responses carry nosniff/CSP/no-store + charset", () => {
+  const src = readFileSync(new URL("../demo/x402-merchant.js", import.meta.url), "utf8");
+  // Probe (HEAD 77715ee handler, stubbed balance/RPC): every
+  // answer was bare application/json — no nosniff/CSP/no-store/
+  // no-referrer/charset — while the 200 reflects the caller's
+  // x-payment-tx verbatim (paidTx: "<script>…") and the 502
+  // reflects the verification error. Same口径 as the dashboard:
+  // pin the type, forbid script/framing, keep quotes/deliveries
+  // out of shared caches.
+  assert.match(src, /"content-type": "application\/json; charset=utf-8"/);
+  assert.match(src, /"x-content-type-options": "nosniff"/);
+  assert.match(src, /"content-security-policy":\s*"default-src 'none'; frame-ancestors 'none'"/);
+  assert.match(src, /"cache-control": "no-store"/);
+  assert.match(src, /"referrer-policy": "no-referrer"/);
+});
+
+test("x402-merchant demo: only GET quotes/redeems, other methods 405 before mutation", () => {
+  const src = readFileSync(new URL("../demo/x402-merchant.js", import.meta.url), "utf8");
+  // Probe: POST/PUT/DELETE/PATCH/OPTIONS /data all set
+  // quoteBalance (402) and DELETE with a proof redeemed it
+  // (200, hash burned) — the documented GET-only resource
+  // mutated single-use state on any method, no Allow header.
+  const gateAt = src.indexOf('req.method !== "GET"');
+  assert.ok(gateAt !== -1, "no GET-only method gate");
+  assert.match(src, /send\(405, \{ error: "method not allowed[^"]*" \},\s*\{ allow: "GET" \}\)/);
+  // Gate precedes every state mutation: quote snapshot + redeem.
+  for (const mut of ["quoteBalance = await merchantBalance()",
+                     "redeemedTx.add(txHash)"])
+    assert.ok(gateAt < src.indexOf(mut), `method gate must precede ${mut}`);
+});
+
+test("x402-merchant demo: loopback bind, honest GET flow stays", () => {
+  const src = readFileSync(new URL("../demo/x402-merchant.js", import.meta.url), "utf8");
+  // Probe: listen(0) bound "::" (every interface) — the payment
+  // endpoint was LAN-reachable while the client only ever talks
+  // to localhost. Buyer-quickstart already binds 127.0.0.1.
+  assert.match(src, /server\.listen\(0, "127\.0\.0\.1", r\)/);
+  assert.ok(!/server\.listen\(0, r\)/.test(src), "still binds all interfaces");
+  // Honest flow unchanged: GET /data quotes 402, proof retry 200.
+  assert.match(src, /if \(req\.url !== "\/data"\) return send\(404/);
+  assert.match(src, /send\(402, \{\s*error: "payment required"/);
+  assert.match(src, /send\(200, \{ data: "premium agent dataset"/);
+});

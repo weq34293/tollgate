@@ -56,8 +56,21 @@ async function merchantBalance() {
 let quoteBalance = null;
 const redeemedTx = new Set(); // single-use payment proofs
 const server = createServer(async (req, res) => {
-  const send = (code, obj) => {
-    res.writeHead(code, { "content-type": "application/json" });
+  // Same response口径 as the dashboard: the 200 reflects the
+  // caller's x-payment-tx verbatim and the 502 reflects the
+  // verification error, so pin the declared type (nosniff +
+  // charset, never sniffed as HTML), forbid script/framing, and
+  // keep quotes/deliveries out of shared caches.
+  const send = (code, obj, extra = {}) => {
+    res.writeHead(code, {
+      "content-type": "application/json; charset=utf-8",
+      "x-content-type-options": "nosniff",
+      "content-security-policy":
+        "default-src 'none'; frame-ancestors 'none'",
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      ...extra,
+    });
     res.end(JSON.stringify(obj));
   };
   // A verification read (RPC/Horizon) throwing inside this async
@@ -67,6 +80,12 @@ const server = createServer(async (req, res) => {
   // (PAID_UNDELIVERED) and reconcile by hash; the proof is not
   // marked redeemed on this path, so the same hash can retry.
   try {
+  // GET-only resource: quoting snapshots quoteBalance and a proof
+  // burns the single-use hash, so no other method may reach
+  // either mutation (probe: DELETE redeemed, POST re-quoted).
+  if (req.method !== "GET")
+    return send(405, { error: "method not allowed: GET /data only" },
+      { allow: "GET" });
   if (req.url !== "/data") return send(404, { error: "not found" });
   const txHash = req.headers["x-payment-tx"];
   if (!txHash) {
@@ -91,7 +110,10 @@ const server = createServer(async (req, res) => {
   return send(200, { data: "premium agent dataset", paidTx: txHash, explorer: explorerTx(txHash) });
   } catch (e) { return send(502, { error: `merchant verification failed: ${e.message}` }); }
 });
-await new Promise((r) => server.listen(0, r));
+// Loopback only (as buyer-quickstart): listen(0) alone binds
+// every interface, exposing the payment endpoint to the LAN
+// while the agent only ever talks to localhost.
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const base = `http://localhost:${server.address().port}`;
 
 const vault = new VaultClient({
