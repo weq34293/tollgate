@@ -319,7 +319,7 @@ export declare function diffPolicies(
   ceiling: {
     oldStroops: string; newStroops: string;
     oldXlm: string; newXlm: string;
-    ratio: number | null; perLedgerRatio: number;
+    ratio: number | null; perLedgerRatio: number | null;
   } | null;
   verdict: {
     level: string;

@@ -251,3 +251,33 @@ test("diff: kill-switch state is assessed, not unknown-neutral", () => {
   assert.equal(bad.verdict.level, "invalid");
   assert.match(bad.errors.join(" "), /paused must be a boolean/);
 });
+
+test("diff: zero-ceiling ratios are null/1, never Infinity/NaN", () => {
+  // Old ceiling 0 (paused / empty allowlist) -> positive: the increase
+  // is unbounded, so both ratios are null (ratio already was;
+  // perLedgerRatio was Infinity, which JSON silently rewrote to null
+  // while the CLI/preview printed "Infinityx"/"nullx"). Both zero is
+  // no change: 1, not NaN.
+  const lifted = diffPolicies({ ...base, paused: true }, base);
+  assert.equal(lifted.ok, true);
+  assert.equal(lifted.ceiling.oldStroops, "0");
+  assert.equal(lifted.ceiling.ratio, null);
+  assert.equal(lifted.ceiling.perLedgerRatio, null);
+  assert.deepEqual(JSON.parse(JSON.stringify(lifted.ceiling)),
+    lifted.ceiling); // wire form identical to in-memory form
+  assert.doesNotMatch(lifted.verdict.summary, /Infinity|NaN|nullx/);
+  const bothZero = diffPolicies({ ...base, paused: true },
+    { ...base, paused: true, windowLedgers: 8640 });
+  assert.equal(bothZero.ceiling.ratio, 1);
+  assert.equal(bothZero.ceiling.perLedgerRatio, 1);
+  // CLI human output names the unbounded increase, no nullx/Infinityx.
+  const dir = mkdtempSync(join(tmpdir(), "tollgate-diff-zero-"));
+  const oldF = join(dir, "old.json"), newF = join(dir, "new.json");
+  writeFileSync(oldF, JSON.stringify({ ...base, paused: true }));
+  writeFileSync(newF, JSON.stringify(base));
+  const human = spawnSync(process.execPath, ["src/diff.js", oldF, newF],
+    { encoding: "utf8" });
+  assert.equal(human.status, 0, human.stderr);
+  assert.doesNotMatch(human.stdout, /Infinity|NaN|nullx/);
+  assert.match(human.stdout, /unbounded/);
+});

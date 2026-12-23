@@ -27,7 +27,7 @@ import { pathToFileURL, fileURLToPath } from "node:url";
 import { indexFleet } from "./indexer.js";
 import { fromStroops, explorerTx, explorerContract, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
 import { lintPolicy, fmtStroops, checkStrKey } from "./lint.js";
-import { diffPolicies } from "./diff.js";
+import { diffPolicies, ceilingRatioText } from "./diff.js";
 
 export const DASHBOARD_USAGE =
   "usage: npm run dashboard -- [--registry <vaults.json>]  " +
@@ -616,7 +616,7 @@ after reviewing them.</p>
     ? "✅ safe without review (no weakening, nothing flagged for manual review)"
     : "⚠️ not safe without review — weakening or unassessed changes present"}</p>
 ${diff.ceiling ? `<p>effective window ceiling ${esc(diff.ceiling.oldXlm)} -&gt; ${esc(diff.ceiling.newXlm)} ${esc(v.asset)}` +
-    ` (${diff.ceiling.ratio}x, per-ledger rate ${diff.ceiling.perLedgerRatio}x)</p>` : ""}
+    ` (${esc(ceilingRatioText(diff.ceiling))})</p>` : ""}
 </div>
 ${errors}${changes || (diff.ok ? "<p>no policy change</p>" : "")}
 <h2>Proposed policy lint</h2>

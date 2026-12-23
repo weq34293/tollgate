@@ -642,3 +642,27 @@ test("dashboard: live paused/revoked state reaches policy + preview", () => {
   // Malformed on-chain shape is state-unavailable, never truthy-coerced.
   assert.equal(policyFromState(vault({ paused: "yes" })), null);
 });
+
+test("dashboard: preview ceiling ratios never render null/Infinity/NaN", () => {
+  // Live vault with empty allowlist (ceiling 0) previewing a merchant
+  // add: ratio is unbounded (null), per-ledger rate likewise — the
+  // page printed "(nullx, per-ledger rate Infinityx)".
+  const r = buildPreview(vault({}, { allowlist: [], merchantCaps: {} }),
+    new URLSearchParams({ allowlist: M }));
+  assert.equal(r.diff.ceiling.oldStroops, "0");
+  const html = renderPreviewPage(r);
+  assert.doesNotMatch(html, /nullx|Infinityx|NaNx/);
+  assert.match(html, /unbounded/);
+  // Paused vault, window change only: both ceilings 0, rate was NaNx.
+  const z = buildPreview(vault({ paused: true }),
+    new URLSearchParams({ windowLedgers: "8640" }));
+  assert.doesNotMatch(renderPreviewPage(z), /nullx|Infinityx|NaNx/);
+  // A foreign/malformed diff object cannot inject markup via ratios:
+  // only finite numbers render, anything else is dropped.
+  const evil = structuredClone(r);
+  evil.diff.ceiling.ratio = "<script>alert(1)</script>";
+  evil.diff.ceiling.perLedgerRatio = "<img src=x onerror=alert(1)>";
+  const evilHtml = renderPreviewPage(evil);
+  assert.ok(!evilHtml.includes("<script>alert(1)</script>"));
+  assert.ok(!evilHtml.includes("<img src=x"));
+});

@@ -122,6 +122,19 @@ const ratio = (oldV, newV) =>
   oldV === 0n ? (newV === 0n ? 1 : null)
     : Math.round(Number(newV * 10000n / oldV)) / 10000;
 
+/** Human ceiling-ratio segment for the CLI and the dashboard
+ *  preview. Only finite numbers render (a foreign/malformed diff
+ *  object cannot inject markup or "nullx"/"Infinityx" through the
+ *  ratio fields); a zero old ceiling is named unbounded instead. */
+export function ceilingRatioText(ceiling) {
+  const parts = [];
+  if (Number.isFinite(ceiling?.ratio)) parts.push(`${ceiling.ratio}x`);
+  if (Number.isFinite(ceiling?.perLedgerRatio))
+    parts.push(`per-ledger rate ${ceiling.perLedgerRatio}x`);
+  return parts.length ? parts.join(", ")
+    : "from a zero ceiling — increase unbounded, no finite ratio";
+}
+
 export function diffPolicies(oldPolicy, newPolicy) {
   const errors = [];
   const o = normalize(oldPolicy, "old", errors);
@@ -314,9 +327,13 @@ export function diffPolicies(oldPolicy, newPolicy) {
     oldStroops: oldCeil.toString(), newStroops: newCeil.toString(),
     oldXlm: fmtStroops(oldCeil), newXlm: fmtStroops(newCeil),
     ratio: ratio(oldCeil, newCeil),
-    perLedgerRatio: Math.round(
-      (Number(newCeil) / n.windowLedgers)
-      / (Number(oldCeil) / o.windowLedgers) * 10000) / 10000,
+    // Per-ledger rate ratio, exact in BigInt via ratio() so a zero
+    // old ceiling (paused / empty allowlist) yields null (unbounded
+    // increase) and both-zero yields 1 — the float form produced
+    // Infinity/NaN, which JSON silently rewrote to null while the
+    // CLI and preview page printed "Infinityx"/"NaNx"/"nullx".
+    perLedgerRatio: ratio(oldCeil * BigInt(n.windowLedgers),
+      newCeil * BigInt(o.windowLedgers)),
   };
 
   const weakening = changes.filter((c) => c.direction === "weakening");
@@ -392,8 +409,7 @@ export async function main(argv = process.argv.slice(2)) {
     for (const c of r.changes)
       console.log(`${c.direction.toUpperCase()} ${c.field}: ${c.detail}`);
     console.log(`effective window ceiling ${r.ceiling.oldXlm} -> ` +
-      `${r.ceiling.newXlm} XLM (${r.ceiling.ratio}x, ` +
-      `per-ledger rate ${r.ceiling.perLedgerRatio}x)`);
+      `${r.ceiling.newXlm} XLM (${ceilingRatioText(r.ceiling)})`);
     console.log(`verdict: ${r.verdict.summary}`);
   }
   if (!r.ok) process.exitCode = 2;
