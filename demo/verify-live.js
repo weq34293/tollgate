@@ -111,23 +111,50 @@ async function horizonTxRecord(txHash, label) {
 // Also verify the latest deploy-testnet.sh vault (demo/vault-deployment.json)
 // when it is not already a fleet member, so a fresh deploy of the current
 // contract code is what judges check — not only the older fleet vaults.
+// Only a genuinely absent file SKIPs (a broken one already FAILed
+// above, no SKIP line after it). A record naming a fleet member
+// must bind to that member: the bare contractId match this replaces
+// neither pushed nor logged anything, so a record pointing at a
+// non-XLM member (filtered out of the fleet loop below) with a
+// drifted agent/merchant exited 0 all-PASS with the latest
+// deployment never checked (probe: USDC member + drifted
+// agent/merchant, zero checks, exit 0).
 {
   let dep = null;
+  let depPresent = false;
   try {
     dep = readOptionalDemoJson(
       new URL("./vault-deployment.json", import.meta.url),
       "demo/vault-deployment.json");
-    if (dep) validateVaultDeployment(dep, "demo/vault-deployment.json",
-      { require: ["contractId", "agent", "merchant"] });
+    if (dep) {
+      depPresent = true;
+      validateVaultDeployment(dep, "demo/vault-deployment.json",
+        { require: ["contractId", "agent", "merchant"] });
+    }
   } catch (e) {
     expect("latest deployment record usable", false, e.message);
     dep = null;
+    depPresent = true;
   }
-  if (!dep) {
-    console.log("SKIP  no usable latest deployment record (demo/vault-deployment.json); fleet only");
-  } else if (!fleet.some((f) => f.contractId === dep.contractId)) {
-    fleet.push({ name: "latest-deployment", contractId: dep.contractId,
-      agent: dep.agent, asset: "XLM", merchant: dep.merchant, checkRevoked: true });
+  if (!depPresent) {
+    console.log("SKIP  no latest deployment record (demo/vault-deployment.json); fleet only");
+  } else if (dep) {
+    const member = fleet.find((f) => f.contractId === dep.contractId);
+    if (!member) {
+      fleet.push({ name: "latest-deployment", contractId: dep.contractId,
+        agent: dep.agent, asset: "XLM", merchant: dep.merchant, checkRevoked: true });
+    } else {
+      const drift = [];
+      if (member.asset !== "XLM")
+        drift.push(`fleet entry ${member.name} asset ${JSON.stringify(member.asset ?? null)} is not XLM, so the fleet dry-runs would skip this vault`);
+      if (member.agent !== dep.agent)
+        drift.push(`agent differs (registry ${member.agent}, deployment record ${dep.agent})`);
+      if ((member.merchant ?? MERCHANT) !== dep.merchant)
+        drift.push(`merchant differs (registry ${member.merchant ?? MERCHANT}, deployment record ${dep.merchant})`);
+      if (drift.length)
+        expect("latest deployment record matches fleet registry", false,
+          `${drift.join("; ")}; fix demo/vaults.json or regenerate demo/vault-deployment.json`);
+    }
   }
 }
 const stranger = StellarSdk.Keypair.random().publicKey();
@@ -165,7 +192,23 @@ async function spendCheck(label, fn) {
   }
 }
 
-for (const v of fleet.filter((f) => f.asset === "XLM")) {
+// Fleet coverage is explicit: the dry-runs are XLM-denominated, so
+// a non-XLM entry (the USDC api-agent) SKIPs visibly by name
+// instead of vanishing from the report, and a registry with no XLM
+// vault at all (empty, or every asset lowercase/junk — asset is not
+// kind-checked by validateFleetRegistry) FAILs named instead of
+// exiting 0 all-PASS with zero vaults verified (probe: all-"xlm"
+// registry and empty registry both printed all-PASS, exit 0).
+const xlmFleet = fleet.filter((f) => f.asset === "XLM");
+for (const v of fleet) {
+  if (v.asset !== "XLM")
+    console.log(`\nSKIP  ${v.name} asset ${JSON.stringify(v.asset ?? null)} — fleet dry-runs are XLM-denominated, this vault is not verified here`);
+}
+if (!xlmFleet.length)
+  expect("fleet has an XLM vault to verify", false,
+    "demo/vaults.json (+ latest deployment) names no XLM vault; refusing all-PASS with no fleet vault checked");
+
+for (const v of xlmFleet) {
   const client = new VaultClient({
     contractId: v.contractId,
     agentKeypair: StellarSdk.Keypair.fromPublicKey(v.agent),
