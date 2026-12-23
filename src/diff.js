@@ -308,15 +308,41 @@ export function diffPolicies(oldPolicy, newPolicy) {
       `${showValue(newPolicy.startLedger ?? null)}: window anchor ` +
       `(simulate-only, not an on-chain guard) — review manually`, 0,
       { needsReview: true });
-  // Unknown fields: JSON-compare, but BigInt/circular values make
-  // JSON.stringify throw — treat uncomparable as changed (review),
-  // never as an uncaught exception or a silent pass.
-  const sameField = (a, b) => {
-    try { return JSON.stringify(a) === JSON.stringify(b); }
-    catch { return false; }
+  // Unknown fields: strict deep-compare, not JSON.stringify — JSON
+  // drops undefined/function/Symbol values and rewrites NaN/Infinity
+  // to null, -0 to 0 and Dates to their ISO string, so a field
+  // appearing or changing only in those shapes compared "same" and
+  // verdicted unchanged + safeWithoutReview. BigInt stays
+  // uncomparable (changed/review, as before); non-plain objects
+  // compare by reference only; circular/deep/throwing-getter values
+  // are changed, never an uncaught exception or a silent pass.
+  const sameField = (a, b, depth = 0, seen = new Map()) => {
+    try {
+      if (typeof a === "bigint" || typeof b === "bigint") return false;
+      if (Object.is(a, b)) return true;
+      if (typeof a !== typeof b || !a || !b || typeof a !== "object")
+        return false;
+      if (depth > 100) return false;
+      if (seen.get(a) === b) return true;
+      seen.set(a, b);
+      const aArr = Array.isArray(a), bArr = Array.isArray(b);
+      if (aArr !== bArr) return false;
+      if (aArr)
+        return a.length === b.length && a.every((v, i) =>
+          (i in a) === (i in b) && sameField(v, b[i], depth + 1, seen));
+      const plain = (v) => {
+        const p = Object.getPrototypeOf(v);
+        return p === Object.prototype || p === null;
+      };
+      if (!plain(a) || !plain(b)) return false;
+      const ka = Object.keys(a), kb = Object.keys(b);
+      return ka.length === kb.length && ka.every((k) =>
+        Object.hasOwn(b, k) && sameField(a[k], b[k], depth + 1, seen));
+    } catch { return false; }
   };
   for (const k of new Set([...Object.keys(oldPolicy), ...Object.keys(newPolicy)]))
-    if (!KNOWN.has(k) && !sameField(oldPolicy[k], newPolicy[k]))
+    if (!KNOWN.has(k) && (Object.hasOwn(oldPolicy, k) !== Object.hasOwn(newPolicy, k)
+        || !sameField(oldPolicy[k], newPolicy[k])))
       add(k, "neutral", `${k} changed (unknown field, not assessed)`, 0,
         { needsReview: true });
 

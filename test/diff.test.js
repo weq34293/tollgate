@@ -214,6 +214,46 @@ test("diff: BigInt / circular unknown fields fail closed, never throw", () => {
   }
 });
 
+test("diff: JSON-invisible unknown-field changes never diff unchanged/safe", () => {
+  // JSON.stringify drops undefined/function/Symbol values and
+  // rewrites NaN/Infinity to null, -0 to 0, Dates to strings: an
+  // unknown field appearing/changing only in those shapes used to
+  // compare "same" and verdict unchanged + safeWithoutReview,
+  // breaking the recorded-so-nothing-changes-silently rule.
+  const fn = () => 1, sym = Symbol("s");
+  for (const [o, n] of [
+    [base, { ...base, x: sym }],
+    [base, { ...base, x: fn }],
+    [base, { ...base, x: undefined }],
+    [{ ...base, x: NaN }, { ...base, x: null }],
+    [{ ...base, x: Infinity }, { ...base, x: null }],
+    [{ ...base, x: -0 }, { ...base, x: 0 }],
+    [{ ...base, x: { a: undefined } }, { ...base, x: {} }],
+    [{ ...base, x: [undefined] }, { ...base, x: [null] }],
+    [{ ...base, x: new Date(0) }, { ...base, x: new Date(0).toISOString() }],
+    [{ ...base, x: Symbol("s") }, { ...base, x: Symbol("s") }],
+  ]) {
+    const r = diffPolicies(o, n);
+    assert.equal(r.ok, true);
+    assert.equal(r.verdict.safeWithoutReview, false);
+    assert.ok(r.changes.some((c) => c.field === "x" && c.needsReview),
+      r.changes.map((c) => c.field).join());
+  }
+  // Honest edges stay exact: identical nested JSON, same symbol /
+  // function reference, and NaN on both sides are unchanged+safe.
+  for (const [o, n] of [
+    [{ ...base, x: { a: [1, "s", null, true] } },
+     { ...base, x: { a: [1, "s", null, true] } }],
+    [{ ...base, x: sym }, { ...base, x: sym }],
+    [{ ...base, x: fn }, { ...base, x: fn }],
+    [{ ...base, x: NaN }, { ...base, x: NaN }],
+  ]) {
+    const r = diffPolicies(o, n);
+    assert.deepEqual(r.changes, []);
+    assert.equal(r.verdict.safeWithoutReview, true);
+  }
+});
+
 test("diff: emptying the allowlist cannot raise the effective ceiling", () => {
   const o = { perTxCap: "10", windowLimit: "100", windowLedgers: 17280,
     allowlist: [M], merchantCaps: { [M]: "10" } };
