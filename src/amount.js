@@ -10,6 +10,23 @@
 export const I128_MIN = -(2n ** 127n);
 export const I128_MAX = 2n ** 127n - 1n;
 
+// Magnitude bound, checked before any BigInt is allocated: amount
+// strings arrive from the agent side of the gate (policy JSON, MCP
+// spend args, dashboard preview), and digit count was unbounded — a
+// 1M-digit integer parsed into a 1M-digit BigInt (~0.6 s, worse than
+// linear), and an exponent cancelling a 1M-digit fraction slipped the
+// old shift guard the same way. 128 significant/result digits is far
+// past the i128 stroop range (39 digits), so amounts merely beyond
+// i128 still parse and the downstream layer names that bound; only
+// absurd magnitudes fail here, named, before allocation. Zero padding
+// is not magnitude and never counts against the bound.
+const MAX_AMOUNT_DIGITS = 128;
+
+// Errors name the amount without echoing it whole: a 1M-char input
+// used to produce a 1M-char message into lint findings/logs/JSON.
+const showAmount = (s) =>
+  s.length <= 48 ? s : `${s.slice(0, 32)}…(${s.length} chars)`;
+
 /** Signed XLM decimal -> stroops BigInt, exact. Accepts exponent
  *  form ("1e-7", how JS prints one stroop as a number), ".5", "1.",
  *  a leading "+", surrounding whitespace, and trailing zeros past
@@ -27,25 +44,40 @@ export function parseStroops(value) {
     throw new Error("amount must be a number or decimal string");
   }
   const m = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(s);
-  if (!m) throw new Error(`amount ${s} is not a valid XLM amount`);
+  if (!m) throw new Error(`amount ${showAmount(s)} is not a valid XLM amount`);
   const intPart = m[2] ?? "";
   const fracPart = m[3] ?? m[4] ?? "";
   const digits = intPart + fracPart;
-  if (/^0*$/.test(digits)) return 0n;
-  // stroops = digits * 10^(exponent - fracDigits + 7)
-  const shift = (m[5] === undefined ? 0 : Number(m[5])) - fracPart.length + 7;
-  if (shift > 10000 || shift < -10000)
-    throw new Error(`amount ${s} is out of range`);
-  let stroops;
-  if (shift >= 0) {
-    stroops = BigInt(digits) * 10n ** BigInt(shift);
-  } else {
-    // Exact only if the digits below stroop precision are all zero.
-    const cut = digits.length + shift;
-    if (cut <= 0 || /[^0]/.test(digits.slice(cut)))
-      throw new Error(`amount ${s} is not representable in stroops (max 7 decimals)`);
-    stroops = BigInt(digits.slice(0, cut));
+  // Significant digits only: strip zero padding (linear scan) so a
+  // padded-but-small amount stays exact and padding cannot smuggle
+  // magnitude past the bound below.
+  let first = 0;
+  while (first < digits.length && digits[first] === "0") first++;
+  if (first === digits.length) return 0n;
+  let last = digits.length - 1;
+  while (digits[last] === "0") last--;
+  const sig = digits.slice(first, last + 1);
+  const trailingZeros = digits.length - 1 - last;
+  // Exponent: an 11+-digit exponent cannot be cancelled by any
+  // in-memory digit count, so it is out of range without ever
+  // materialising it as a float (Number("1e" + "9"*400) is Infinity)
+  // or a BigInt (quadratic on a giant exponent string).
+  let exponent = 0;
+  if (m[5] !== undefined) {
+    const expDigits = m[5].replace(/^[+-]?0*/, "");
+    if (expDigits.length > 10)
+      throw new Error(`amount ${showAmount(s)} is out of range`);
+    exponent = Number(m[5]);
   }
+  // stroops = sig * 10^(exponent - fracDigits + 7 + trailingZeros)
+  const shift = exponent - fracPart.length + 7 + trailingZeros;
+  if (sig.length > MAX_AMOUNT_DIGITS ||
+      sig.length + shift > MAX_AMOUNT_DIGITS || shift < -MAX_AMOUNT_DIGITS)
+    throw new Error(`amount ${showAmount(s)} is out of range`);
+  if (shift < 0)
+    // sig ends in a non-zero digit below stroop precision.
+    throw new Error(`amount ${showAmount(s)} is not representable in stroops (max 7 decimals)`);
+  const stroops = BigInt(sig) * 10n ** BigInt(shift);
   return m[1] === "-" ? -stroops : stroops;
 }
 
@@ -56,9 +88,9 @@ export function parseStroops(value) {
 export function toStroops(amount) {
   const stroops = parseStroops(amount);
   if (stroops < 0n)
-    throw new Error(`amount ${amount} is not a valid XLM amount (must not be negative)`);
+    throw new Error(`amount ${showAmount(String(amount))} is not a valid XLM amount (must not be negative)`);
   if (stroops > I128_MAX)
-    throw new Error(`amount ${amount} exceeds the contract's i128 range`);
+    throw new Error(`amount ${showAmount(String(amount))} exceeds the contract's i128 range`);
   return stroops;
 }
 
