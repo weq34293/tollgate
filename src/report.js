@@ -61,22 +61,33 @@ const badRecord = (where, what) => {
     + "refusing to export false totals — re-index or fix the record");
 };
 const isRecord = (x) => x != null && typeof x === "object" && !Array.isArray(x);
+// Error echoes are truncated like amount.js showAmount: indexer
+// records are untrusted, and a giant junk value used to echo whole
+// (1M chars) into the refusal.
+const show = (s) => s.length <= 48 ? s : `${s.slice(0, 32)}…(${s.length} chars)`;
 function stroops(value, where, { nullable = false } = {}) {
   if (value == null) {
     if (nullable) return null;
     badRecord(where, "amount is missing");
   }
-  let n = null;
-  if (typeof value === "bigint") n = value;
-  else if (typeof value === "string" && /^-?\d+$/.test(value)) n = BigInt(value);
-  else if (typeof value === "number" && Number.isSafeInteger(value)) n = BigInt(value);
-  if (n == null) badRecord(where, `amount ${JSON.stringify(String(value))} is not an integer stroops value`);
-  if (n < 0n) badRecord(where, `amount ${n} stroops is negative`);
+  // Bound before allocating: fromStroops checks the 128-significant-
+  // digit magnitude (and integer shape) before any BigInt exists, so
+  // a giant amount string is refused named instead of first
+  // allocating a giant BigInt (~0.6 s at 1M digits) that the bound
+  // then rejects. Zero padding and i128 edges stay exact.
+  if (typeof value !== "bigint"
+      && !(typeof value === "string" && /^-?\d+$/.test(value))
+      && !(typeof value === "number" && Number.isSafeInteger(value)))
+    badRecord(where, `amount ${show(JSON.stringify(String(value)))} is not an integer stroops value`);
+  try { fromStroops(value); }
+  catch (e) { badRecord(where, `amount ${e.message}`); }
+  const n = BigInt(value);
+  if (n < 0n) badRecord(where, `amount ${show(String(n))} stroops is negative`);
   return n;
 }
 function ledgerOf(rec, where) {
   if (!Number.isInteger(rec.ledger) || rec.ledger < 0)
-    badRecord(where, `ledger ${JSON.stringify(rec.ledger ?? null)} is not a non-negative integer`);
+    badRecord(where, `ledger ${show(JSON.stringify(rec.ledger ?? null))} is not a non-negative integer`);
   return rec.ledger;
 }
 function limitsOf(limits, where) {
@@ -102,7 +113,7 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
 
   for (const [vi, v] of vaults.entries()) {
     if (!isRecord(v)) badRecord(`vaults[${vi}]`, "is not an object");
-    const where = `vault ${JSON.stringify(v.name ?? vi)}`;
+    const where = `vault ${show(JSON.stringify(v.name ?? vi))}`;
     for (const field of ["events", "denials"]) {
       if (v[field] !== undefined && !Array.isArray(v[field]))
         badRecord(where, `${field} is not an array`);
@@ -131,7 +142,7 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
         m.stroops += amt; m.spends += 1;
       } else if (e.kind === "approval") {
         if (!["requested", "approved", "rejected"].includes(e.action))
-          badRecord(where, `unknown approval action ${JSON.stringify(e.action ?? null)} at ledger ${e.ledger}`);
+          badRecord(where, `unknown approval action ${show(JSON.stringify(e.action ?? null))} at ledger ${e.ledger}`);
         const amt = stroops(e.amount, `${where} approval at ledger ${e.ledger}`);
         approvals[e.action] += 1;
         rows.push({ ...base, ledger: e.ledger, at: e.at ?? null, kind: "approval",
@@ -188,7 +199,7 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
           detail: "policy revoked by owner",
           txHash: e.txHash, explorer: explorerTx(e.txHash) });
       } else {
-        badRecord(where, `unknown event kind ${JSON.stringify(e.kind ?? null)} at ledger ${e.ledger}`);
+        badRecord(where, `unknown event kind ${show(JSON.stringify(e.kind ?? null))} at ledger ${e.ledger}`);
       }
     }
     for (const [di, d] of (v.denials ?? []).entries()) {

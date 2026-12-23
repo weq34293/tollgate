@@ -418,8 +418,14 @@ const eventKey = (action, id) => `${action}:${id}`;
 // ---- notification shape ----------------------------------------------
 
 export function buildNotification({ vault, action, id, to, amount, expiresLedger, ledger, txHash, at, source, ledgersRemaining = null }) {
+  // Bound before allocating: amount arrives from indexer/pending
+  // decoding, and BigInt(amount) first meant a giant amount string
+  // allocated a giant BigInt before fromStroops' 128-digit bound
+  // refused it, while junk died as an unnamed SyntaxError echoing
+  // the input. fromStroops validates shape+magnitude (truncated
+  // named errors) before any BigInt exists; padding/i128 stay exact.
+  const amountXlm = fromStroops(amount);
   const amountStroops = BigInt(amount);
-  const amountXlm = fromStroops(amountStroops);
   const cli = (fn) =>
     `stellar contract invoke --id ${vault} --source <owner-key> --network testnet -- ${fn} --id ${id}`;
   return {
