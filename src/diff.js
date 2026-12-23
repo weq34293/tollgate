@@ -35,7 +35,8 @@
 // instead of throwing or, worse, reporting a clean diff.
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { lintPolicy, parseStroops, fmtStroops, showValue } from "./lint.js";
+import { lintPolicy, parseStroops, fmtStroops, showValue, termSafe }
+  from "./lint.js";
 
 const KNOWN = new Set(["perTxCap", "windowLimit", "windowLedgers",
   "maxTxsPerWindow", "approvalThreshold", "allowlist", "merchantCaps",
@@ -123,13 +124,16 @@ const ratio = (oldV, newV) =>
     : Math.round(Number(newV * 10000n / oldV)) / 10000;
 
 /** Human ceiling-ratio segment for the CLI and the dashboard
- *  preview. Only finite numbers render (a foreign/malformed diff
- *  object cannot inject markup or "nullx"/"Infinityx" through the
- *  ratio fields); a zero old ceiling is named unbounded instead. */
+ *  preview. Only finite non-negative numbers render (a foreign/
+ *  malformed diff object cannot inject markup, "nullx"/"Infinityx"
+ *  or an impossible negative ceiling ratio like "-5x" through the
+ *  ratio fields; zero is honest — new ceiling 0); a zero old
+ *  ceiling is named unbounded instead. */
 export function ceilingRatioText(ceiling) {
+  const ok = (v) => Number.isFinite(v) && v >= 0;
   const parts = [];
-  if (Number.isFinite(ceiling?.ratio)) parts.push(`${ceiling.ratio}x`);
-  if (Number.isFinite(ceiling?.perLedgerRatio))
+  if (ok(ceiling?.ratio)) parts.push(`${ceiling.ratio}x`);
+  if (ok(ceiling?.perLedgerRatio))
     parts.push(`per-ledger rate ${ceiling.perLedgerRatio}x`);
   return parts.length ? parts.join(", ")
     : "from a zero ceiling — increase unbounded, no finite ratio";
@@ -147,15 +151,23 @@ export function diffPolicies(oldPolicy, newPolicy) {
         if (f.severity === "error")
           errors.push(`${side} policy lint ${f.code} (${f.field}): ${f.message}`);
   if (!o || !n || errors.length)
-    return { ok: false, errors: [...new Set(errors)], changes: [],
+    return { ok: false,
+      // Errors interpolate policy-derived names (merchantCaps keys);
+      // termSafe so the CLI ERROR lines cannot be forged.
+      errors: [...new Set(errors.map(termSafe))], changes: [],
       ceiling: null,
       verdict: { level: "invalid", safeWithoutReview: false,
         weakening: 0, tightening: 0, neutral: 0, worst: null,
         summary: "invalid policy input — diff not trustworthy, do not apply" } };
 
   const changes = [];
+  // field/detail interpolate policy-derived names (unknown field
+  // names, merchantCaps keys, addresses): termSafe at construction
+  // so CLI lines and the verdict summary (which embeds the worst
+  // detail) cannot carry forged lines or ANSI/CR overwrites.
   const add = (field, direction, detail, score = 0, extra = {}) =>
-    changes.push({ field, direction, detail,
+    changes.push({ field: termSafe(field), direction,
+      detail: termSafe(detail),
       ...(direction === "weakening" ? { score: Math.round(score) } : {}),
       ...extra });
 

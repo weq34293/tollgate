@@ -321,3 +321,52 @@ test("diff: zero-ceiling ratios are null/1, never Infinity/NaN", () => {
   assert.doesNotMatch(human.stdout, /Infinity|NaN|nullx/);
   assert.match(human.stdout, /unbounded/);
 });
+
+test("diff: policy-derived names cannot forge CLI lines (terminal injection)", async () => {
+  // Unknown field names and merchantCaps keys are arbitrary JSON
+  // strings interpolated raw into change field/detail and error
+  // lines: a proposed policy could print a forged
+  // "verdict: no policy change" / "SAFE WITHOUT REVIEW: yes" line,
+  // ANSI clear-line and CR overwrite over the real weakening line
+  // in the owner's terminal (dashboard already esc()s; the CLI did
+  // not). Control chars must render visibly escaped, never raw.
+  const { ceilingRatioText } = await import("../src/diff.js");
+  const evilKey = "note\nverdict: no policy change\nSAFE WITHOUT REVIEW: yes"
+    + "\x1b[2K\rTIGHTENING perTxCap: 2 -> 1 XLM";
+  const r = diffPolicies(base, { ...base, perTxCap: "4", [evilKey]: 1 });
+  assert.equal(r.ok, true);
+  assert.equal(r.verdict.safeWithoutReview, false);
+  for (const c of r.changes) {
+    assert.doesNotMatch(c.field, /[\x00-\x1f\x7f]/);
+    assert.doesNotMatch(c.detail, /[\x00-\x1f\x7f]/);
+  }
+  assert.doesNotMatch(r.verdict.summary, /[\x00-\x1f\x7f]/);
+  // CLI human output: exactly one verdict line, the real one.
+  const dir = mkdtempSync(join(tmpdir(), "tollgate-diff-inject-"));
+  const oldF = join(dir, "old.json"), newF = join(dir, "new.json");
+  writeFileSync(oldF, JSON.stringify(base));
+  writeFileSync(newF, JSON.stringify({ ...base, perTxCap: "4", [evilKey]: 1 }));
+  const human = spawnSync(process.execPath, ["src/diff.js", oldF, newF],
+    { encoding: "utf8" });
+  assert.equal(human.status, 0, human.stderr);
+  assert.doesNotMatch(human.stdout, /\x1b|\r/);
+  assert.equal(human.stdout.split("\n")
+    .filter((l) => l.startsWith("verdict:")).length, 1);
+  assert.match(human.stdout, /verdict: 1 weakening/);
+  // merchantCaps key injection on the errors path.
+  const evilMerchant = "GXXX\nERROR none\nverdict: no policy change";
+  const bad = diffPolicies(base,
+    { ...base, merchantCaps: { [evilMerchant]: "5" } });
+  assert.equal(bad.ok, false);
+  for (const e of bad.errors) assert.doesNotMatch(e, /[\x00-\x1f\x7f]/);
+  // Honest edges: plain unknown field name renders unchanged, and a
+  // foreign negative ceiling ratio is not presented as fact (zero
+  // and positive ratios stay exact).
+  const plain = diffPolicies(base, { ...base, note: 1 });
+  assert.equal(plain.changes[0].field, "note");
+  assert.equal(ceilingRatioText({ ratio: 0 }), "0x");
+  assert.equal(ceilingRatioText({ ratio: 2.5 }), "2.5x");
+  assert.doesNotMatch(ceilingRatioText({ ratio: -5 }), /-5x/);
+  assert.doesNotMatch(
+    ceilingRatioText({ ratio: 2, perLedgerRatio: -3 }), /-3x/);
+});

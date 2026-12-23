@@ -112,6 +112,18 @@ export const showValue = (v) => {
   catch { return String(v); }
 };
 
+// Render a policy-derived string (unknown field name, merchantCaps
+// key, address) into a human line without terminal injection:
+// those strings are arbitrary JSON text, and a raw newline/CR/ANSI
+// ESC interpolated into a CLI line forges verdict lines or clears
+// and overwrites the real one in the owner's terminal (the
+// dashboard esc()s for HTML; text sinks need the same discipline).
+// Control chars render as visible \xNN escapes; honest names and
+// StrKeys are printable and pass through byte-identical.
+export const termSafe = (s) => String(s).replace(
+  /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g,
+  (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
+
 // Stroops -> XLM decimal, through amount.js fromStroops — the one
 // exact conversion. This was a bare BigInt() duplicate: type-
 // confused state (hex string per_tx_cap, bool/vec/""/valueOf
@@ -142,8 +154,12 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
     throw new Error("currentLedger must be a u32 ledger sequence");
 
   const findings = [];
+  // field/message interpolate policy-derived strings (merchantCaps
+  // keys, allowlist entries): termSafe at construction so every
+  // text sink (lint CLI, diff errors, deploy warnings) is safe.
   const add = (severity, code, field, message, fix, onChainError) =>
-    findings.push({ severity, code, field, message, fix,
+    findings.push({ severity, code, field: termSafe(field),
+      message: termSafe(message), fix: termSafe(fix),
       ...(onChainError ? { onChainError } : {}) });
 
   // StrKey check for one address field. `kinds` = kinds the field's

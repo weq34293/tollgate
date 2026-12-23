@@ -297,3 +297,24 @@ test("lint: engaged kill switch warns and zeroes the effective ceiling", () => {
   assert.deepEqual(clean.findings, []);
   assert.notEqual(clean.summary.effectiveWindowCeilingStroops, "0");
 });
+
+test("lint: merchantCaps key cannot forge CLI lines (terminal injection)", () => {
+  // Finding field/message interpolate the raw merchantCaps key:
+  // "merchantCaps.<key>" with a newline forged extra ERROR/verdict
+  // lines in the lint CLI (and in diff errors embedding findings).
+  const evil = "GXXX\nERROR none\nverdict: no policy change\x1b[2K\r";
+  const r = lintPolicy({ perTxCap: "2", windowLimit: "5",
+    windowLedgers: 17280, allowlist: [M],
+    merchantCaps: { [evil]: "1" } });
+  assert.equal(r.ok, false);
+  assert.ok(r.findings.length > 0);
+  for (const f of r.findings) {
+    assert.doesNotMatch(f.field, /[\x00-\x1f\x7f]/);
+    assert.doesNotMatch(f.message, /[\x00-\x1f\x7f]/);
+  }
+  // Honest merchant key renders exactly as before.
+  const honest = lintPolicy({ perTxCap: "2", windowLimit: "5",
+    windowLedgers: 17280, allowlist: [M], merchantCaps: { [M2]: "1" } });
+  assert.ok(honest.findings.some(
+    (f) => f.field === `merchantCaps.${M2}`));
+});
