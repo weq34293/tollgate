@@ -363,8 +363,11 @@ export function buildPreview(v, params) {
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+// short() renders untrusted indexer/registry strings (payee,
+// merchant, agent, contract id): escape the slice — a crafted
+// value must not inject markup through its first/last chars.
 const short = (a) => typeof a === "string" && a
-  ? `${a.slice(0, 6)}…${a.slice(-4)}` : "—";
+  ? esc(`${a.slice(0, 6)}…${a.slice(-4)}`) : "—";
 /** Amounts render through the shared exact parser (amount.js), but
  *  a malformed value from untrusted RPC/Horizon decoding must label
  *  itself instead of throwing the whole fleet page into a 500 —
@@ -374,7 +377,7 @@ const short = (a) => typeof a === "string" && a
  *  Policy/budget amounts keep amt(): budget-left is honestly
  *  negative when window spend passes a lowered limit. */
 const amt = (v, asset) => {
-  try { return `${fromStroops(v)} ${asset}`; }
+  try { return `${fromStroops(v)} ${esc(asset)}`; }
   catch { return `⚠️ amount malformed (${esc(asset)})`; }
 };
 const isNegativeStroops = (v) =>
@@ -451,27 +454,27 @@ function vaultCard(v) {
     || denials.length !== rawDenials.length;
   const rows = [
     ...events.filter((e) => e.kind === "spend").map((e) => ({
-      ledger: e.ledger, html: `✅ spend <b>${rowAmt(e.amount, v.asset)}</b> → ${short(e.to)} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
+      ledger: e.ledger, html: `✅ spend <b>${rowAmt(e.amount, v.asset)}</b> → ${short(e.to)} · <a href="${esc(explorerTx(e.txHash))}">tx</a>` })),
     ...events.filter((e) => e.kind === "owner").map((e) => ({
-      ledger: e.ledger, html: `🛠 owner ${esc(e.action)}${e.merchant ? ` ${short(e.merchant)}` : ""}${e.cap != null ? ` cap ${rowAmt(e.cap, v.asset)}` : ""}${e.amount != null ? ` <b>${rowAmt(e.amount, v.asset)}</b>` : ""}${e.count != null ? ` count ${e.count}` : ""}${e.newAgent ? ` → ${short(e.newAgent)}` : ""} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
+      ledger: e.ledger, html: `🛠 owner ${esc(e.action)}${e.merchant ? ` ${short(e.merchant)}` : ""}${e.cap != null ? ` cap ${rowAmt(e.cap, v.asset)}` : ""}${e.amount != null ? ` <b>${rowAmt(e.amount, v.asset)}</b>` : ""}${e.count != null ? ` count ${esc(e.count)}` : ""}${e.newAgent ? ` → ${short(e.newAgent)}` : ""} · <a href="${esc(explorerTx(e.txHash))}">tx</a>` })),
     ...events.filter((e) => e.kind === "approval").map((e) => ({
-      ledger: e.ledger, html: `${e.action === "requested" ? "🙋" : e.action === "approved" ? "✅" : "🚫"} approval ${esc(e.action)} #${e.id} <b>${rowAmt(e.amount, v.asset)}</b> → ${short(e.to)} · <a href="${explorerTx(e.txHash)}">tx</a>` })),
+      ledger: e.ledger, html: `${e.action === "requested" ? "🙋" : e.action === "approved" ? "✅" : "🚫"} approval ${esc(e.action)} #${esc(e.id)} <b>${rowAmt(e.amount, v.asset)}</b> → ${short(e.to)} · <a href="${esc(explorerTx(e.txHash))}">tx</a>` })),
     ...denials.map((d) => ({
       ledger: d.ledger, html: d.via === "approve_spend" || d.via === "reject_spend"
         // Refused owner approval/rejection: envelope carries only
         // the request id, no amount/payee to render.
-        ? `🚫 denied owner ${d.via === "approve_spend" ? "approval" : "rejection"} #${esc(d.requestId ?? "?")} · ${esc(d.reason?.code ?? "DENIED")} · <a href="${explorerTx(d.txHash)}">tx</a>`
+        ? `🚫 denied owner ${d.via === "approve_spend" ? "approval" : "rejection"} #${esc(d.requestId ?? "?")} · ${esc(d.reason?.code ?? "DENIED")} · <a href="${esc(explorerTx(d.txHash))}">tx</a>`
         : OWNER_ADMIN_METHODS.has(d.via)
           // Refused owner admin tx: show only envelope fields
           // (merchant/cap/attempted amount/count/new agent).
           // pause/unpause/revoke/remove_merchant have no typed
           // contract error — say so instead of inventing a code
           // or rendering a payee that never existed.
-          ? `🚫 denied owner ${esc(d.via)}${d.merchant ? ` ${short(d.merchant)}` : ""}${d.cap != null ? ` cap ${rowAmt(d.cap, v.asset)}` : ""}${d.amount != null ? ` <b>${rowAmt(d.amount, v.asset)}</b>` : ""}${d.merchantCount != null ? ` count ${d.merchantCount}` : ""}${d.newAgent ? ` → ${short(d.newAgent)}` : ""} · ${esc(d.reason?.code ?? "no typed contract error")} · <a href="${explorerTx(d.txHash)}">tx</a>`
-          : `🚫 denied${d.via === "request_spend" ? " approval request" : ""} <b>${rowAmt(d.amount, v.asset)}</b> → ${short(d.to)} · ${esc(d.reason?.code ?? "DENIED")} · <a href="${explorerTx(d.txHash)}">tx</a>` })),
+          ? `🚫 denied owner ${esc(d.via)}${d.merchant ? ` ${short(d.merchant)}` : ""}${d.cap != null ? ` cap ${rowAmt(d.cap, v.asset)}` : ""}${d.amount != null ? ` <b>${rowAmt(d.amount, v.asset)}</b>` : ""}${d.merchantCount != null ? ` count ${esc(d.merchantCount)}` : ""}${d.newAgent ? ` → ${short(d.newAgent)}` : ""} · ${esc(d.reason?.code ?? "no typed contract error")} · <a href="${esc(explorerTx(d.txHash))}">tx</a>`
+          : `🚫 denied${d.via === "request_spend" ? " approval request" : ""} <b>${rowAmt(d.amount, v.asset)}</b> → ${short(d.to)} · ${esc(d.reason?.code ?? "DENIED")} · <a href="${esc(explorerTx(d.txHash))}">tx</a>` })),
   ].sort((a, b) => b.ledger - a.ledger).slice(0, 8);
   const pending = malformed ? [] : (v.state?.pending ?? []).map((r) =>
-    `⏳ pending approval #${r.id}: <b>${amt(r.amount, v.asset)}</b> → ${short(r.to)} (expires ledger ${r.expiresLedger})`);
+    `⏳ pending approval #${esc(r.id)}: <b>${amt(r.amount, v.asset)}</b> → ${short(r.to)} (expires ledger ${esc(r.expiresLedger)})`);
   const subBudgets = malformed ? [] : Object.entries(v.state?.merchantCaps ?? {})
     .filter(([, cap]) => BigInt(cap) > 0n)
     .map(([merchant, cap]) => {
@@ -479,8 +482,8 @@ function vaultCard(v) {
       return `merchant sub-budget ${short(merchant)}: <b>${amt(used, v.asset)} / ${amt(cap, v.asset)}</b>`;
     });
   return `<div class=card>
-  <h2>${esc(v.name)} <span class=asset>${v.asset}</span> <span class=status>${status}</span></h2>
-  <p class=mono>vault <a href="${explorerContract(v.contractId)}">${short(v.contractId)}</a> · agent ${short(v.agent)}</p>
+  <h2>${esc(v.name)} <span class=asset>${esc(v.asset)}</span> <span class=status>${status}</span></h2>
+  <p class=mono>vault <a href="${esc(explorerContract(v.contractId))}">${short(v.contractId)}</a> · agent ${short(v.agent)}</p>
   ${p ? `<p>per-tx cap <b>${amt(p.per_tx_cap, v.asset)}</b> · window <b>${amt(w.effective_spent ?? w.spent, v.asset)} / ${amt(p.window_limit, v.asset)}</b>
     (${pct}%) · budget left <b>${amt(v.budgetRemaining, v.asset)}</b> · vault balance <b>${amt(v.state.balance, v.asset)}</b>
     · allowlist ${v.state.allowlist.length} merchant(s) · txs this window ${w.tx_count}${p.max_txs_per_window ? `/${p.max_txs_per_window}` : ""}</p>
@@ -597,9 +600,31 @@ ${findings}
 <p><a href="/">← back to fleet</a></p>`;
 }
 
-const json = (status, value) => ({ status,
-  contentType: "application/json",
-  body: JSON.stringify(value, (k, x) => typeof x === "bigint" ? x.toString() : x, 2) });
+/** Response headers for every dashboard answer. The console is
+ *  unauthenticated and reflects request text (unknown vault id /
+ *  parameter name in 400/404 bodies) plus indexer/registry text on
+ *  the fleet page, so: nosniff pins the declared type (a reflected
+ *  <script> in a text/plain or JSON body must never be sniffed as
+ *  HTML), CSP forbids script execution/framing even if an escape
+ *  is ever missed (inline <style> is the only inline surface),
+ *  no-store keeps balances/policy verdicts out of shared caches,
+ *  and no-referrer keeps preview URLs (proposed policy) from
+ *  leaking to the explorer links. */
+export function dashboardHeaders() {
+  return {
+    "x-content-type-options": "nosniff",
+    "content-security-policy":
+      "default-src 'none'; style-src 'unsafe-inline'; " +
+      "form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "cache-control": "no-store",
+    "referrer-policy": "no-referrer",
+  };
+}
+const respond = (status, contentType, body) => ({ status,
+  contentType: `${contentType}; charset=utf-8`,
+  headers: dashboardHeaders(), body });
+const json = (status, value) => respond(status, "application/json",
+  JSON.stringify(value, (k, x) => typeof x === "bigint" ? x.toString() : x, 2));
 
 /** Parameters the preview routes consume. Anything else refuses
  *  named (400) instead of being silently dropped: the preview is a
@@ -636,27 +661,27 @@ function previewParamError(searchParams) {
 export function routeRequest(urlString, data) {
   const url = new URL(urlString, "http://localhost");
   if (url.pathname === "/")
-    return { status: 200, contentType: "text/html", body: renderFleetPage(data) };
+    return respond(200, "text/html", renderFleetPage(data));
   if (url.pathname === "/api/fleet") return json(200, data);
   if (url.pathname === "/preview" || url.pathname === "/api/preview") {
     const paramError = previewParamError(url.searchParams);
     if (paramError)
       return url.pathname.startsWith("/api/")
         ? json(400, { error: paramError })
-        : { status: 400, contentType: "text/plain", body: paramError };
+        : respond(400, "text/plain", paramError);
     const id = url.searchParams.get("vault");
     const v = data.vaults.find((x) => x.contractId === id || x.name === id);
     const preview = v ? buildPreview(v, url.searchParams) : null;
     if (!preview)
       return url.pathname.startsWith("/api/")
         ? json(404, { error: `unknown or unavailable vault: ${id}` })
-        : { status: 404, contentType: "text/plain",
-            body: `unknown or unavailable vault: ${id}` };
+        : respond(404, "text/plain",
+            `unknown or unavailable vault: ${id}`);
     return url.pathname.startsWith("/api/")
       ? json(200, preview)
-      : { status: 200, contentType: "text/html", body: renderPreviewPage(preview) };
+      : respond(200, "text/html", renderPreviewPage(preview));
   }
-  return { status: 404, contentType: "text/plain", body: "not found" };
+  return respond(404, "text/plain", "not found");
 }
 
 /** Bind config for the dashboard server. The console has no auth
@@ -700,11 +725,13 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   });
   createServer(async (req, res) => {
     try {
-      const { status, contentType, body } = routeRequest(req.url, await fleet());
-      res.writeHead(status, { "content-type": contentType });
+      const { status, contentType, headers, body } =
+        routeRequest(req.url, await fleet());
+      res.writeHead(status, { "content-type": contentType, ...headers });
       res.end(body);
     } catch (e) {
-      res.writeHead(500, { "content-type": "text/plain" });
+      res.writeHead(500, { "content-type": "text/plain; charset=utf-8",
+        ...dashboardHeaders() });
       res.end("indexer error: " + e.message);
     }
   }).listen(port, host, () => {
