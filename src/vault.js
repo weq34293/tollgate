@@ -4,7 +4,7 @@
 // typed error codes — machine-readable, so an agent can self-correct.
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { checkVaultTtl, maintainVaultTtl, SOROBAN_RPC_URL } from "./ttl.js";
-import { toStroops, fromStroops } from "./amount.js";
+import { toStroops, fromStroops, I128_MAX } from "./amount.js";
 import { checkIntent, validateIntentPolicy } from "./intent.js";
 
 export { toStroops, fromStroops } from "./amount.js";
@@ -575,6 +575,44 @@ export async function rejectSpend({ contractId, ownerKeypair, id,
   });
 }
 
+/** Strict shape for a decoded get_pending queue. The contract
+ *  returns Vec<PendingRequest> (id u64, to Address, amount i128,
+ *  requested/expires u32), so scValToNative maps an honest queue
+ *  to bigint / address string / bigint / number / number. A
+ *  malformed or compromised RPC can return type-confused XDR
+ *  instead, and bare Number()/BigInt() silently reinterpreted it
+ *  into a real approval request — amount hex-string/bool/vec as
+ *  stroops, id hex-string/bool as another request's id, an id
+ *  past the safe-integer range rounded, expires bool/vec[] as 0,
+ *  a negative or past-i128 amount, a bool/symbol payee — flowing
+ *  into notify/report/dashboard as fact. Refuse named instead:
+ *  getPending throws, the indexer's fetchVaultState rides its
+ *  existing pendingError partial-coverage path. A u64 in the
+ *  i128 slot stays accepted (bigint, value-exact, in range). */
+export function decodePendingQueue(raw) {
+  const bad = (field) => {
+    throw new Error(`malformed pending: ${field} has the wrong shape`);
+  };
+  if (!Array.isArray(raw)) bad("queue");
+  return raw.map((r) => {
+    if (!r || typeof r !== "object" || Array.isArray(r)) bad("request");
+    if (typeof r.id !== "bigint" || r.id < 0n
+        || r.id > BigInt(Number.MAX_SAFE_INTEGER)) bad("id");
+    if (typeof r.to !== "string"
+        || !(StellarSdk.StrKey.isValidEd25519PublicKey(r.to)
+             || StellarSdk.StrKey.isValidContract(r.to))) bad("to");
+    if (typeof r.amount !== "bigint" || r.amount < 0n
+        || r.amount > I128_MAX) bad("amount");
+    for (const f of ["requested_ledger", "expires_ledger"]) {
+      if (typeof r[f] !== "number" || !Number.isSafeInteger(r[f])
+          || r[f] < 0 || r[f] > U32_MAX) bad(f);
+    }
+    return { id: Number(r.id), to: r.to, amount: r.amount,
+      requestedLedger: r.requested_ledger,
+      expiresLedger: r.expires_ledger };
+  });
+}
+
 /** The owner's review queue via simulation (no signing):
  *  [{id, to, amountStroops, amountXlm, requestedLedger,
  *  expiresLedger}], oldest first. Throws on vaults deployed before
@@ -591,12 +629,11 @@ export async function getPending({ contractId, sourceAccount, rpcUrl, rpcImpl })
   if (StellarSdk.rpc.Api.isSimulationError(sim)) {
     throw new Error(`simulation failed: ${sim.error}`);
   }
-  return StellarSdk.scValToNative(sim.result.retval).map((r) => ({
-    id: Number(r.id), to: r.to,
-    amountStroops: BigInt(r.amount), amountXlm: fromStroops(r.amount),
-    requestedLedger: Number(r.requested_ledger),
-    expiresLedger: Number(r.expires_ledger),
-  }));
+  return decodePendingQueue(StellarSdk.scValToNative(sim.result.retval))
+    .map((r) => ({ id: r.id, to: r.to, amountStroops: r.amount,
+      amountXlm: fromStroops(r.amount),
+      requestedLedger: r.requestedLedger,
+      expiresLedger: r.expiresLedger }));
 }
 
 export class VaultClient {

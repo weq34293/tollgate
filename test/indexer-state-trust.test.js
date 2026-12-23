@@ -38,8 +38,18 @@ function stubRpc(fail = {}) {
       if (fn === "vault_balance") return ok(0);
       if (fn === "get_allowlist") return ok([merchant]);
       if (fn === "get_pending")
-        return ok([{ id: 1, to: merchant, amount: 5,
-          requested_ledger: 10, expires_ledger: 99 }]);
+        // Honest contract shape: id u64 / amount i128 decode to
+        // bigint, ledgers u32 to number (strict pending decoder).
+        return { result: { retval: StellarSdk.xdr.ScVal.scvVec([
+          StellarSdk.xdr.ScVal.scvMap([
+            ["id", StellarSdk.nativeToScVal(1n, { type: "u64" })],
+            ["to", StellarSdk.Address.fromString(merchant).toScVal()],
+            ["amount", StellarSdk.nativeToScVal(5n, { type: "i128" })],
+            ["requested_ledger", StellarSdk.nativeToScVal(10, { type: "u32" })],
+            ["expires_ledger", StellarSdk.nativeToScVal(99, { type: "u32" })],
+          ].map(([k, v]) => new StellarSdk.xdr.ScMapEntry({
+            key: StellarSdk.nativeToScVal(k, { type: "symbol" }), val: v }))),
+        ]) } };
       if (fn === "get_merchant_cap") return ok(50);
       if (fn === "merchant_window_state") return ok({ spent: 0 });
       return ok(0);

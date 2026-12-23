@@ -12,7 +12,7 @@
 // Plus live reads (policy / window / balance / allowlist) via simulation,
 // so the dashboard shows budget remaining as the contract itself sees it.
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { DENY_REASONS, OWNER_ADMIN_METHODS, SOROBAN_RPC, HORIZON_URL, assertHorizonUrl, extractContractErrorCode } from "./vault.js";
+import { DENY_REASONS, OWNER_ADMIN_METHODS, SOROBAN_RPC, HORIZON_URL, assertHorizonUrl, extractContractErrorCode, decodePendingQueue } from "./vault.js";
 
 export { extractContractErrorCode };
 
@@ -576,11 +576,11 @@ export async function fetchVaultState({ contractId, agent, rpcImpl = rpc }) {
   let pending = [];
   let pendingError = null;
   try {
-    pending = (await readCall(contractId, "get_pending", agent, [], rpcImpl)).map((r) => ({
-      id: Number(r.id), to: r.to, amount: BigInt(r.amount),
-      requestedLedger: Number(r.requested_ledger),
-      expiresLedger: Number(r.expires_ledger),
-    }));
+    // Strict pending shape (vault.js decodePendingQueue): a
+    // type-confused queue refuses named into pendingError below,
+    // never Number()/BigInt()-reinterpreted into a real request.
+    pending = decodePendingQueue(
+      await readCall(contractId, "get_pending", agent, [], rpcImpl));
   } catch (e) {
     if (!isMissingMethod(e)) pendingError = String(e?.message ?? e);
   }
