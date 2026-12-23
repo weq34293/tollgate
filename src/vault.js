@@ -743,6 +743,30 @@ export function decodePendingQueue(raw) {
   });
 }
 
+/** Strict shape for a confirmed request_spend return value.
+ *  The contract returns the new request id as u64, ids start at
+ *  1 and only increase, so scValToNative maps an honest answer
+ *  to a bigint >= 1. Bare Number() silently reinterpreted a
+ *  type-confused getTransaction answer into a real approval id
+ *  — hex/digit string, bool true, vec[u32] and u32 as id 7/1,
+ *  bool false / vec[] / void / u64 0 as id 0 (never issued), a
+ *  negative i128 as id -5, a symbol as NaN, an id past the
+ *  safe-integer range rounded onto a different request's id —
+ *  handed to the agent/MCP caller as the id to approve/reject
+ *  with ok:true; a missing returnValue threw an unnamed
+ *  TypeError. Refuse named instead (requestSpend attaches the
+ *  confirmed hash: the request may already be queued, so the
+ *  caller checks getPending() before any retry). A
+ *  wider-integer bigint in range stays accepted (value-exact,
+ *  same convention as decodeSimAmount / decodePendingQueue). */
+export function decodeRequestId(raw) {
+  if (typeof raw !== "bigint" || raw < 1n
+      || raw > BigInt(Number.MAX_SAFE_INTEGER))
+    throw new Error(
+      "malformed return value: request id has the wrong shape");
+  return Number(raw);
+}
+
 /** The owner's review queue via simulation (no signing):
  *  [{id, to, amountStroops, amountXlm, requestedLedger,
  *  expiresLedger}], oldest first. Throws on vaults deployed before
@@ -851,7 +875,23 @@ export class VaultClient {
       signer: this.agentKeypair,
       rpcImpl: this.rpcImpl,
     });
-    if (r.ok) r.requestId = Number(StellarSdk.scValToNative(r.returnValue));
+    if (r.ok) {
+      try {
+        r.requestId = decodeRequestId(
+          StellarSdk.scValToNative(r.returnValue));
+      } catch {
+        // The tx confirmed on-chain, so the request may already
+        // be queued: name the hash and the check-before-retry
+        // step instead of handing back a reinterpreted id (or
+        // an unnamed TypeError a caller might blind-retry into
+        // a duplicate queue entry).
+        throw submitError("MALFORMED_RETURN_VALUE", r.hash,
+          "malformed return value: request id has the wrong shape "
+          + `(tx ${r.hash} confirmed on-chain; the request may `
+          + "already be queued — check getPending() before "
+          + "retrying, a blind retry queues a duplicate)");
+      }
+    }
     return r;
   }
 
