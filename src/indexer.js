@@ -12,7 +12,7 @@
 // Plus live reads (policy / window / balance / allowlist) via simulation,
 // so the dashboard shows budget remaining as the contract itself sees it.
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { DENY_REASONS, OWNER_ADMIN_METHODS, SOROBAN_RPC, HORIZON_URL, assertHorizonUrl, extractContractErrorCode, decodePendingQueue } from "./vault.js";
+import { DENY_REASONS, OWNER_ADMIN_METHODS, SOROBAN_RPC, HORIZON_URL, assertHorizonUrl, extractContractErrorCode, decodePendingQueue, decodeSimAmount } from "./vault.js";
 
 export { extractContractErrorCode };
 
@@ -637,7 +637,13 @@ export async function fetchVaultState({ contractId, agent, rpcImpl = rpc }) {
     const arg = StellarSdk.Address.fromString(merchant).toScVal();
     let cap;
     try {
-      cap = BigInt(await readCall(contractId, "get_merchant_cap", agent, [arg], rpcImpl));
+      // Strict i128 shape (vault.js decodeSimAmount): a
+      // type-confused cap refuses named into merchantCapsError
+      // below, never BigInt()-reinterpreted into a real cap or
+      // into 0 = "no sub-budget" with coverage complete.
+      cap = decodeSimAmount(
+        await readCall(contractId, "get_merchant_cap", agent, [arg], rpcImpl),
+        "merchant cap");
     } catch (e) {
       if (!isMissingMethod(e))
         merchantCapsError ??= String(e?.message ?? e);
@@ -655,7 +661,8 @@ export async function fetchVaultState({ contractId, agent, rpcImpl = rpc }) {
         merchantCapsError ??= String(e?.message ?? e);
     }
   }));
-  return { policy, window, balance: BigInt(balance), allowlist,
+  return { policy, window,
+    balance: decodeSimAmount(balance, "vault balance"), allowlist,
     merchantCaps, merchantWindows, merchantCapsError,
     pending, pendingError };
 }

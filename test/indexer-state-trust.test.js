@@ -35,7 +35,9 @@ function stubRpc(fail = {}) {
       if (fn === "get_policy") return ok({ per_tx_cap: 10, window_limit: 100,
         window_ledgers: 100, approval_threshold: 0, revoked: false });
       if (fn === "window_state") return ok({ spent: 0, effective_spent: 0, tx_count: 0 });
-      if (fn === "vault_balance") return ok(0);
+      // Honest i128 answers decode to bigint (strict sim decoder).
+      if (fn === "vault_balance")
+        return { result: { retval: StellarSdk.nativeToScVal(0n, { type: "i128" }) } };
       if (fn === "get_allowlist") return ok([merchant]);
       if (fn === "get_pending")
         // Honest contract shape: id u64 / amount i128 decode to
@@ -50,7 +52,8 @@ function stubRpc(fail = {}) {
           ].map(([k, v]) => new StellarSdk.xdr.ScMapEntry({
             key: StellarSdk.nativeToScVal(k, { type: "symbol" }), val: v }))),
         ]) } };
-      if (fn === "get_merchant_cap") return ok(50);
+      if (fn === "get_merchant_cap")
+        return { result: { retval: StellarSdk.nativeToScVal(50n, { type: "i128" }) } };
       if (fn === "merchant_window_state") return ok({ spent: 0 });
       return ok(0);
     },

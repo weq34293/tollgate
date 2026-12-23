@@ -523,6 +523,24 @@ export async function setMerchantCap({ contractId, ownerKeypair, merchant, capXl
   });
 }
 
+/** Strict shape for a simulated i128 amount answer
+ *  (get_merchant_cap / vault_balance): scValToNative maps the
+ *  contract's honest i128 to a non-negative bigint, so a
+ *  type-confused RPC answer is distinguishable — bare BigInt()
+ *  silently reinterpreted hex/digit-string, bool, vec[u32] and
+ *  u32 answers into a real cap/balance, bool false / vec[] /
+ *  negative cap into 0 = "no sub-budget" (the guard vanished,
+ *  merchantCapsError null), a past-i128 u128 into a value the
+ *  contract cannot hold, and a symbol threw an unnamed
+ *  SyntaxError. Refuse named instead; callers ride their
+ *  existing error paths (merchantCapsError / named FAIL). A
+ *  u64/u128 in range stays accepted (bigint, value-exact). */
+export function decodeSimAmount(raw, field) {
+  if (typeof raw !== "bigint" || raw < 0n || raw > I128_MAX)
+    throw new Error(`malformed simulation: ${field} has the wrong shape`);
+  return raw;
+}
+
 /** Read a merchant's sub-budget cap via simulation (no signing):
  *  {ok:true, capStroops: BigInt, capXlm: string}; 0 = no cap.
  *  Throws on vaults deployed before merchant caps existed (no such
@@ -544,7 +562,8 @@ export async function getMerchantCap({ contractId, merchant, sourceAccount,
   if (StellarSdk.rpc.Api.isSimulationError(sim)) {
     throw new Error(`simulation failed: ${sim.error}`);
   }
-  const capStroops = BigInt(StellarSdk.scValToNative(sim.result.retval));
+  const capStroops = decodeSimAmount(
+    StellarSdk.scValToNative(sim.result.retval), "merchant cap");
   return { ok: true, capStroops, capXlm: fromStroops(capStroops) };
 }
 

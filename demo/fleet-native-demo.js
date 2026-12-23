@@ -25,7 +25,7 @@
 //   MAX_TIMEOUT_SECONDS       default 600
 import { readFileSync, writeFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { rpcFromEnv, DENY_REASONS, fromStroops, explorerTx, explorerContract, submitAndConfirmTx } from "../src/vault.js";
+import { rpcFromEnv, DENY_REASONS, fromStroops, explorerTx, explorerContract, submitAndConfirmTx, decodeSimAmount } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { buildFacilitatorPayment, facilitatorPost, facilitatorVerifyAccepted, facilitatorSettleVerdict } from "../src/facilitator.js";
 import { extractContractErrorCode } from "../src/indexer.js";
@@ -115,7 +115,7 @@ const codeLabel = (n) => (n != null && DENY_REASONS[n] ? `#${n} ${DENY_REASONS[n
 const policy = await readCall("get_policy");
 const allowlist = await readCall("get_allowlist");
 const windowBefore = await readCall("window_state");
-const balanceBefore = BigInt(await readCall("vault_balance"));
+const balanceBefore = decodeSimAmount(await readCall("vault_balance"), "vault balance");
 evidence.token = policy.token;
 evidence.policyBefore = {
   perTxCapStroops: BigInt(policy.per_tx_cap).toString(),
@@ -320,7 +320,7 @@ if (!settledTx && !facilitatorUnknown) {
 //    pre-payment snapshot; the simulated denials recorded nothing.
 {
   const windowAfter = await readCall("window_state");
-  const balanceAfter = BigInt(await readCall("vault_balance"));
+  const balanceAfter = decodeSimAmount(await readCall("vault_balance"), "vault balance");
   const spentAfter = BigInt(windowAfter.effective_spent);
   evidence.accountingAfter = {
     windowEffectiveSpentStroops: spentAfter.toString(),

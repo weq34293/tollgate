@@ -21,7 +21,7 @@
 //   npm ci && npm run verify-live
 import { readFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { VaultClient, explorerContract, rpcFromEnv, fromStroops, horizonFromEnv } from "../src/vault.js";
+import { VaultClient, explorerContract, rpcFromEnv, fromStroops, horizonFromEnv, decodeSimAmount } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { extractContractErrorCode } from "../src/indexer.js";
 import { guardNoArgs } from "../src/no-args.js";
@@ -260,7 +260,7 @@ for (const v of xlmFleet) {
     // or a window that has since rolled/decayed skip instead of fail.
     try {
       const merchantArg = StellarSdk.Address.fromString(merchant).toScVal();
-      const cap = BigInt(await readCall(v.contractId, "get_merchant_cap", v.agent, [merchantArg]));
+      const cap = decodeSimAmount(await readCall(v.contractId, "get_merchant_cap", v.agent, [merchantArg]), "merchant cap");
       if (cap === 0n) {
         console.log("SKIP  no merchant sub-budget set on this vault");
       } else {
@@ -274,7 +274,7 @@ for (const v of xlmFleet) {
         const needed = cap - merchantEff + 1n > 0n ? cap - merchantEff + 1n : 1n;
         const isolable = needed <= BigInt(policy.per_tx_cap)
           && BigInt(window.effective_spent) + needed <= BigInt(policy.window_limit)
-          && needed <= BigInt(balance);
+          && needed <= decodeSimAmount(balance, "vault balance");
         if (!isolable) {
           // Say exactly why, with the live numbers: e.g. cap == per-tx
           // cap and the window has rolled (merchant spent decayed to
@@ -328,12 +328,12 @@ for (const v of xlmFleet) {
       } else {
         let room = [BigInt(policy.per_tx_cap),
           BigInt(policy.window_limit) - BigInt(window.effective_spent),
-          BigInt(balance)].reduce((a, b) => (a < b ? a : b));
+          decodeSimAmount(balance, "vault balance")].reduce((a, b) => (a < b ? a : b));
         // A merchant sub-budget (#14, checked before #15) must not
         // bind first, or the denial would be #14, not #15.
         try {
           const merchantArg = StellarSdk.Address.fromString(merchant).toScVal();
-          const cap = BigInt(await readCall(v.contractId, "get_merchant_cap", v.agent, [merchantArg]));
+          const cap = decodeSimAmount(await readCall(v.contractId, "get_merchant_cap", v.agent, [merchantArg]), "merchant cap");
           if (cap > 0n) {
             const merchantWindow = await readCall(
               v.contractId, "merchant_window_state", v.agent, [merchantArg]);

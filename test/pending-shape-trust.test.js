@@ -49,7 +49,7 @@ const rpcFor = (pendingVal) => ({
     if (fn === "window_state") return ok(StellarSdk.nativeToScVal(
       { spent: 0, effective_spent: 0, tx_count: 0 }));
     if (fn === "get_allowlist") return ok(StellarSdk.nativeToScVal([]));
-    return ok(StellarSdk.nativeToScVal(0));
+    return ok(i128(0n)); // vault_balance: honest i128 bigint
   },
 });
 const pending = (v) => getPending(

@@ -28,7 +28,7 @@
 // failure cannot lose hashes already on-chain.
 import { writeFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { rpcFromEnv, DENY_REASONS, fromStroops, explorerTx, explorerContract, submitAndConfirmTx } from "../src/vault.js";
+import { rpcFromEnv, DENY_REASONS, fromStroops, explorerTx, explorerContract, submitAndConfirmTx, decodeSimAmount } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { extractContractErrorCode } from "../src/indexer.js";
 import { guardNoArgs } from "../src/no-args.js";
@@ -263,7 +263,7 @@ for (const { label, amount, code } of [
 // 5. Accounting: only the compliant payment was recorded.
 {
   const window = await readCall("window_state");
-  const balance = BigInt(await readCall("vault_balance"));
+  const balance = decodeSimAmount(await readCall("vault_balance"), "vault balance");
   const spent = BigInt(window.effective_spent);
   expect("window spent is exactly the compliant 0.5 XLM (denials recorded nothing)",
     spent === 5000000n && Number(window.tx_count) === 1,
