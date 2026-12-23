@@ -95,14 +95,33 @@ export function toStroops(amount) {
 }
 
 /** Stroops (BigInt, integer number, or integer string) -> exact XLM
- *  decimal string. Non-integer input throws instead of truncating. */
+ *  decimal string. Non-integer input throws instead of truncating.
+ *  Same magnitude bound as parseStroops, checked before allocation
+ *  or rendering: stroops strings reach here from untrusted
+ *  RPC/Horizon/indexer decoding (dashboard amt(), audit report),
+ *  and a 1M-digit string used to allocate a 1M-digit BigInt
+ *  (~0.63 s, superlinear) and render a 1M-char amount into the
+ *  fleet page/report; a giant BigInt rendered the same. 128
+ *  significant digits is far past i128 stroops (39), so values
+ *  merely beyond i128 still format exactly and toStroops names
+ *  that bound; zero padding is not magnitude and stays exact. */
+const MAX_STROOPS_MAGNITUDE = 10n ** BigInt(MAX_AMOUNT_DIGITS);
 export function fromStroops(stroops) {
   let v;
   if (typeof stroops === "bigint") v = stroops;
   else if (typeof stroops === "number" && Number.isInteger(stroops)) v = BigInt(stroops);
-  else if (typeof stroops === "string" && /^[+-]?\d+$/.test(stroops.trim()))
-    v = BigInt(stroops.trim());
-  else throw new Error(`stroops ${stroops} is not an integer`);
+  else if (typeof stroops === "string" && /^[+-]?\d+$/.test(stroops.trim())) {
+    const s = stroops.trim();
+    const sig = s.replace(/^[+-]?0*/, "");
+    if (sig.length > MAX_AMOUNT_DIGITS)
+      throw new Error(`stroops ${showAmount(s)} is out of range`);
+    v = sig === "" ? 0n : BigInt((s.startsWith("-") ? "-" : "") + sig);
+  } else throw new Error(`stroops ${showAmount(String(stroops))} is not an integer`);
+  // BigInt comparison reads bit length first, so this stays O(1)-ish
+  // even when the caller already allocated a giant value; the error
+  // never stringifies it whole.
+  if (v >= MAX_STROOPS_MAGNITUDE || v <= -MAX_STROOPS_MAGNITUDE)
+    throw new Error(`stroops value is out of range (max ${MAX_AMOUNT_DIGITS} digits)`);
   if (v < 0n) return "-" + fromStroops(-v);
   const whole = v / 10_000_000n;
   const frac = (v % 10_000_000n).toString().padStart(7, "0").replace(/0+$/, "");

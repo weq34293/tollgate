@@ -398,11 +398,13 @@ const amt = (v, asset) => {
   try { return `${fromStroops(v)} ${esc(asset)}`; }
   catch { return `⚠️ amount malformed (${esc(asset)})`; }
 };
+// Sign check without BigInt(): a giant digit string from untrusted
+// decoding must not allocate here before fromStroops' magnitude
+// bound gets to reject it — negative iff "-" and some non-zero digit.
 const isNegativeStroops = (v) =>
   (typeof v === "bigint" && v < 0n)
   || (typeof v === "number" && v < 0)
-  || (typeof v === "string" && /^-\d+$/.test(v.trim())
-      && BigInt(v.trim()) < 0n);
+  || (typeof v === "string" && /^-[0-9]*[1-9][0-9]*$/.test(v.trim()));
 const rowAmt = (v, asset) => isNegativeStroops(v)
   ? `⚠️ amount malformed (${esc(asset)})` : amt(v, asset);
 
