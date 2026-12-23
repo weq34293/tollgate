@@ -321,8 +321,18 @@ export function buildPreview(v, params) {
       proposed[f] = String(get(f)).trim()
         || (f === "approvalThreshold" ? "0" : "");
   for (const f of ["windowLedgers", "maxTxsPerWindow", "expiresLedger"])
-    if (get(f) != null)
-      proposed[f] = String(get(f)).trim() === "" ? 0 : Number(get(f));
+    if (get(f) != null) {
+      const raw = String(get(f)).trim();
+      // Strict decimal (as lint --current-ledger / ttl-keeper /
+      // notify): bare Number() silently reinterprets 0x14, 0b10100,
+      // 2e1 and 20.0 as the current 20, previewing unchanged /
+      // safe-without-review for text that is not that decimal
+      // value, while the amount fields reject hex outright.
+      // Non-decimal text is kept verbatim so lint/diff fail closed
+      // (invalid, never safe) instead of assessing a reinterpreted
+      // number; empty still means removing the guard (0).
+      proposed[f] = raw === "" ? 0 : /^\d+$/.test(raw) ? Number(raw) : raw;
+    }
   for (const f of ["owner", "agent"])
     if (get(f) != null) proposed[f] = String(get(f)).trim();
   if (get("allowlist") != null)
