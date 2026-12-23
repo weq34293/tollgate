@@ -202,3 +202,53 @@ test("quickstart journal: merchant 500 after payment counts as paid-undelivered"
     assert.equal(agent.journal[0].outcome, "paid-undelivered");
   } finally { server.close(); }
 });
+
+// Response/method trust (same discipline as dashboard + x402-merchant
+// demo): merchant answers must not be MIME-sniffable or cacheable,
+// and only GET may quote/redeem — a DELETE carrying a proof must not
+// burn the single-use proof (probe: every method quoted, DELETE
+// redeemed 200 and the honest GET after it got already-redeemed).
+test("quickstart merchant: responses carry nosniff/CSP/no-store + charset", async () => {
+  const gate = offlinePolicyGate();
+  const server = createMerchant(gate.ledger);
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    for (const path of ["/data", "/nope"]) {
+      const res = await fetch(`${base}${path}`);
+      assert.equal(res.headers.get("content-type"),
+        "application/json; charset=utf-8", path);
+      assert.equal(res.headers.get("x-content-type-options"), "nosniff", path);
+      assert.match(res.headers.get("content-security-policy") ?? "",
+        /default-src 'none'/, path);
+      assert.match(res.headers.get("content-security-policy") ?? "",
+        /frame-ancestors 'none'/, path);
+      assert.equal(res.headers.get("cache-control"), "no-store", path);
+      assert.equal(res.headers.get("referrer-policy"), "no-referrer", path);
+      await res.text();
+    }
+  } finally { server.close(); }
+});
+
+test("quickstart merchant: only GET quotes/redeems, other methods 405 before burn", async () => {
+  const gate = offlinePolicyGate();
+  const server = createMerchant(gate.ledger);
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const pay = await gate("GDATA_API", "0.25");
+    assert.equal(pay.ok, true);
+    for (const method of ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"]) {
+      const res = await fetch(`${base}/data`,
+        { method, headers: { "x-payment-proof": pay.proof } });
+      assert.equal(res.status, 405, method);
+      assert.equal(res.headers.get("allow"), "GET", method);
+      assert.match((await res.json()).error, /method not allowed/, method);
+    }
+    // The proof survived every refused method: honest GET redeems.
+    const ok = await fetch(`${base}/data`,
+      { headers: { "x-payment-proof": pay.proof } });
+    assert.equal(ok.status, 200);
+    assert.equal((await ok.json()).data, "premium dataset");
+  } finally { server.close(); }
+});

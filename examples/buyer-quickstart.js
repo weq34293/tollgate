@@ -61,10 +61,27 @@ const CATALOG = {
 /** Local 402 merchant: quote -> verified single-use proof -> resource. */
 export function createMerchant(ledger = createPaymentLedger()) {
   const server = createServer((req, res) => {
-    const send = (status, obj) => {
-      res.writeHead(status, { "content-type": "application/json" });
+    // Same response discipline as the dashboard and the live
+    // x402-merchant demo: answers are never MIME-sniffable as
+    // HTML and quotes/deliveries never enter a shared cache.
+    const send = (status, obj, extra = {}) => {
+      res.writeHead(status, {
+        "content-type": "application/json; charset=utf-8",
+        "x-content-type-options": "nosniff",
+        "content-security-policy":
+          "default-src 'none'; frame-ancestors 'none'",
+        "cache-control": "no-store",
+        "referrer-policy": "no-referrer",
+        ...extra,
+      });
       res.end(JSON.stringify(obj));
     };
+    // GET-only resource: refuse other methods before any quote
+    // or single-use proof redemption, so a stray DELETE/POST
+    // carrying a proof cannot burn it.
+    if (req.method !== "GET")
+      return send(405, { error: "method not allowed: GET only" },
+        { allow: "GET" });
     const item = CATALOG[req.url];
     if (!item) return send(404, { error: "not found" });
     const proof = req.headers["x-payment-proof"];
