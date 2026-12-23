@@ -28,7 +28,7 @@
 // failure cannot lose hashes already on-chain.
 import { writeFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { rpcFromEnv, DENY_REASONS, fromStroops, explorerTx, explorerContract, submitAndConfirmTx, decodeSimAmount } from "../src/vault.js";
+import { rpcFromEnv, DENY_REASONS, fromStroops, explorerTx, explorerContract, submitAndConfirmTx, decodeSimAmount, decodeWindowState } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { extractContractErrorCode } from "../src/indexer.js";
 import { guardNoArgs } from "../src/no-args.js";
@@ -262,16 +262,16 @@ for (const { label, amount, code } of [
 
 // 5. Accounting: only the compliant payment was recorded.
 {
-  const window = await readCall("window_state");
+  const window = decodeWindowState(await readCall("window_state"));
   const balance = decodeSimAmount(await readCall("vault_balance"), "vault balance");
-  const spent = BigInt(window.effective_spent);
+  const spent = window.effective_spent;
   expect("window spent is exactly the compliant 0.5 XLM (denials recorded nothing)",
-    spent === 5000000n && Number(window.tx_count) === 1,
+    spent === 5000000n && window.tx_count === 1,
     `spent ${fromStroops(spent)} XLM, tx_count ${window.tx_count}`);
   expect("vault balance is 9.5 XLM (10 deposited - 0.5 settled)",
     balance === 95000000n, `${fromStroops(balance)} XLM`);
   evidence.windowAfter = {
-    effectiveSpentStroops: spent.toString(), txCount: Number(window.tx_count),
+    effectiveSpentStroops: spent.toString(), txCount: window.tx_count,
   };
   evidence.vaultBalanceAfterStroops = balance.toString();
   save();

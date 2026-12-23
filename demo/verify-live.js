@@ -21,7 +21,7 @@
 //   npm ci && npm run verify-live
 import { readFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { VaultClient, explorerContract, rpcFromEnv, fromStroops, horizonFromEnv, decodeSimAmount } from "../src/vault.js";
+import { VaultClient, explorerContract, rpcFromEnv, fromStroops, horizonFromEnv, decodeSimAmount, decodePolicyState, decodeWindowState, decodeMerchantWindowState } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { extractContractErrorCode } from "../src/indexer.js";
 import { guardNoArgs } from "../src/no-args.js";
@@ -265,15 +265,15 @@ for (const v of xlmFleet) {
         console.log("SKIP  no merchant sub-budget set on this vault");
       } else {
         const [policy, window, merchantWindow, balance] = await Promise.all([
-          readCall(v.contractId, "get_policy", v.agent),
-          readCall(v.contractId, "window_state", v.agent),
-          readCall(v.contractId, "merchant_window_state", v.agent, [merchantArg]),
+          readCall(v.contractId, "get_policy", v.agent).then(decodePolicyState),
+          readCall(v.contractId, "window_state", v.agent).then(decodeWindowState),
+          readCall(v.contractId, "merchant_window_state", v.agent, [merchantArg]).then(decodeMerchantWindowState),
           readCall(v.contractId, "vault_balance", v.agent),
         ]);
-        const merchantEff = BigInt(merchantWindow.effective_spent);
+        const merchantEff = merchantWindow.effective_spent;
         const needed = cap - merchantEff + 1n > 0n ? cap - merchantEff + 1n : 1n;
-        const isolable = needed <= BigInt(policy.per_tx_cap)
-          && BigInt(window.effective_spent) + needed <= BigInt(policy.window_limit)
+        const isolable = needed <= policy.per_tx_cap
+          && window.effective_spent + needed <= policy.window_limit
           && needed <= decodeSimAmount(balance, "vault balance");
         if (!isolable) {
           // Say exactly why, with the live numbers: e.g. cap == per-tx
@@ -284,8 +284,8 @@ for (const v of xlmFleet) {
           // README "Live on Stellar testnet".
           console.log("SKIP  merchant cap not isolable by dry-run right now "
             + `(merchant cap ${fromStroops(cap)} XLM, merchant spent this window `
-            + `${fromStroops(merchantEff)} XLM, per-tx cap ${fromStroops(BigInt(policy.per_tx_cap))} XLM, `
-            + `global spent ${fromStroops(BigInt(window.effective_spent))}/${fromStroops(BigInt(policy.window_limit))} XLM) `
+            + `${fromStroops(merchantEff)} XLM, per-tx cap ${fromStroops(policy.per_tx_cap)} XLM, `
+            + `global spent ${fromStroops(window.effective_spent)}/${fromStroops(policy.window_limit)} XLM) `
             + "— window rolled or another limit binds first; see README for the on-chain #14 denial tx");
         } else {
           const overMerchantCap = await client.checkSpend(
@@ -315,19 +315,19 @@ for (const v of xlmFleet) {
     // that has since moved so #15 cannot be isolated skip, not fail.
     try {
       const [policy, window, balance] = await Promise.all([
-        readCall(v.contractId, "get_policy", v.agent),
-        readCall(v.contractId, "window_state", v.agent),
+        readCall(v.contractId, "get_policy", v.agent).then(decodePolicyState),
+        readCall(v.contractId, "window_state", v.agent).then(decodeWindowState),
         readCall(v.contractId, "vault_balance", v.agent),
       ]);
       if (!policy || typeof policy !== "object") {
         throw new Error(`get_policy returned ${typeof policy}, not a policy struct`);
       }
-      const threshold = BigInt(policy.approval_threshold ?? 0);
+      const threshold = policy.approval_threshold;
       if (threshold === 0n) {
         console.log("SKIP  no approval threshold set on this vault");
       } else {
-        let room = [BigInt(policy.per_tx_cap),
-          BigInt(policy.window_limit) - BigInt(window.effective_spent),
+        let room = [policy.per_tx_cap,
+          policy.window_limit - window.effective_spent,
           decodeSimAmount(balance, "vault balance")].reduce((a, b) => (a < b ? a : b));
         // A merchant sub-budget (#14, checked before #15) must not
         // bind first, or the denial would be #14, not #15.
@@ -335,9 +335,9 @@ for (const v of xlmFleet) {
           const merchantArg = StellarSdk.Address.fromString(merchant).toScVal();
           const cap = decodeSimAmount(await readCall(v.contractId, "get_merchant_cap", v.agent, [merchantArg]), "merchant cap");
           if (cap > 0n) {
-            const merchantWindow = await readCall(
-              v.contractId, "merchant_window_state", v.agent, [merchantArg]);
-            const capRoom = cap - BigInt(merchantWindow.effective_spent);
+            const merchantWindow = decodeMerchantWindowState(await readCall(
+              v.contractId, "merchant_window_state", v.agent, [merchantArg]));
+            const capRoom = cap - merchantWindow.effective_spent;
             if (capRoom < room) room = capRoom;
           }
         } catch (e) { if (!isMissingMethod(e)) throw e; }
@@ -345,12 +345,12 @@ for (const v of xlmFleet) {
         let velocityFull = false;
         if (policy.max_txs_per_window) {
           const latest = await rpc.getLatestLedger();
-          const w = Number(policy.window_ledgers);
+          const w = policy.window_ledgers;
           const elapsed = Math.min(
-            Math.max(latest.sequence - Number(window.window_start_ledger), 0), w);
-          const effTx = Number(window.tx_count)
-            + Math.ceil(Number(window.prev_tx_count) * (w - elapsed) / w);
-          velocityFull = effTx >= Number(policy.max_txs_per_window);
+            Math.max(latest.sequence - window.window_start_ledger, 0), w);
+          const effTx = window.tx_count
+            + Math.ceil(window.prev_tx_count * (w - elapsed) / w);
+          velocityFull = effTx >= policy.max_txs_per_window;
         }
         if (room <= threshold || velocityFull) {
           console.log("SKIP  approval threshold no longer isolable (window/balance/velocity binds first)");

@@ -12,7 +12,7 @@
 // Plus live reads (policy / window / balance / allowlist) via simulation,
 // so the dashboard shows budget remaining as the contract itself sees it.
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { DENY_REASONS, OWNER_ADMIN_METHODS, SOROBAN_RPC, HORIZON_URL, assertHorizonUrl, extractContractErrorCode, decodePendingQueue, decodeSimAmount } from "./vault.js";
+import { DENY_REASONS, OWNER_ADMIN_METHODS, SOROBAN_RPC, HORIZON_URL, assertHorizonUrl, extractContractErrorCode, decodePendingQueue, decodeSimAmount, decodePolicyState, decodeWindowState, decodeMerchantWindowState, decodeAllowlist } from "./vault.js";
 
 export { extractContractErrorCode };
 
@@ -611,11 +611,19 @@ async function readCall(contractId, method, sourceAccount, args = [], rpcImpl = 
 const isMissingMethod = (e) =>
   String(e?.message ?? e).includes("non-existent contract function");
 export async function fetchVaultState({ contractId, agent, rpcImpl = rpc }) {
+  // Strict struct shapes (vault.js decodePolicyState et al.): a
+  // type-confused policy/window/allowlist refuses named here
+  // (stateError partial coverage in indexFleet), never
+  // BigInt()/Number()-reinterpreted into a real limit/spent by
+  // summarizeFleet/dashboard/preview with coverage complete.
   const [policy, window, balance, allowlist] = await Promise.all([
-    readCall(contractId, "get_policy", agent, [], rpcImpl),
-    readCall(contractId, "window_state", agent, [], rpcImpl),
+    readCall(contractId, "get_policy", agent, [], rpcImpl)
+      .then(decodePolicyState),
+    readCall(contractId, "window_state", agent, [], rpcImpl)
+      .then(decodeWindowState),
     readCall(contractId, "vault_balance", agent, [], rpcImpl),
-    readCall(contractId, "get_allowlist", agent, [], rpcImpl),
+    readCall(contractId, "get_allowlist", agent, [], rpcImpl)
+      .then(decodeAllowlist),
   ]);
   const merchantCaps = {};
   const merchantWindows = {};
@@ -654,8 +662,8 @@ export async function fetchVaultState({ contractId, agent, rpcImpl = rpc }) {
     // but must not take the cap down with it.
     merchantCaps[merchant] = cap;
     try {
-      merchantWindows[merchant] =
-        await readCall(contractId, "merchant_window_state", agent, [arg], rpcImpl);
+      merchantWindows[merchant] = decodeMerchantWindowState(
+        await readCall(contractId, "merchant_window_state", agent, [arg], rpcImpl));
     } catch (e) {
       if (!isMissingMethod(e))
         merchantCapsError ??= String(e?.message ?? e);
@@ -686,8 +694,19 @@ export function summarizeFleet(vaults) {
       rejected: v.events.filter((e) => e.kind === "approval" && e.action === "rejected").length,
     };
     v.pendingCount = v.state?.pending?.length ?? 0;
-    v.budgetRemaining = v.state
-      ? BigInt(v.state.policy.window_limit) - BigInt(v.state.window.effective_spent ?? v.state.window.spent) : null;
+    // Strict amounts even for hand-built state: a hex/bool limit
+    // or spent is budget-unknown (null, dashboard malformed),
+    // never a budget minted by bare BigInt() reinterpretation.
+    v.budgetRemaining = null;
+    if (v.state) {
+      try {
+        v.budgetRemaining =
+          decodeSimAmount(v.state.policy.window_limit, "window limit")
+          - decodeSimAmount(
+            v.state.window.effective_spent ?? v.state.window.spent,
+            "effective spent");
+      } catch { v.budgetRemaining = null; }
+    }
     const asset = v.asset || "unknown";
     totals.spentByAsset[asset] = (totals.spentByAsset[asset] ?? 0n) + v.spentTotal;
     totals.spends += v.spendCount;

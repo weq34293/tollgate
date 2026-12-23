@@ -541,6 +541,117 @@ export function decodeSimAmount(raw, field) {
   return raw;
 }
 
+/** Strict shapes for the simulated policy/window structs
+ *  (get_policy / window_state / merchant_window_state /
+ *  get_allowlist). The contract structs are i128 amounts, u32
+ *  ledgers/counts, bool kill-switches and Address identities, so
+ *  scValToNative maps an honest answer to bigint / number /
+ *  boolean / StrKey string. Passing the structs through raw let
+ *  bare BigInt()/Number() at the consumers silently reinterpret
+ *  type-confused RPC XDR into real fact: per_tx_cap hex-string as
+ *  a real cap, window_limit bool-false/vec[] as limit 0,
+ *  approval_threshold hex "0x0" as no approval tier,
+ *  effective_spent bool-false/hex as 0 spent (budgetRemaining
+ *  back to the full limit, merchant sub-budget unused), negative
+ *  spent inflating budgetRemaining past the limit, a past-i128
+ *  u128 limit the contract cannot hold, owner bool / token vec[]
+ *  riding into preview and token filters — merchantCapsError
+ *  null, dashboard stateMalformed false. Refuse named instead:
+ *  malformed policy/window/allowlist throw (the indexer's
+ *  stateError partial coverage), a malformed merchant window
+ *  rides merchantCapsError with the cap kept. Legacy structs
+ *  missing newer optional fields keep their exact defaults
+ *  (threshold/max-txs/expires 0, paused/revoked false,
+ *  effective_spent = spent); unknown extra fields pass through. */
+const simStruct = (raw, name) => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    throw new Error(`malformed simulation: ${name} has the wrong shape`);
+  return raw;
+};
+const simAmountField = (raw, name, field, fallback) => {
+  if (raw[field] === undefined && fallback !== undefined) return fallback;
+  try { return decodeSimAmount(raw[field], field); }
+  catch { throw new Error(
+    `malformed simulation: ${name}.${field} has the wrong shape`); }
+};
+const simU32Field = (raw, name, field, { min = 0, fallback } = {}) => {
+  const v = raw[field] === undefined ? fallback : raw[field];
+  if (typeof v !== "number" || !Number.isSafeInteger(v)
+      || v < min || v > 4294967295)
+    throw new Error(
+      `malformed simulation: ${name}.${field} has the wrong shape`);
+  return v;
+};
+const simBoolField = (raw, name, field) => {
+  const v = raw[field] === undefined ? false : raw[field];
+  if (typeof v !== "boolean")
+    throw new Error(
+      `malformed simulation: ${name}.${field} has the wrong shape`);
+  return v;
+};
+const simAddrField = (raw, name, field) => {
+  const v = raw[field];
+  if (v === undefined) return undefined;
+  if (typeof v !== "string"
+      || !(StellarSdk.StrKey.isValidEd25519PublicKey(v)
+           || StellarSdk.StrKey.isValidContract(v)))
+    throw new Error(
+      `malformed simulation: ${name}.${field} has the wrong shape`);
+  return v;
+};
+export function decodePolicyState(raw) {
+  const p = simStruct(raw, "policy");
+  return { ...p,
+    owner: simAddrField(p, "policy", "owner"),
+    agent: simAddrField(p, "policy", "agent"),
+    token: simAddrField(p, "policy", "token"),
+    per_tx_cap: simAmountField(p, "policy", "per_tx_cap"),
+    approval_threshold: simAmountField(p, "policy", "approval_threshold", 0n),
+    window_limit: simAmountField(p, "policy", "window_limit"),
+    window_ledgers: simU32Field(p, "policy", "window_ledgers", { min: 1 }),
+    max_txs_per_window: simU32Field(p, "policy", "max_txs_per_window",
+      { fallback: 0 }),
+    expires_ledger: simU32Field(p, "policy", "expires_ledger",
+      { fallback: 0 }),
+    revoked: simBoolField(p, "policy", "revoked"),
+    paused: simBoolField(p, "policy", "paused"),
+  };
+}
+export function decodeWindowState(raw) {
+  const w = simStruct(raw, "window");
+  const spent = simAmountField(w, "window", "spent");
+  return { ...w,
+    window_start_ledger: simU32Field(w, "window", "window_start_ledger",
+      { fallback: 0 }),
+    spent,
+    prev_spent: simAmountField(w, "window", "prev_spent", 0n),
+    tx_count: simU32Field(w, "window", "tx_count"),
+    prev_tx_count: simU32Field(w, "window", "prev_tx_count",
+      { fallback: 0 }),
+    effective_spent: simAmountField(w, "window", "effective_spent", spent),
+  };
+}
+export function decodeMerchantWindowState(raw) {
+  const w = simStruct(raw, "merchant window");
+  const spent = simAmountField(w, "merchant window", "spent");
+  return { ...w,
+    window_start_ledger: simU32Field(w, "merchant window",
+      "window_start_ledger", { fallback: 0 }),
+    spent,
+    prev_spent: simAmountField(w, "merchant window", "prev_spent", 0n),
+    effective_spent: simAmountField(w, "merchant window",
+      "effective_spent", spent),
+  };
+}
+export function decodeAllowlist(raw) {
+  if (!Array.isArray(raw)
+      || raw.some((a) => typeof a !== "string"
+        || !(StellarSdk.StrKey.isValidEd25519PublicKey(a)
+             || StellarSdk.StrKey.isValidContract(a))))
+    throw new Error("malformed simulation: allowlist has the wrong shape");
+  return [...raw];
+}
+
 /** Read a merchant's sub-budget cap via simulation (no signing):
  *  {ok:true, capStroops: BigInt, capXlm: string}; 0 = no cap.
  *  Throws on vaults deployed before merchant caps existed (no such

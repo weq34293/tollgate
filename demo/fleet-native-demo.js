@@ -25,7 +25,7 @@
 //   MAX_TIMEOUT_SECONDS       default 600
 import { readFileSync, writeFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { rpcFromEnv, DENY_REASONS, fromStroops, explorerTx, explorerContract, submitAndConfirmTx, decodeSimAmount } from "../src/vault.js";
+import { rpcFromEnv, DENY_REASONS, fromStroops, explorerTx, explorerContract, submitAndConfirmTx, decodeSimAmount, decodePolicyState, decodeWindowState, decodeAllowlist } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { buildFacilitatorPayment, facilitatorPost, facilitatorVerifyAccepted, facilitatorSettleVerdict } from "../src/facilitator.js";
 import { extractContractErrorCode } from "../src/indexer.js";
@@ -112,20 +112,20 @@ const codeLabel = (n) => (n != null && DENY_REASONS[n] ? `#${n} ${DENY_REASONS[n
 // 0. On-chain policy snapshot: the payment must fit the live policy,
 //    and the merchant must already be allowlisted (this demo never
 //    edits policy — fleet demo state stays untouched).
-const policy = await readCall("get_policy");
-const allowlist = await readCall("get_allowlist");
-const windowBefore = await readCall("window_state");
+const policy = decodePolicyState(await readCall("get_policy"));
+const allowlist = decodeAllowlist(await readCall("get_allowlist"));
+const windowBefore = decodeWindowState(await readCall("window_state"));
 const balanceBefore = decodeSimAmount(await readCall("vault_balance"), "vault balance");
 evidence.token = policy.token;
 evidence.policyBefore = {
-  perTxCapStroops: BigInt(policy.per_tx_cap).toString(),
-  approvalThresholdStroops: BigInt(policy.approval_threshold).toString(),
-  windowLimitStroops: BigInt(policy.window_limit).toString(),
-  windowLedgers: Number(policy.window_ledgers),
-  maxTxsPerWindow: Number(policy.max_txs_per_window),
+  perTxCapStroops: policy.per_tx_cap.toString(),
+  approvalThresholdStroops: policy.approval_threshold.toString(),
+  windowLimitStroops: policy.window_limit.toString(),
+  windowLedgers: policy.window_ledgers,
+  maxTxsPerWindow: policy.max_txs_per_window,
   allowlist,
-  windowEffectiveSpentStroops: BigInt(windowBefore.effective_spent).toString(),
-  windowTxCount: Number(windowBefore.tx_count),
+  windowEffectiveSpentStroops: windowBefore.effective_spent.toString(),
+  windowTxCount: windowBefore.tx_count,
   vaultBalanceStroops: balanceBefore.toString(),
   paused: policy.paused,
   revoked: policy.revoked,
@@ -133,13 +133,13 @@ evidence.policyBefore = {
 save();
 expect("merchant is allowlisted on-chain", allowlist.includes(MERCHANT), MERCHANT);
 expect("amount within per-tx cap and window headroom",
-  amountStroops <= BigInt(policy.per_tx_cap)
-    && BigInt(windowBefore.effective_spent) + amountStroops <= BigInt(policy.window_limit)
-    && (BigInt(policy.approval_threshold) === 0n
-      || amountStroops <= BigInt(policy.approval_threshold)),
-  `${fromStroops(amountStroops)} XLM, cap ${fromStroops(BigInt(policy.per_tx_cap))}, `
-  + `window spent ${fromStroops(BigInt(windowBefore.effective_spent))}/`
-  + `${fromStroops(BigInt(policy.window_limit))}, balance ${fromStroops(balanceBefore)}`);
+  amountStroops <= policy.per_tx_cap
+    && windowBefore.effective_spent + amountStroops <= policy.window_limit
+    && (policy.approval_threshold === 0n
+      || amountStroops <= policy.approval_threshold),
+  `${fromStroops(amountStroops)} XLM, cap ${fromStroops(policy.per_tx_cap)}, `
+  + `window spent ${fromStroops(windowBefore.effective_spent)}/`
+  + `${fromStroops(policy.window_limit)}, balance ${fromStroops(balanceBefore)}`);
 if (failures) { console.log("policy preconditions failed; not paying"); process.exit(1); }
 
 // Enforce-mode simulation of one native payment (runs __check_auth).
@@ -172,7 +172,7 @@ async function simulatePayment({ to, amount }) {
 
 // 1. Denials first (no money moves): over-cap to the allowlisted
 //    merchant (#5) and a stranger payee (#6), both in the auth layer.
-const overCap = BigInt(policy.per_tx_cap) + 10000000n;
+const overCap = policy.per_tx_cap + 10000000n;
 {
   const sim = await simulatePayment({ to: MERCHANT, amount: overCap });
   expect(`enforce-sim over-cap ${fromStroops(overCap)} XLM denied #5`,
@@ -319,18 +319,18 @@ if (!settledTx && !facilitatorUnknown) {
 // 4. Accounting: exactly one compliant payment recorded on top of the
 //    pre-payment snapshot; the simulated denials recorded nothing.
 {
-  const windowAfter = await readCall("window_state");
+  const windowAfter = decodeWindowState(await readCall("window_state"));
   const balanceAfter = decodeSimAmount(await readCall("vault_balance"), "vault balance");
-  const spentAfter = BigInt(windowAfter.effective_spent);
+  const spentAfter = windowAfter.effective_spent;
   evidence.accountingAfter = {
     windowEffectiveSpentStroops: spentAfter.toString(),
-    windowTxCount: Number(windowAfter.tx_count),
+    windowTxCount: windowAfter.tx_count,
     vaultBalanceStroops: balanceAfter.toString(),
   };
   save();
   expect("window spent grew by exactly the settled amount",
-    spentAfter === BigInt(windowBefore.effective_spent) + amountStroops
-      && Number(windowAfter.tx_count) === Number(windowBefore.tx_count) + 1,
+    spentAfter === windowBefore.effective_spent + amountStroops
+      && windowAfter.tx_count === windowBefore.tx_count + 1,
     `spent ${fromStroops(spentAfter)} XLM, tx_count ${windowAfter.tx_count}`);
   expect("vault balance fell by exactly the settled amount",
     balanceAfter === balanceBefore - amountStroops,

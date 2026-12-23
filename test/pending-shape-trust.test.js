@@ -35,6 +35,12 @@ const entry = (over = {}) => {
   return StellarSdk.xdr.ScVal.scvMap(Object.entries(f).map(([k, v]) =>
     new StellarSdk.xdr.ScMapEntry({ key: sym(k), val: v })));
 };
+const scMap = (o) => StellarSdk.xdr.ScVal.scvMap(Object.entries(o)
+  .map(([k, v]) => new StellarSdk.xdr.ScMapEntry(
+    { key: StellarSdk.nativeToScVal(k, { type: "symbol" }), val: v })));
+const scI128 = (n) => StellarSdk.nativeToScVal(n, { type: "i128" });
+const scU32 = (n) => StellarSdk.nativeToScVal(n, { type: "u32" });
+const scBool = (b) => StellarSdk.nativeToScVal(b, { type: "bool" });
 const rpcFor = (pendingVal) => ({
   getAccount: async (a) => new StellarSdk.Account(a, "0"),
   sendTransaction: async () => ({}), getTransaction: async () => ({}),
@@ -43,11 +49,8 @@ const rpcFor = (pendingVal) => ({
       tx.operations[0].func.invokeContract.functionName.bytes).toString();
     const ok = (v) => ({ result: { retval: v } });
     if (fn === "get_pending") return ok(pendingVal);
-    if (fn === "get_policy") return ok(StellarSdk.nativeToScVal(
-      { per_tx_cap: 10, window_limit: 100, window_ledgers: 100,
-        approval_threshold: 0, revoked: false }));
-    if (fn === "window_state") return ok(StellarSdk.nativeToScVal(
-      { spent: 0, effective_spent: 0, tx_count: 0 }));
+    if (fn === "get_policy") return ok(scMap({ per_tx_cap: scI128(10n), window_limit: scI128(100n), window_ledgers: scU32(100), approval_threshold: scI128(0n), revoked: scBool(false) }));
+    if (fn === "window_state") return ok(scMap({ spent: scI128(0n), effective_spent: scI128(0n), tx_count: scU32(0) }));
     if (fn === "get_allowlist") return ok(StellarSdk.nativeToScVal([]));
     return ok(i128(0n)); // vault_balance: honest i128 bigint
   },

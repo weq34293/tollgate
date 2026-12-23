@@ -19,6 +19,12 @@ const merchant = StellarSdk.Keypair.random().publicKey();
 const contractId = StellarSdk.StrKey.encodeContract(Buffer.alloc(32, 7));
 const ok = (v) => ({ result: { retval: StellarSdk.nativeToScVal(v) } });
 
+const scMap = (o) => StellarSdk.xdr.ScVal.scvMap(Object.entries(o)
+  .map(([k, v]) => new StellarSdk.xdr.ScMapEntry(
+    { key: StellarSdk.nativeToScVal(k, { type: "symbol" }), val: v })));
+const scI128 = (n) => StellarSdk.nativeToScVal(n, { type: "i128" });
+const scU32 = (n) => StellarSdk.nativeToScVal(n, { type: "u32" });
+const scBool = (b) => StellarSdk.nativeToScVal(b, { type: "bool" });
 // fail: { [method]: "transport" | "sim-other" | "missing" }
 function stubRpc(fail = {}) {
   return {
@@ -32,9 +38,8 @@ function stubRpc(fail = {}) {
         return { error: "HostError: Error(Storage, MissingValue) entry expired" };
       if (mode === "missing")
         return { error: `HostError: trying to invoke non-existent contract function ${fn}` };
-      if (fn === "get_policy") return ok({ per_tx_cap: 10, window_limit: 100,
-        window_ledgers: 100, approval_threshold: 0, revoked: false });
-      if (fn === "window_state") return ok({ spent: 0, effective_spent: 0, tx_count: 0 });
+      if (fn === "get_policy") return { result: { retval: scMap({ per_tx_cap: scI128(10n), window_limit: scI128(100n), window_ledgers: scU32(100), approval_threshold: scI128(0n), revoked: scBool(false) }) } };
+      if (fn === "window_state") return { result: { retval: scMap({ spent: scI128(0n), effective_spent: scI128(0n), tx_count: scU32(0) }) } };
       // Honest i128 answers decode to bigint (strict sim decoder).
       if (fn === "vault_balance")
         return { result: { retval: StellarSdk.nativeToScVal(0n, { type: "i128" }) } };
@@ -54,7 +59,7 @@ function stubRpc(fail = {}) {
         ]) } };
       if (fn === "get_merchant_cap")
         return { result: { retval: StellarSdk.nativeToScVal(50n, { type: "i128" }) } };
-      if (fn === "merchant_window_state") return ok({ spent: 0 });
+      if (fn === "merchant_window_state") return { result: { retval: scMap({ spent: scI128(0n) }) } };
       return ok(0);
     },
   };
