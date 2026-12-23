@@ -51,6 +51,17 @@ export const DEFAULT_TTL_EXTEND_TO_LEDGERS = 518_400;
 export const TTL_FOOTPRINT_CHUNK = 40;
 
 const CRITICAL_KINDS = new Set(["instance", "code", "tokenBalance"]);
+const KNOWN_KINDS = new Set([...CRITICAL_KINDS, "merchantCap", "merchantWindow"]);
+const KNOWN_STATUSES = new Set(
+  ["ok", "due", "absent", "archived-or-absent", "malformed"]);
+/** Contract MAX_MERCHANTS: a discovered allowlist past it is not a
+ *  recognizable vault allowlist, and tracking it unbounded would let
+ *  a crafted instance/RPC answer fan out into unbounded footprint
+ *  reads. */
+export const MAX_DISCOVERED_MERCHANTS = 64;
+
+const isU32Ledger = (v) =>
+  Number.isInteger(v) && v >= 0 && v <= 0xffffffff;
 
 function assertLedgerCount(name, v) {
   if (!Number.isInteger(v) || v <= 0) {
@@ -126,13 +137,29 @@ const keyId = (ledgerKey) => ledgerKey.toXDR("base64");
  *  (merchant entry missing — legitimately never created). */
 export function assessTtl(entries, { latestLedger, thresholdLedgers }) {
   assertLedgerCount("thresholdLedgers", thresholdLedgers);
-  if (!Number.isInteger(latestLedger) || latestLedger < 0) {
-    throw new Error(`latestLedger must be a non-negative integer, got ${latestLedger}`);
+  if (!isU32Ledger(latestLedger)) {
+    throw new Error(
+      "latestLedger must be a u32 ledger sequence " +
+      `(0..4294967295), got ${typeof latestLedger}`);
   }
   return entries.map((e) => {
+    if (!KNOWN_KINDS.has(e.kind)) {
+      throw new Error(
+        `unknown TTL entry kind ${JSON.stringify(e.kind)}: a typo'd ` +
+        "critical kind must not assess as a legitimately absent merchant");
+    }
     if (e.liveUntilLedgerSeq == null) {
       return { ...e, remainingLedgers: null,
         status: CRITICAL_KINDS.has(e.kind) ? "archived-or-absent" : "absent" };
+    }
+    // Bare subtraction reinterpreted type-confused RPC values:
+    // "garbage"/{} -> NaN remaining -> "ok" healthy, numeric-string/
+    // vec/Infinity/float/past-u32 -> a real-looking ok. A present
+    // entry's liveUntil is a u32 sequence or it is malformed.
+    if (!isU32Ledger(e.liveUntilLedgerSeq)) {
+      throw new Error(
+        `liveUntilLedgerSeq for ${e.label ?? e.kind} must be a u32 ` +
+        `ledger sequence (0..4294967295), got ${typeof e.liveUntilLedgerSeq}`);
     }
     const remainingLedgers = e.liveUntilLedgerSeq - latestLedger;
     return { ...e, remainingLedgers,
@@ -141,16 +168,25 @@ export function assessTtl(entries, { latestLedger, thresholdLedgers }) {
 }
 
 export function summarizeTtl(assessed) {
+  for (const e of assessed) {
+    if (!KNOWN_STATUSES.has(e.status)) {
+      throw new Error(
+        `unknown TTL entry status ${JSON.stringify(e.status)}: an ` +
+        "unrecognized status must not summarize as healthy");
+    }
+  }
   const count = (s) => assessed.filter((e) => e.status === s).length;
   const live = assessed.filter((e) => e.remainingLedgers != null);
   return {
     ok: count("ok"), due: count("due"), absent: count("absent"),
     archivedOrAbsent: count("archived-or-absent"),
+    malformed: count("malformed"),
     minRemainingLedgers: live.length
       ? Math.min(...live.map((e) => e.remainingLedgers)) : null,
-    // Healthy = nothing to extend and nothing critical missing.
-    // Absent merchant entries are fine by design.
-    healthy: count("due") === 0 && count("archived-or-absent") === 0,
+    // Healthy = nothing to extend, nothing critical missing, and
+    // nothing malformed. Absent merchant entries are fine by design.
+    healthy: count("due") === 0 && count("archived-or-absent") === 0
+      && count("malformed") === 0,
   };
 }
 
@@ -199,19 +235,56 @@ export function parseInstanceEntry(entry) {
     return out;
   }
   let allowSeen = false, policySeen = false;
+  // The contract's unit-variant DataKey encoding is vec[symbol].
+  // scValToNative flattens scvString, a bare symbol, vec[string] and
+  // vec[symbol,address] to the same "Allowlist"/"Policy" string, so
+  // the raw ScVal shape is checked before trusting the variant; a
+  // second Allowlist/Policy item must not silently overwrite the
+  // first (valid->empty allowlist untracked every merchant entry
+  // and still read healthy).
+  const isUnitVariantKey = (scKey, variant) =>
+    scKey?.type === "scvVec" && Array.isArray(scKey.value)
+    && scKey.value.length === 1
+    && scKey.value[0]?.type === "scvSymbol"
+    && StellarSdk.scValToNative(scKey.value[0]) === variant;
   instance.storage.forEach((item, i) => {
     try {
       const key = StellarSdk.scValToNative(item.key);
       const variant = Array.isArray(key) ? key[0] : key;
+      if (variant === "Allowlist" || variant === "Policy") {
+        const area = variant === "Allowlist" ? "allowlist" : "policy";
+        const seen = variant === "Allowlist" ? allowSeen : policySeen;
+        if (variant === "Allowlist") allowSeen = true; else policySeen = true;
+        if (!isUnitVariantKey(item.key, variant)) {
+          problem(area,
+            `${variant} storage key is not the contract's ` +
+            "vec[symbol] DataKey shape; discovery ambiguous, " +
+            (variant === "Allowlist"
+              ? "merchant entries untracked"
+              : "token-balance entry untracked"));
+          return;
+        }
+        if (seen) {
+          problem(area,
+            `duplicate ${variant} storage item; the first item is ` +
+            "kept and discovery is ambiguous");
+          return;
+        }
+      }
       if (variant === "Allowlist") {
-        allowSeen = true;
         const list = StellarSdk.scValToNative(item.val);
-        if (!Array.isArray(list)) {
+        // Elements must be scvAddress, not scvString posing as one:
+        // scValToNative returns the same JS string for both.
+        const rawElems = item.val?.type === "scvVec"
+          && Array.isArray(item.val.value) ? item.val.value : null;
+        if (!Array.isArray(list) || !rawElems) {
           problem("allowlist",
             "Allowlist storage value is not an address array; " +
             "merchant entries untracked");
         } else {
-          const valid = list.filter((m) => typeof m === "string"
+          const valid = list.filter((m, j) =>
+            rawElems[j]?.type === "scvAddress"
+            && typeof m === "string"
             && (StellarSdk.StrKey.isValidEd25519PublicKey(m)
               || StellarSdk.StrKey.isValidContract(m)));
           if (valid.length !== list.length)
@@ -219,12 +292,28 @@ export function parseInstanceEntry(entry) {
               `Allowlist contains ${list.length - valid.length} ` +
               "entr(ies) that are not valid addresses; those " +
               "merchant entries untracked");
-          out.merchants = valid;
+          if (valid.length > MAX_DISCOVERED_MERCHANTS)
+            problem("allowlist",
+              `Allowlist carries ${valid.length} merchants, past the ` +
+              `contract maximum of ${MAX_DISCOVERED_MERCHANTS}; only ` +
+              "the first 64 are tracked");
+          out.merchants = valid.slice(0, MAX_DISCOVERED_MERCHANTS);
         }
       } else if (variant === "Policy") {
-        policySeen = true;
+        // A map carrying the token key twice would let
+        // scValToNative's last-wins pick the tracked token silently.
+        const rawEntries = item.val?.type === "scvMap"
+          && Array.isArray(item.val.value) ? item.val.value : null;
+        const tokenKeys = rawEntries
+          ? rawEntries.filter((e) =>
+              StellarSdk.scValToNative(e.key) === "token").length
+          : 0;
         const policy = StellarSdk.scValToNative(item.val);
-        if (typeof policy?.token === "string"
+        if (tokenKeys > 1) {
+          problem("policy",
+            "Policy storage value carries the token key more than " +
+            "once; token-balance entry untracked");
+        } else if (typeof policy?.token === "string"
             && StellarSdk.StrKey.isValidContract(policy.token)) {
           out.token = policy.token;
         } else {
@@ -254,15 +343,60 @@ export function parseInstanceEntry(entry) {
 
 async function fetchEntries(rpcImpl, tracked) {
   // getLedgerEntries omits missing keys; match by XDR, never by index.
+  // The RPC answer is untrusted shape-wise: a non-array entries, a
+  // null/keyless entry, or a duplicate entry for one key (due first,
+  // ok second overwrote the due reading in the key map) must name a
+  // problem and break healthy, never crash unnamed or read ok.
   const byKey = new Map();
+  const problems = [];
+  const labelOf = new Map(tracked.map(
+    (t) => [keyId(t.ledgerKey), t.label ?? t.kind ?? "tracked entry"]));
   let latestLedger = null;
   for (let i = 0; i < tracked.length; i += TTL_FOOTPRINT_CHUNK) {
     const chunk = tracked.slice(i, i + TTL_FOOTPRINT_CHUNK);
     const res = await rpcImpl.getLedgerEntries(...chunk.map((t) => t.ledgerKey));
-    latestLedger = res.latestLedger;
-    for (const e of res.entries ?? []) byKey.set(keyId(e.key), e);
+    if (!isU32Ledger(res?.latestLedger)) {
+      throw new Error(
+        "latestLedger from RPC must be a u32 ledger sequence " +
+        `(0..4294967295), got ${typeof res?.latestLedger}`);
+    }
+    // Chunks can straddle a ledger close; the largest latest is the
+    // conservative reading (smallest remaining) for every entry.
+    latestLedger = latestLedger == null
+      ? res.latestLedger : Math.max(latestLedger, res.latestLedger);
+    if (res.entries != null && !Array.isArray(res.entries)) {
+      problems.push("getLedgerEntries returned a non-array entries " +
+        "field; ledger entries in that chunk are unread");
+      continue;
+    }
+    for (const e of res.entries ?? []) {
+      let id;
+      try {
+        if (!e || typeof e !== "object" || typeof e.key?.toXDR !== "function")
+          throw new Error("no ledger key");
+        id = keyId(e.key);
+      } catch {
+        problems.push("getLedgerEntries returned a ledger entry " +
+          "without a parseable key; that entry is unread");
+        continue;
+      }
+      const prev = byKey.get(id);
+      if (prev) {
+        problems.push(
+          `duplicate ledger entry for ${labelOf.get(id) ?? "a tracked key"}` +
+          "; the earliest liveUntilLedgerSeq reading is kept");
+        // Keep the first entry (its val drives discovery) with the
+        // most conservative liveUntil: the minimum valid reading, or
+        // a malformed reading if either side is malformed.
+        const a = prev.liveUntilLedgerSeq, b = e.liveUntilLedgerSeq;
+        prev.liveUntilLedgerSeq = isU32Ledger(a) && isU32Ledger(b)
+          ? Math.min(a, b) : (isU32Ledger(a) ? b : a);
+      } else {
+        byKey.set(id, e);
+      }
+    }
   }
-  return { byKey, latestLedger };
+  return { byKey, latestLedger, problems };
 }
 
 /** Read-only TTL report for one vault. Merchants/token are discovered
@@ -271,9 +405,12 @@ async function fetchEntries(rpcImpl, tracked) {
  *  allowlist whose bucket still matters, or an archived instance).
  *  Returns {contractId, latestLedger, thresholdLedgers,
  *  extendToLedgers, discovered:{merchants,token,problems},
- *  discoveryProblems, entries, summary}. discoveryProblems are the
- *  incomplete-discovery gaps nothing compensated for; any one
- *  breaks summary.healthy — untracked entries cannot read healthy.
+ *  discoveryProblems, entryProblems, entries, summary}.
+ *  discoveryProblems are the incomplete-discovery gaps nothing
+ *  compensated for; entryProblems are malformed/duplicate ledger
+ *  entries (a present entry whose liveUntilLedgerSeq is not a u32
+ *  assesses "malformed", never "ok"); any one of either breaks
+ *  summary.healthy — untracked/unread entries cannot read healthy.
  *  Explicit merchants/tokenContractId compensate their area (the
  *  caller asserts completeness discovery cannot see, as with an
  *  archived instance); the raw problems stay in discovered.
@@ -293,7 +430,8 @@ export async function checkVaultTtl({
   StellarSdk.Address.fromString(contractId); // loud on a malformed id
 
   const instanceKey = instanceLedgerKey(contractId);
-  const first = await fetchEntries(rpcImpl, [{ ledgerKey: instanceKey }]);
+  const first = await fetchEntries(rpcImpl,
+    [{ kind: "instance", label: "contract instance", ledgerKey: instanceKey }]);
   const instanceEntry = first.byKey.get(keyId(instanceKey)) ?? null;
   const discovered = parseInstanceEntry(instanceEntry);
 
@@ -316,11 +454,25 @@ export async function checkVaultTtl({
       ledgerKey: tokenBalanceLedgerKey(token, contractId) });
   }
 
-  const { byKey, latestLedger } = await fetchEntries(rpcImpl, tracked);
-  const entries = assessTtl(tracked.map((t) => ({
-    ...t,
-    liveUntilLedgerSeq: byKey.get(keyId(t.ledgerKey))?.liveUntilLedgerSeq ?? null,
-  })), { latestLedger, thresholdLedgers });
+  const second = await fetchEntries(rpcImpl, tracked);
+  const { byKey, latestLedger } = second;
+  // The instance key is fetched twice (discovery, then tracked);
+  // identical problems from both passes report once.
+  const entryProblems = [...new Set([...first.problems, ...second.problems])];
+  const entries = tracked.map((t) => {
+    const raw = byKey.get(keyId(t.ledgerKey));
+    if (raw && !isU32Ledger(raw.liveUntilLedgerSeq)) {
+      entryProblems.push(
+        `liveUntilLedgerSeq for ${t.label} is not a u32 ledger ` +
+        `sequence (got ${typeof raw.liveUntilLedgerSeq}); the entry ` +
+        "is present but unreadable, not ok");
+      return { ...t, liveUntilLedgerSeq: null,
+        remainingLedgers: null, status: "malformed" };
+    }
+    return assessTtl([{ ...t,
+      liveUntilLedgerSeq: raw?.liveUntilLedgerSeq ?? null }],
+      { latestLedger, thresholdLedgers })[0];
+  });
 
   const allowlistCompensated = merchants.length > 0;
   const policyCompensated = !includeTokenBalance || tokenContractId != null;
@@ -333,13 +485,15 @@ export async function checkVaultTtl({
     .map((p) => p.message);
   const summary = summarizeTtl(entries);
   summary.discoveryProblems = discoveryProblems;
-  if (discoveryProblems.length) summary.healthy = false;
+  summary.entryProblems = entryProblems;
+  if (discoveryProblems.length || entryProblems.length)
+    summary.healthy = false;
 
   return {
     contractId, latestLedger, thresholdLedgers, extendToLedgers,
     discovered: { merchants: discovered.merchants, token: discovered.token,
       problems: discovered.problems.map((p) => p.message) },
-    discoveryProblems,
+    discoveryProblems, entryProblems,
     entries, summary,
   };
 }
