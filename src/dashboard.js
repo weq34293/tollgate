@@ -591,6 +591,37 @@ const json = (status, value) => ({ status,
   contentType: "application/json",
   body: JSON.stringify(value, (k, x) => typeof x === "bigint" ? x.toString() : x, 2) });
 
+/** Parameters the preview routes consume. Anything else refuses
+ *  named (400) instead of being silently dropped: the preview is a
+ *  safety verdict, and a typo'd guard (perTxcap=999999) previewing
+ *  as "unchanged, safe without review" is a false green — the same
+ *  discipline as MCP unknown-argument rejection. Duplicates refuse
+ *  too: URLSearchParams.get is first-wins, so a repeated guard (or
+ *  vault) would silently discard the later value. */
+const PREVIEW_PARAMS = ["vault", "perTxCap", "windowLimit",
+  "approvalThreshold", "windowLedgers", "maxTxsPerWindow",
+  "expiresLedger", "allowlist", "merchantCaps", "owner", "agent"];
+function previewParamError(searchParams) {
+  const seen = new Set();
+  for (const key of searchParams.keys()) {
+    if (!PREVIEW_PARAMS.includes(key)) {
+      const near = PREVIEW_PARAMS.find(
+        (k) => k.toLowerCase() === key.toLowerCase());
+      return `unknown parameter ${JSON.stringify(key)}` +
+        (near ? ` — did you mean ${JSON.stringify(near)}?` : "") +
+        `; known parameters: ${PREVIEW_PARAMS.join(", ")}. ` +
+        "Unknown parameters are rejected, never ignored: a typo'd " +
+        "guard would silently not apply.";
+    }
+    if (seen.has(key))
+      return `duplicate parameter ${JSON.stringify(key)}: ` +
+        "give each preview parameter once; a repeated value " +
+        "would silently discard the later one.";
+    seen.add(key);
+  }
+  return null;
+}
+
 /** Pure routing over already-indexed fleet data (server wraps this). */
 export function routeRequest(urlString, data) {
   const url = new URL(urlString, "http://localhost");
@@ -598,6 +629,11 @@ export function routeRequest(urlString, data) {
     return { status: 200, contentType: "text/html", body: renderFleetPage(data) };
   if (url.pathname === "/api/fleet") return json(200, data);
   if (url.pathname === "/preview" || url.pathname === "/api/preview") {
+    const paramError = previewParamError(url.searchParams);
+    if (paramError)
+      return url.pathname.startsWith("/api/")
+        ? json(400, { error: paramError })
+        : { status: 400, contentType: "text/plain", body: paramError };
     const id = url.searchParams.get("vault");
     const v = data.vaults.find((x) => x.contractId === id || x.name === id);
     const preview = v ? buildPreview(v, url.searchParams) : null;
