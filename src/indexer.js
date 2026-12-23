@@ -44,17 +44,44 @@ const contractIdOf = (ev) => typeof ev.contractId === "string"
   ? ev.contractId
   : StellarSdk.StrKey.encodeContract(Buffer.from(ev.contractId._id));
 
+// Strict numeric shapes for decoded events. scValToNative maps
+// i128/u64 to bigint and u32 to number, so a type-confused event
+// (malformed/compromised RPC XDR: string "0xe4e1c0", bool, vec,
+// symbol in an amount slot) is distinguishable from the contract's
+// real tuple — bare BigInt()/Number() silently reinterpreted those
+// into a real spend amount/ledger/guard in the audit trail, and
+// accepted negative or past-i128 amounts. Refuse named instead:
+// fetchVaultEvents already turns a decode throw into salvaged
+// partialEvents + incomplete coverage, never a silent drop. A u64
+// in an i128 slot stays accepted (bigint, value-exact, in range).
+const I128_MAX = (1n << 127n) - 1n;
+const malformedEvent = (field) => {
+  throw new Error(`malformed event: ${field} has the wrong shape`);
+};
+const amountField = (v, field) => (typeof v === "bigint"
+  && v >= 0n && v <= I128_MAX ? v : malformedEvent(field));
+const u32Field = (v, field) => (typeof v === "number"
+  && Number.isSafeInteger(v) && v >= 0 && v <= 4294967295
+  ? v : malformedEvent(field));
+const idField = (v) => (typeof v === "bigint" && v >= 0n
+  && v <= BigInt(Number.MAX_SAFE_INTEGER)
+  ? Number(v) : malformedEvent("approval id"));
+const tupleField = (v, min, field) => (Array.isArray(v) && v.length >= min
+  ? v : malformedEvent(field));
+
 export function decodeEvent(ev) {
   const native = (v) => StellarSdk.scValToNative(
     typeof v === "string" ? StellarSdk.xdr.ScVal.fromXDR(v, "base64") : v);
   const topics = (ev.topic ?? []).map(native);
   if (topics[0] === "spend") {
-    const [amount, windowSpent, ledger] = native(ev.value);
+    const [amount, windowSpent, ledger] =
+      tupleField(native(ev.value), 3, "spend data");
     return {
       kind: "spend", contractId: contractIdOf(ev), to: topics[1],
-      amount: BigInt(amount), windowSpent: BigInt(windowSpent),
-      ledger: Number(ledger ?? ev.ledger), txHash: ev.txHash,
-      at: ev.ledgerClosedAt ?? null,
+      amount: amountField(amount, "spend amount"),
+      windowSpent: amountField(windowSpent, "spend windowSpent"),
+      ledger: u32Field(ledger ?? ev.ledger, "spend ledger"),
+      txHash: ev.txHash, at: ev.ledgerClosedAt ?? null,
     };
   }
   if (topics[0] === "transfer" && topics.length >= 3) {
@@ -66,28 +93,34 @@ export function decodeEvent(ev) {
     // richer `spend` event direct spends emit in the same tx.
     return {
       kind: "spend", via: "transfer", contractId: topics[1],
-      to: topics[2], amount: BigInt(native(ev.value)),
-      windowSpent: null, ledger: ev.ledger, txHash: ev.txHash,
+      to: topics[2], amount: amountField(native(ev.value), "transfer amount"),
+      windowSpent: null, ledger: u32Field(ev.ledger, "transfer ledger"),
+      txHash: ev.txHash,
       at: ev.ledgerClosedAt ?? null,
     };
   }
   if (topics[0] === "revoked") {
-    return { kind: "revoked", contractId: contractIdOf(ev), ledger: ev.ledger, txHash: ev.txHash, at: ev.ledgerClosedAt ?? null };
+    return { kind: "revoked", contractId: contractIdOf(ev), ledger: u32Field(ev.ledger, "revoked ledger"), txHash: ev.txHash, at: ev.ledgerClosedAt ?? null };
   }
   if (APPROVAL_EVENTS.has(topics[0])) {
-    const data = native(ev.value);
+    const data = tupleField(native(ev.value),
+      topics[0] === "requested" ? 4 : 3, "approval data");
     return {
       kind: "approval", action: topics[0], contractId: contractIdOf(ev),
       to: topics[1] ?? null,
-      id: Number(data[0]), amount: BigInt(data[1]),
-      expiresLedger: topics[0] === "requested" ? Number(data[2]) : null,
-      ledger: Number(data[data.length - 1] ?? ev.ledger),
+      id: idField(data[0]), amount: amountField(data[1], "approval amount"),
+      expiresLedger: topics[0] === "requested"
+        ? u32Field(data[2], "approval expiresLedger") : null,
+      ledger: u32Field(data[data.length - 1] ?? ev.ledger, "approval ledger"),
       txHash: ev.txHash, at: ev.ledgerClosedAt ?? null,
     };
   }
   if (OWNER_EVENTS.has(topics[0])) {
     // Data is (key values..., ledger), or a bare ledger for pause/unpause.
-    const data = native(ev.value);
+    const raw = native(ev.value);
+    const bare = topics[0] === "paused" || topics[0] === "unpaused";
+    const data = bare ? raw
+      : tupleField(raw, topics[0] === "limits" ? 6 : 2, "owner data");
     const ledger = Array.isArray(data) ? data[data.length - 1] : data;
     return {
       kind: "owner", action: topics[0], contractId: contractIdOf(ev),
@@ -95,26 +128,28 @@ export function decodeEvent(ev) {
       // agent for agent_rot (whose data is [old_agent, ledger]).
       // m_cap data is [cap, ledger]; cap 0 = sub-budget cleared.
       merchant: topics[0] === "agent_rot" ? null : (topics[1] ?? null),
-      cap: topics[0] === "m_cap" && Array.isArray(data) ? BigInt(data[0]) : null,
+      cap: topics[0] === "m_cap" ? amountField(data[0], "m_cap cap") : null,
       // Money/policy values, structured (data stays for compat):
       // deposit/withdraw data is [amount, ledger]; allowlist and
       // m_added/m_removed data is [count, ledger]; limits data is
       // [per_tx_cap, window_limit, max_txs, expires, threshold, ledger].
       // Dropping these left the audit export naming a deposit or a
       // limits change without saying how much / to what.
-      amount: (topics[0] === "deposit" || topics[0] === "withdraw")
-        && Array.isArray(data) ? BigInt(data[0]) : null,
+      amount: topics[0] === "deposit" || topics[0] === "withdraw"
+        ? amountField(data[0], `${topics[0]} amount`) : null,
       count: ["allowlist", "m_added", "m_removed"].includes(topics[0])
-        && Array.isArray(data) ? Number(data[0]) : null,
-      limits: topics[0] === "limits" && Array.isArray(data) && data.length >= 6 ? {
-        perTxCap: BigInt(data[0]), windowLimit: BigInt(data[1]),
-        maxTxsPerWindow: Number(data[2]), expiresLedger: Number(data[3]),
-        approvalThreshold: BigInt(data[4]),
+        ? u32Field(data[0], `${topics[0]} count`) : null,
+      limits: topics[0] === "limits" ? {
+        perTxCap: amountField(data[0], "limits perTxCap"),
+        windowLimit: amountField(data[1], "limits windowLimit"),
+        maxTxsPerWindow: u32Field(data[2], "limits maxTxsPerWindow"),
+        expiresLedger: u32Field(data[3], "limits expiresLedger"),
+        approvalThreshold: amountField(data[4], "limits approvalThreshold"),
       } : null,
       newAgent: topics[0] === "agent_rot" ? (topics[1] ?? null) : null,
-      oldAgent: topics[0] === "agent_rot" && Array.isArray(data) ? data[0] : null,
+      oldAgent: topics[0] === "agent_rot" ? data[0] : null,
       data,
-      ledger: Number(ledger ?? ev.ledger), txHash: ev.txHash,
+      ledger: u32Field(ledger ?? ev.ledger, "owner ledger"), txHash: ev.txHash,
       at: ev.ledgerClosedAt ?? null,
     };
   }
