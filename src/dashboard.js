@@ -206,6 +206,21 @@ export function policyFromState(v) {
     if (typeof x !== "boolean") throw new Error("non-boolean kill-switch state");
     return x;
   };
+  // Chain u32s decode as numbers. Bare Number() silently
+  // reinterpreted malformed shape as a real guard — "0x4380"/
+  // "1.728e4"/[17280]/{valueOf} as window 17280, true as window 1,
+  // false/""/[]/null as maxTxs 0 (unlimited) or expires 0 (never)
+  // — linting clean and previewing unchanged/safe, while
+  // stateMalformed only type-checked max_txs and buildPreview
+  // never consulted it. Anything but an in-range integer number
+  // (window >= 1: the constructor rejects 0) is state-unavailable.
+  // Absent optional guards still default to 0, as before.
+  const u32State = (x, min) => {
+    if (typeof x !== "number" || !Number.isSafeInteger(x)
+        || x < min || x > 4294967295)
+      throw new Error("non-u32 policy field");
+    return x;
+  };
   try {
     const allowlist = v.state.allowlist ?? [];
     const merchantCaps = v.state.merchantCaps ?? {};
@@ -215,10 +230,10 @@ export function policyFromState(v) {
     return {
       perTxCap: fmtStroops(p.per_tx_cap),
       windowLimit: fmtStroops(p.window_limit),
-      windowLedgers: Number(p.window_ledgers),
-      maxTxsPerWindow: Number(p.max_txs_per_window ?? 0),
+      windowLedgers: u32State(p.window_ledgers, 1),
+      maxTxsPerWindow: u32State(p.max_txs_per_window === undefined ? 0 : p.max_txs_per_window, 0),
       approvalThreshold: fmtStroops(p.approval_threshold ?? 0n),
-      expiresLedger: Number(p.expires_ledger ?? 0),
+      expiresLedger: u32State(p.expires_ledger === undefined ? 0 : p.expires_ledger, 0),
       allowlist: [...allowlist],
       merchantCaps: Object.fromEntries(
         Object.entries(merchantCaps)
