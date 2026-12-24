@@ -88,16 +88,27 @@ const isLedgerSequence = (v) =>
 const isCursorLedger = (v) =>
   Number.isSafeInteger(v) && v >= 0 && v <= U32_MAX;
 // Transport-error text for warnings/errors that carry a fetcher's
-// thrown message (clock, pending queue, event fetch): keep the
-// honest message (rpc down), strip controls/bidi, redact URL/
-// StrKey shapes, bound the length (same recipe as indexer
-// fetchDenials). A seed/ANSI/URL in a thrown message rode
-// pendingError/vaultErrors and the error log verbatim.
-const sanitizeTransportError = (e) => String(e?.message ?? e)
-  .replace(/https?:\/\/\S+/g, "[url]")
-  .replace(/\b[SC][A-Z2-7]{55}\b/g, "[strkey]")
-  .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/g, " ")
-  .slice(0, 200);
+// thrown message (clock, pending queue, event fetch, webhook
+// delivery): keep the honest message (rpc down), strip controls/
+// bidi, redact URL/StrKey shapes, bound the length (same recipe as
+// indexer fetchDenials). A seed/ANSI/URL in a thrown message rode
+// pendingError/vaultErrors and the error log verbatim. A non-Error
+// throw (null, a null-prototype object, a throwing message getter)
+// must still produce a name, never crash the sanitizer itself.
+const sanitizeTransportError = (e) => {
+  let text;
+  try { text = String(e?.message ?? e); }
+  catch { return "unknown error"; }
+  if (text === "null" || text === "undefined") return "unknown error";
+  // Controls first, and no \b around the StrKey shape: an ANSI
+  // prefix ("\x1b[31mS…") puts a word character right before the
+  // seed, so a word-boundary anchor let it through verbatim.
+  return text
+    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/g, " ")
+    .replace(/https?:\/\/\S+/g, "[url]")
+    .replace(/[SC][A-Z2-7]{55}/g, "[strkey]")
+    .slice(0, 200);
+};
 
 export const WEBHOOK_FORMATS = ["slack", "discord", "json"];
 
@@ -977,8 +988,15 @@ const MAX_RETRY_AFTER_MS = 60_000; // a longer stated wait defers to next poll
  *  Honors the Retry-After header (seconds or HTTP-date; Slack) and
  *  Discord's JSON {"retry_after": <seconds>} body. */
 function retryAfterMs(res, bodyText) {
-  const header = typeof res.headers?.get === "function"
-    ? res.headers.get("retry-after") : res.headers?.["retry-after"];
+  // A throwing headers.get (or a junk-typed header value) is just
+  // no stated wait — it must never leak its text or kill the retry.
+  let header = null;
+  try {
+    header = typeof res.headers?.get === "function"
+      ? res.headers.get("retry-after") : res.headers?.["retry-after"];
+  } catch { header = null; }
+  if (typeof header !== "string" && typeof header !== "number")
+    header = null;
   let ms = null;
   if (header != null && String(header).trim() !== "") {
     const secs = Number(header);
@@ -1005,46 +1023,113 @@ function retryAfterMs(res, bodyText) {
  *  attempts on a config error only the operator can fix. Throws
  *  after the last attempt so the caller can report it and leave the
  *  event unseen for the next poll. */
+const MAX_WEBHOOK_BODY_BYTES = 8192; // only retry_after is read
+
+/** Bounded error-body text: a hostile/broken endpoint must not make
+ *  the watcher buffer an unbounded body just to look for
+ *  retry_after. Streams are read to the cap then cancelled; a
+ *  text() fallback is sliced; junk/throwing bodies read as "". */
+async function readWebhookBody(res) {
+  try {
+    if (typeof res.body?.getReader === "function") {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let text = "", bytes = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value?.byteLength ?? 0;
+        text += decoder.decode(value, { stream: true });
+        if (bytes >= MAX_WEBHOOK_BODY_BYTES) {
+          try { await reader.cancel(); } catch { /* already done */ }
+          break;
+        }
+      }
+      return text.slice(0, MAX_WEBHOOK_BODY_BYTES);
+    }
+    const text = await res.text?.();
+    return typeof text === "string"
+      ? text.slice(0, MAX_WEBHOOK_BODY_BYTES) : "";
+  } catch { return ""; /* body is not the point */ }
+}
+
 export async function deliverWebhook(url, notification, {
   fetchFn = fetch, retries = 3, delayMs = 500, timeoutMs = 10_000,
   webhookFormat = null, sleepFn = sleep,
 } = {}) {
   assertWebhookUrl(url, "webhookUrl");
+  // Options are a direct-feed surface too (2026-12-24 probe):
+  // retries=1e9 looped starving the event loop, 0/NaN threw "after
+  // NaN attempts: undefined", delayMs 1e15/seed slept 1e15/NaN, and
+  // a seed timeoutMs echoed through AbortSignal.timeout's error.
+  // Bound them named, value never echoed, before any POST. The
+  // next poll is the real retry, so 10 attempts / 60 s waits /
+  // 120 s timeouts are generous ceilings, not behavior changes.
+  if (typeof fetchFn !== "function")
+    throw new Error("webhook fetchFn must be a function");
+  if (typeof sleepFn !== "function")
+    throw new Error("webhook sleepFn must be a function");
+  if (!Number.isSafeInteger(retries) || retries < 1 || retries > 10)
+    throw new Error("webhook retries must be an integer 1..10");
+  if (!Number.isFinite(delayMs) || delayMs < 0 || delayMs > 60_000)
+    throw new Error("webhook delayMs must be a finite number 0..60000");
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 120_000)
+    throw new Error("webhook timeoutMs must be an integer 0..120000");
   const format = detectWebhookFormat(url, webhookFormat);
   const payload = formatWebhookPayload(notification, format);
   const eventId = notificationEventId(notification);
   const headers = { "content-type": "application/json",
     ...(eventId ? { "idempotency-key": eventId,
       "x-tollgate-event-id": eventId } : {}) };
-  let lastError;
+  let lastError = "unknown error";
   for (let attempt = 1; attempt <= retries; attempt++) {
-    let waitMs = delayMs * attempt;
+    let waitMs = Math.min(delayMs * attempt, MAX_RETRY_AFTER_MS);
+    let permanent = null;
     try {
       const res = await fetchFn(url, {
         method: "POST", headers,
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(timeoutMs),
       });
+      // The response shape is transport input: a seed-shaped status
+      // rode the permanent error and the success return, ok:"yes"
+      // with status 500 read as delivered, and a null response
+      // crashed unnamed. Real fetch guarantees ok === 2xx.
+      if (!res || typeof res !== "object" || Array.isArray(res)
+          || !Number.isSafeInteger(res.status)
+          || res.status < 100 || res.status > 599
+          || typeof res.ok !== "boolean"
+          || res.ok !== (res.status >= 200 && res.status < 300))
+        throw new Error("malformed webhook response (expected an HTTP "
+          + "status 100..599 with a matching ok flag); value not echoed");
       if (res.ok) return { attempts: attempt, status: res.status, format, eventId };
-      // Drain the body so the connection can be reused/closed cleanly
-      // (and so Discord's retry_after can be read from it).
-      let bodyText = "";
-      try { bodyText = (await res.text?.()) ?? ""; } catch { /* body is not the point */ }
+      // Drain the body (bounded) so the connection can be
+      // reused/closed cleanly and Discord's retry_after read.
+      const bodyText = await readWebhookBody(res);
       const retryable = res.status === 408 || res.status === 429 || res.status >= 500;
       if (!retryable) {
-        throw new Error(
+        permanent = new Error(
           `webhook delivery failed (permanent HTTP ${res.status}, not retried — ` +
           `fix the webhook URL, token, or payload)`);
+        throw permanent;
       }
-      lastError = new Error(`webhook responded HTTP ${res.status}`);
+      lastError = `webhook responded HTTP ${res.status}`;
       waitMs = retryAfterMs(res, bodyText) ?? waitMs;
     } catch (e) {
-      if (/^webhook delivery failed \(permanent/.test(e.message)) throw e;
-      lastError = e;
+      // Sentinel, not a message regex: a forged "permanent" prefix
+      // in a transport throw must neither fail fast nor echo.
+      if (permanent && e === permanent) throw e;
+      lastError = sanitizeTransportError(e);
     }
-    if (attempt < retries) await sleepFn(waitMs);
+    if (attempt < retries) {
+      try { await sleepFn(waitMs); }
+      catch (e) {
+        throw new Error(`webhook delivery failed after ${attempt} attempts: `
+          + sanitizeTransportError(e));
+      }
+    }
   }
-  throw new Error(`webhook delivery failed after ${retries} attempts: ${lastError?.message ?? lastError}`);
+  throw new Error(`webhook delivery failed after ${retries} attempts: ${lastError}`);
 }
 
 // ---- one poll ---------------------------------------------------------
@@ -1118,10 +1203,14 @@ async function pollVault(vaultState, {
       delivered++;
     } catch (e) {
       // Visible, and left unseen: next poll retries this event.
-      failures.push({ requestId: n.requestId, event: n.event, error: e.message });
+      // Sanitized at the echo too: deliverWebhook already cleans
+      // its errors, but nothing transport-shaped reaches
+      // failures[]/the log raw.
+      const error = sanitizeTransportError(e);
+      failures.push({ requestId: n.requestId, event: n.event, error });
       errLog(JSON.stringify({
         type: "tollgate.notify.error", vault,
-        requestId: n.requestId, event: n.event, error: e.message,
+        requestId: n.requestId, event: n.event, error,
       }));
     }
   }
@@ -1327,7 +1416,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       // A bad poll must not kill the watcher. (Per-vault RPC
       // failures are already isolated inside runOnce; this catches
       // state-file and other whole-poll failures.)
-      console.error(JSON.stringify({ type: "tollgate.notify.error", vaults, error: e.message }));
+      console.error(JSON.stringify({ type: "tollgate.notify.error", vaults, error: sanitizeTransportError(e) }));
     }
     for (let s = 0; s < opts.intervalSec && !stopped; s++) await sleep(1000);
   }
@@ -1338,7 +1427,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   main().then(
     (code) => { process.exitCode = code; },
     (e) => {
-      console.error(JSON.stringify({ type: "tollgate.notify.fatal", error: e.message }));
+      console.error(JSON.stringify({ type: "tollgate.notify.fatal", error: sanitizeTransportError(e) }));
       process.exitCode = 1;
     },
   );
