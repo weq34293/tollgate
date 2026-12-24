@@ -66,7 +66,7 @@ import { fileURLToPath } from "node:url";
 import { fetchVaultEvents } from "./indexer.js";
 import { getPending, fromStroops, rpcFromEnv } from "./vault.js";
 import { parseDemoJson, validateVaultDeployment } from "./demo-env.js";
-import { checkStrKey, echoArg, termSafe, sanitizeErrorText } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText } from "./lint.js";
 
 export const DEFAULT_INTERVAL_SEC = 15;
 /** Re-notify a pending request this many ledgers before it expires
@@ -626,12 +626,20 @@ export function deploymentDefaults(demoDir = null) {
 
 export function loadState(statePath) {
   if (!existsSync(statePath)) return { version: 1, vaults: {} };
-  let parsed;
+  let text;
   try {
-    parsed = JSON.parse(readFileSync(statePath, "utf8"));
+    text = readFileSync(statePath, "utf8");
   } catch (e) {
     // Never silently reset: that would re-notify the whole backlog.
-    throw new Error(`notify state file ${echoArg(statePath)} is unreadable (${termSafe(e.message)}); fix or delete it explicitly`);
+    throw new Error(`notify state file ${echoArg(statePath)} is unreadable (${sanitizeErrorText(e)}); fix or delete it explicitly`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // No V8 excerpt: the parse error quotes the file head, which
+    // leaked a seed-shaped prefix (2026-12-24 probe).
+    throw new Error(`notify state file ${echoArg(statePath)} is unreadable (not valid JSON); fix or delete it explicitly`);
   }
   const badShape = () => new Error(
     `notify state file ${echoArg(statePath)} has an unknown format; fix or delete it explicitly`);

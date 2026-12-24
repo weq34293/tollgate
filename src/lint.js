@@ -129,14 +129,36 @@ export const termSafe = (s) => String(s).replace(
   /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g,
   (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
 
+// Redact the secret shapes from rendered text: URLs (a pasted
+// credentialed webhook/RPC URL leaks its password) and StrKey
+// shapes. sanitizeErrorText (below) redacts S and C shapes alike;
+// echoArg passes seedOnly so public C/G ids an operator must debug
+// (a checksum-typo contractId in a registry got value) stay
+// readable while an S seed never rides a refusal. The bounded
+// 32-char form covers truncated pastes (amount.js showAmount
+// prefixes, cap-straddling values); bounded both sides so an
+// honest G... address is never half-redacted.
+const redactShapes = (text, seedOnly = false) => text
+  .replace(/https?:\/\/\S+/gi, "[url]")
+  .replace(/\/\/[^\s/@]+:[^\s/@]+@\S+/g, "[url]")
+  .replace(seedOnly
+    ? /S[A-Z2-7]{55}|(?<![A-Z2-7])S[A-Z2-7]{31}(?![A-Z2-7])/g
+    : /[SC][A-Z2-7]{55}|(?<![A-Z2-7])[SC][A-Z2-7]{31}(?![A-Z2-7])/g,
+    "[strkey]");
+
 // Echo one operator-supplied argument/value (argv flag, illegal
-// flag value, env value, argv-derived path) into a refusal or log
-// line: termSafe, plus a length cap — a multi-KB pasted value
-// echoed whole floods the terminal/log the refusal lands in and
-// buries the actual error. Short printable values (every honest
-// flag typo, format name and ordinary path) pass byte-identical.
+// flag value, env value, argv-derived path, registry got value)
+// into a refusal or log line: termSafe, seed/URL redaction, plus a
+// length cap — a multi-KB pasted value echoed whole floods the
+// terminal/log the refusal lands in and buries the actual error,
+// and a seed pasted as a registry field or flag value rode the
+// refusal whole before redaction joined (2026-12-24 probe).
+// Redact before the cap so a credentialed URL straddling the cap
+// cannot leak its password fragment. Short printable values
+// (every honest flag typo, format name, public id and ordinary
+// path) pass byte-identical.
 export const echoArg = (v) => {
-  const s = termSafe(v);
+  const s = redactShapes(termSafe(v), true);
   const chars = [...s];
   return chars.length > 200
     ? `${chars.slice(0, 200).join("")}…(${chars.length} chars)` : s;
@@ -170,11 +192,8 @@ export const sanitizeErrorText = (e) => {
   try { text = String(e?.message ?? e); }
   catch { return "unknown error"; }
   if (text === "null" || text === "undefined") return "unknown error";
-  return text
-    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/g, " ")
-    .replace(/https?:\/\/\S+/gi, "[url]")
-    .replace(/\/\/[^\s/@]+:[^\s/@]+@\S+/g, "[url]")
-    .replace(/[SC][A-Z2-7]{55}|(?<![A-Z2-7])[SC][A-Z2-7]{31}(?![A-Z2-7])/g, "[strkey]")
+  return redactShapes(text
+    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/g, " "))
     .slice(0, 200);
 };
 

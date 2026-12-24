@@ -31,7 +31,7 @@ import {
 } from "./ttl.js";
 import { assertVaultIds, parseVaultList } from "./notify.js";
 import { rpcFromEnv } from "./vault.js";
-import { checkStrKey, echoArg, termSafe, sanitizeErrorText } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText } from "./lint.js";
 
 export const HELP = `Tollgate TTL keeper — extend/restore vault storage TTLs before archival.
 
@@ -140,11 +140,13 @@ export function fleetVaults(
     text = readFileSync(registryPath, "utf8");
   } catch (e) {
     if (e?.code === "ENOENT") return [];
-    throw new Error(`fleet registry ${echoArg(registryPath)} could not be read (${termSafe(e.message)})`);
+    throw new Error(`fleet registry ${echoArg(registryPath)} could not be read (${sanitizeErrorText(e)})`);
   }
   let fleet;
-  try { fleet = JSON.parse(text); } catch (e) {
-    throw new Error(`fleet registry ${echoArg(registryPath)} is not valid JSON: ${termSafe(e.message)}`);
+  // No V8 excerpt: the parse error quotes the file head, which
+  // leaked a seed-shaped prefix (2026-12-24 probe).
+  try { fleet = JSON.parse(text); } catch {
+    throw new Error(`fleet registry ${echoArg(registryPath)} is not valid JSON`);
   }
   if (!Array.isArray(fleet))
     throw new Error(`fleet registry ${echoArg(registryPath)} must be a JSON array of vault entries`);

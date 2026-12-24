@@ -26,7 +26,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { indexFleet } from "./indexer.js";
 import { fromStroops, explorerTx, explorerContract, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
-import { lintPolicy, fmtStroops, checkStrKey, echoArg, termSafe, sanitizeErrorText } from "./lint.js";
+import { lintPolicy, fmtStroops, checkStrKey, echoArg, sanitizeErrorText } from "./lint.js";
 import { diffPolicies, ceilingRatioText } from "./diff.js";
 
 export const DASHBOARD_USAGE =
@@ -85,9 +85,16 @@ export function loadRegistry(registryPath, {
         `([{contractId, agent, name?, asset?}]); the demo registry ` +
         `(${shown}) is not present in this install`);
   }
+  let text;
+  try { text = readFileSync(path, "utf8"); } catch (e) {
+    throw new Error(
+      `registry ${shown} could not be read (${sanitizeErrorText(e)})`);
+  }
   let parsed;
-  try { parsed = JSON.parse(readFileSync(path, "utf8")); } catch (e) {
-    throw new Error(`registry ${shown} is not valid JSON: ${termSafe(e.message)}`);
+  // No V8 excerpt: the parse error quotes the file head, which
+  // leaked a seed-shaped prefix (2026-12-24 probe).
+  try { parsed = JSON.parse(text); } catch {
+    throw new Error(`registry ${shown} is not valid JSON`);
   }
   if (!Array.isArray(parsed))
     throw new Error(`registry ${shown} must be a JSON array of vault entries`);
