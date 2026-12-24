@@ -295,8 +295,14 @@ const isObjectElement = (v) =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 function assertContainer(label, value, max, { allowNull = true } = {}) {
   if (value == null && allowNull) return [];
-  if (!Array.isArray(value) || value.length > max
-      || value.some((el) => !isObjectElement(el)))
+  // Index loop, not .some: holes are skipped by iteration helpers,
+  // so a sparse pending crashed unnamed and a sparse events/seen
+  // silently vanished (2026-12-25 probe).
+  let holes = false;
+  if (Array.isArray(value))
+    for (let i = 0; i < value.length; i++)
+      if (!(i in value) || !isObjectElement(value[i])) holes = true;
+  if (!Array.isArray(value) || value.length > max || holes)
     fieldRefusal(label,
       `an array of at most ${max} objects${allowNull ? " or null" : ""}`);
   return value;
@@ -307,9 +313,12 @@ const isSeenKey = (k) => {
   const m = typeof k === "string" ? SEEN_KEY_RE.exec(k) : null;
   return m !== null && Number.isSafeInteger(Number(m[2]));
 };
-const isSeenList = (seen) =>
-  Array.isArray(seen) && seen.length <= MAX_SEEN_ACCEPTED
-    && seen.every(isSeenKey);
+const isSeenList = (seen) => {
+  if (!Array.isArray(seen) || seen.length > MAX_SEEN_ACCEPTED) return false;
+  for (let i = 0; i < seen.length; i++)
+    if (!(i in seen) || !isSeenKey(seen[i])) return false;
+  return true;
+};
 /** Direct-feed vaultState (planNotifications): absent means a
  *  fresh vault; present fields must have the shapes loadState
  *  already requires of the state file. */
@@ -317,13 +326,17 @@ function assertVaultState(vaultState) {
   if (vaultState == null) return { seen: [], seeded: false };
   if (!isObjectElement(vaultState))
     fieldRefusal("planNotifications vaultState", "a state object or null");
-  if (vaultState.seen !== undefined && !isSeenList(vaultState.seen))
+  // Snapshot: a throwing getter threw the seed itself (2026-12-25).
+  let seen, seeded;
+  try { seen = vaultState.seen; seeded = vaultState.seeded; }
+  catch { fieldRefusal("planNotifications vaultState",
+    "a readable state object"); }
+  if (seen !== undefined && !isSeenList(seen))
     fieldRefusal("planNotifications vaultState.seen",
       `an array of at most ${MAX_SEEN_ACCEPTED} dedupe keys (action:requestId)`);
-  if (vaultState.seeded !== undefined
-      && typeof vaultState.seeded !== "boolean")
+  if (seeded !== undefined && typeof seeded !== "boolean")
     fieldRefusal("planNotifications vaultState.seeded", "a boolean");
-  return { seen: vaultState.seen ?? [], seeded: vaultState.seeded === true };
+  return { seen: seen ? [...seen] : [], seeded: seeded === true };
 }
 
 // ---- webhook routing --------------------------------------------------
@@ -662,8 +675,17 @@ export function loadState(statePath) {
   } catch (e) {
     throw new Error(`${e.message}; fix or delete the state file explicitly`);
   }
+  // Unknown fields never re-persist: a hand-edited note carrying a
+  // seed used to load and save back forever (2026-12-25 probe).
+  if (Object.keys(parsed).some((k) => k !== "version" && k !== "vaults"))
+    throw badShape();
   for (const state of Object.values(parsed.vaults)) {
     if (!state || typeof state !== "object" || Array.isArray(state)) throw badShape();
+    if (Object.keys(state).some((k) =>
+      !["seen", "seeded", "cursorLedger", "updatedAt"].includes(k)))
+      throw badShape();
+    if (state.updatedAt !== undefined && !isAt(state.updatedAt))
+      throw badShape();
     // Seen keys are dedupe keys this process minted (action:id),
     // never free text: a seed/junk/oversize key used to load and
     // re-persist forever. Same shape planNotifications requires.
@@ -678,6 +700,27 @@ export function loadState(statePath) {
 }
 
 export function saveState(statePath, state) {
+  // Same shapes loadState requires, enforced before anything is
+  // written: a direct-feed seed key/seen/extra field used to
+  // persist verbatim (2026-12-25 probe). Value never echoed.
+  const bad = () => fieldRefusal("notify state",
+    "a version-1 state object with C… vault keys and dedupe-key seen lists");
+  if (!isObjectElement(state) || state.version !== 1
+      || !isObjectElement(state.vaults)
+      || Object.keys(state).some((k) => k !== "version" && k !== "vaults"))
+    bad();
+  try { assertVaultIds(Object.keys(state.vaults), "notify state vault key"); }
+  catch { bad(); }
+  for (const v of Object.values(state.vaults)) {
+    if (!isObjectElement(v)
+        || Object.keys(v).some((k) =>
+          !["seen", "seeded", "cursorLedger", "updatedAt"].includes(k))
+        || (v.seen !== undefined && !isSeenList(v.seen))
+        || (v.seeded !== undefined && typeof v.seeded !== "boolean")
+        || (v.cursorLedger !== undefined && !isCursorLedger(v.cursorLedger))
+        || (v.updatedAt !== undefined && !isAt(v.updatedAt)))
+      bad();
+  }
   mkdirSync(dirname(statePath), { recursive: true });
   const tmp = `${statePath}.tmp-${process.pid}`;
   writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n");
@@ -688,7 +731,16 @@ const eventKey = (action, id) => `${action}:${id}`;
 
 // ---- notification shape ----------------------------------------------
 
-export function buildNotification({ vault, action, id, to, amount, expiresLedger, ledger, txHash, at, source, ledgersRemaining = null }) {
+export function buildNotification(input) {
+  if (!isObjectElement(input))
+    fieldRefusal("buildNotification argument", "a notification fields object");
+  let vault, action, id, to, amount, expiresLedger, ledger, txHash, at,
+    source, ledgersRemaining;
+  try {
+    ({ vault, action, id, to, amount, expiresLedger, ledger, txHash, at,
+      source, ledgersRemaining = null } = input);
+  } catch { fieldRefusal("buildNotification argument",
+    "a readable notification fields object"); }
   assertVaultId(vault, "buildNotification vault");
   assertNotificationFields("buildNotification",
     { action, id, to, expiresLedger, ledger, txHash, at, source, ledgersRemaining });
@@ -755,9 +807,23 @@ export function buildNotification({ vault, action, id, to, amount, expiresLedger
  *  {notifications, markSeen, seededNow} — markSeen keys are recorded
  *  without (or after) notification; the caller only persists a
  *  notification's key once delivery succeeds. */
-export function planNotifications({ vault, events, pending, vaultState, notifyHistory = false,
-  currentLedger = null, expiryReminderLedgers = DEFAULT_EXPIRY_REMINDER_LEDGERS }) {
+const EVENT_KINDS = new Set(
+  ["approval", "spend", "owner", "denied", "revoked"]);
+export function planNotifications(input) {
+  if (!isObjectElement(input))
+    fieldRefusal("planNotifications argument", "a plan fields object");
+  let vault, events, pending, vaultState, notifyHistory, currentLedger,
+    expiryReminderLedgers;
+  try {
+    ({ vault, events, pending, vaultState, notifyHistory = false,
+      currentLedger = null,
+      expiryReminderLedgers = DEFAULT_EXPIRY_REMINDER_LEDGERS } = input);
+  } catch { fieldRefusal("planNotifications argument",
+    "a readable plan fields object"); }
   assertVaultId(vault, "planNotifications vault");
+  // "yes" replayed the whole backlog on first run (2026-12-25).
+  if (typeof notifyHistory !== "boolean")
+    fieldRefusal("planNotifications notifyHistory", "a boolean");
   // A junk clock must fail named, not silently disable reminders —
   // and a >u32 clock must not mark every pending request expired.
   // Values never echo (seed-shaped input rode the error verbatim).
@@ -767,8 +833,27 @@ export function planNotifications({ vault, events, pending, vaultState, notifyHi
     throw new Error("expiryReminderLedgers must be an integer between 0 and 4294967295");
   const { seen: seenKeys, seeded } = assertVaultState(vaultState);
   const seen = new Set(seenKeys);
-  const approvalEvents = assertContainer(
-    "planNotifications events", events, MAX_EVENTS)
+  // Snapshot known fields at the boundary: a throwing getter threw
+  // the seed itself, and an unknown kind was silently dropped — a
+  // typo'd approval kind never notified (2026-12-25 probe). Known
+  // non-approval indexer kinds stay context-only.
+  const snapshotEvents = assertContainer(
+    "planNotifications events", events, MAX_EVENTS).map((e) => {
+    let kind;
+    try { kind = e.kind; } catch {
+      fieldRefusal("planNotifications event", "a readable decoded event object"); }
+    if (!EVENT_KINDS.has(kind))
+      fieldRefusal("planNotifications event kind",
+        "one of approval|spend|owner|denied|revoked");
+    if (kind !== "approval") return { kind };
+    try {
+      return { kind, action: e.action, id: e.id, to: e.to,
+        amount: e.amount, expiresLedger: e.expiresLedger,
+        ledger: e.ledger, txHash: e.txHash, at: e.at };
+    } catch { fieldRefusal("planNotifications event",
+      "a readable decoded event object"); }
+  });
+  const approvalEvents = snapshotEvents
     .filter((e) => e.kind === "approval")
     .sort((a, b) => (a.ledger - b.ledger) || (a.id - b.id));
   // Event action/id become dedupe keys even while seeding (no
@@ -799,7 +884,10 @@ export function planNotifications({ vault, events, pending, vaultState, notifyHi
   if (!seeded && !notifyHistory) {
     // Baseline: history is context, not news. Still-pending requests
     // fall through below and do notify — they need a decision now.
-    for (const e of approvalEvents) markSeen.push(eventKey(e.action, e.id));
+    for (const e of approvalEvents) {
+      const key = eventKey(e.action, e.id);
+      if (!markSeen.includes(key)) markSeen.push(key);
+    }
   } else {
     for (const e of approvalEvents) {
       queue(buildNotification({
@@ -811,8 +899,30 @@ export function planNotifications({ vault, events, pending, vaultState, notifyHi
   }
   // Live queue: catches a request whose event aged out of RPC
   // retention or landed between event pages. Deduped against events.
-  for (const r of assertContainer(
-    "planNotifications pending", pending, MAX_PENDING)) {
+  const snapshotPending = assertContainer(
+    "planNotifications pending", pending, MAX_PENDING).map((r) => {
+    try {
+      return { id: r.id, to: r.to, amountStroops: r.amountStroops,
+        amount: r.amount, expiresLedger: r.expiresLedger,
+        requestedLedger: r.requestedLedger };
+    } catch { fieldRefusal("planNotifications pending entry",
+      "a readable pending request object"); }
+  });
+  // A conflicting duplicate request id silently kept the first
+  // amount (2026-12-25); an identical repeat still dedupes.
+  const pendingById = new Map();
+  for (const r of snapshotPending) {
+    if (!isRequestId(r.id))
+      fieldRefusal("planNotifications pending id",
+        "a request id (safe integer >= 0)");
+    const shape = JSON.stringify(r, (_, v) =>
+      typeof v === "bigint" ? `bigint:${v}` : v);
+    if (pendingById.has(r.id) && pendingById.get(r.id) !== shape)
+      fieldRefusal("planNotifications pending",
+        "a queue whose duplicate request ids agree");
+    pendingById.set(r.id, shape);
+  }
+  for (const r of snapshotPending) {
     const remaining = currentLedger != null && Number.isInteger(r.expiresLedger)
       ? r.expiresLedger - currentLedger : null;
     if (remaining != null && remaining < 0) {
@@ -905,12 +1015,21 @@ const commandLines = (n) => n.event === "expired"
  *  notification unchanged. */
 export function formatWebhookPayload(notification, format = "json") {
   const n = notification;
-  // A hand-built notification's fields ride every payload shape
-  // (and the synthesized approve/reject commands); a vaultless
-  // generic payload stays generic.
-  if (n && n.vault !== undefined)
-    assertHandBuiltNotification(n);
-  if (format === "json") return n;
+  if (format === "json") {
+    // A hand-built notification's fields ride the payload; a
+    // vaultless generic payload stays generic (unchanged).
+    let vault;
+    try { vault = n?.vault; } catch {
+      fieldRefusal("notification", "a readable notification object"); }
+    if (vault !== undefined) assertHandBuiltNotification(n);
+    return n;
+  }
+  // Slack/Discord shapes are approval notifications, never generic:
+  // a vaultless seed message rode them verbatim (2026-12-25 probe).
+  if (!isObjectElement(n) || n.vault === undefined)
+    fieldRefusal("notification",
+      "an approval notification with a vault for slack/discord formats");
+  assertHandBuiltNotification(n);
   const fields = notificationFields(n);
   const commands = commandLines(n).join("\n");
   if (format === "slack") {
@@ -1155,8 +1274,12 @@ async function pollVault(vaultState, {
   // notice re-sent next poll). Refuse named like a fetch failure —
   // this vault retries next poll, siblings unaffected, value never
   // echoed. A missing/null ledger is honest (no cursor advance).
-  if (!Array.isArray(events)
-      || events.some((e) => !e || typeof e !== "object" || Array.isArray(e)))
+  let malformedEvents = !Array.isArray(events);
+  if (Array.isArray(events))
+    for (let i = 0; i < events.length; i++)
+      if (!(i in events) || !isObjectElement(events[i]))
+        malformedEvents = true;
+  if (malformedEvents)
     throw new Error("malformed events from event fetch (expected an array of event objects)");
   if (events.some((e) => e.ledger != null && !isLedgerSequence(e.ledger)))
     throw new Error("malformed event ledger from event fetch (expected a ledger sequence 1..4294967295)");
@@ -1269,13 +1392,53 @@ export async function runOnce({
   log = (line) => console.log(line),
   errLog = (line) => console.error(line),
 } = {}) {
+  // Direct-feed options refuse named before any fetch or state
+  // write (2026-12-25 probe): a string vaults crashed unnamed, a
+  // seed sourceAccount/lookbackLedgers rode to the fetchers,
+  // notifyHistory:"yes" replayed the backlog, a non-function log
+  // killed the poll after planning. Values never echoed.
+  if (vaults !== null && vaults !== undefined && !Array.isArray(vaults))
+    fieldRefusal("runOnce vaults", "an array of vault contract ids");
+  if (vault !== null && vault !== undefined && typeof vault !== "string")
+    fieldRefusal("runOnce vault", "a vault contract id string");
+  if (sourceAccount !== null && sourceAccount !== undefined
+      && !isAddress(sourceAccount))
+    fieldRefusal("runOnce sourceAccount",
+      "a valid G… account or C… contract id (checksum StrKey) or null");
+  if (!isLedgerSequence(lookbackLedgers))
+    fieldRefusal("runOnce lookbackLedgers",
+      "a ledger count (integer 1..4294967295)");
+  if (typeof notifyHistory !== "boolean")
+    fieldRefusal("runOnce notifyHistory", "a boolean");
+  if (!isCursorLedger(expiryReminderLedgers))
+    fieldRefusal("runOnce expiryReminderLedgers",
+      "an integer between 0 and 4294967295");
+  for (const [name, fn] of [["fetchEvents", fetchEvents],
+      ["fetchPending", fetchPending], ["fetchFn", fetchFn],
+      ["log", log], ["errLog", errLog]])
+    if (typeof fn !== "function")
+      fieldRefusal(`runOnce ${name}`, "a function");
+  if (fetchLatestLedger !== null && fetchLatestLedger !== undefined
+      && typeof fetchLatestLedger !== "function")
+    fieldRefusal("runOnce fetchLatestLedger", "a function or null");
+  if (!Number.isSafeInteger(webhookRetries)
+      || webhookRetries < 1 || webhookRetries > 10)
+    fieldRefusal("runOnce webhookRetries", "an integer 1..10");
+  if (!Number.isFinite(webhookDelayMs)
+      || webhookDelayMs < 0 || webhookDelayMs > 60_000)
+    fieldRefusal("runOnce webhookDelayMs", "a finite number 0..60000");
+  if (webhookFormat !== null && webhookFormat !== undefined
+      && !WEBHOOK_FORMATS.includes(webhookFormat))
+    fieldRefusal("runOnce webhookFormat",
+      `one of ${WEBHOOK_FORMATS.join("|")} or null`);
   const list = [...new Set(
     (vaults ?? (vault ? [vault] : [])).flatMap(parseVaultList))];
   if (list.length === 0) {
     throw new Error("no vault: pass --vault <contractId> or set TOLLGATE_VAULT");
   }
   assertVaultIds(list); // before any fetch or state write
-  if (!statePath) throw new Error("no state path");
+  if (typeof statePath !== "string" || !statePath.trim())
+    throw new Error("no state path: runOnce statePath must be a non-blank path string");
   if (webhookUrl) assertWebhookUrl(webhookUrl, "webhookUrl");
   const routes = normalizeWebhookByVault(webhookByVault, list);
   const state = loadState(statePath);

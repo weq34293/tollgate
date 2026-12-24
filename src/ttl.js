@@ -36,7 +36,7 @@
 // restore is attempted and a simulation failure (never existed /
 // wrong contract id) is reported, never sent.
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { sanitizeErrorText } from "./lint.js";
+import { echoArg, sanitizeErrorText } from "./lint.js";
 
 export const SOROBAN_RPC_URL = "https://soroban-testnet.stellar.org";
 
@@ -61,12 +61,16 @@ const KNOWN_STATUSES = new Set(
  *  reads. */
 export const MAX_DISCOVERED_MERCHANTS = 64;
 
+const hasHole = (arr) => {
+  for (let i = 0; i < arr.length; i++) if (!(i in arr)) return true;
+  return false;
+};
 const isU32Ledger = (v) =>
   Number.isInteger(v) && v >= 0 && v <= 0xffffffff;
 
 function assertLedgerCount(name, v) {
   if (!Number.isInteger(v) || v <= 0) {
-    throw new Error(`${name} must be a positive integer number of ledgers, got ${v}`);
+    throw new Error(`${name} must be a positive integer number of ledgers, got ${echoArg(v)}`);
   }
   // extendTo lands in the extendFootprintTtl op's u32 field and
   // liveUntilLedgerSeq is a u32 sequence: past u32max the SDK dies
@@ -74,7 +78,7 @@ function assertLedgerCount(name, v) {
   // a threshold past u32max marks every entry due forever. Reject
   // named, up front.
   if (v > 0xffffffff) {
-    throw new Error(`${name} must fit a u32 ledger count (<= 4294967295), got ${v}`);
+    throw new Error(`${name} must fit a u32 ledger count (<= 4294967295), got ${echoArg(v)}`);
   }
 }
 
@@ -136,48 +140,87 @@ const keyId = (ledgerKey) => ledgerKey.toXDR("base64");
  *  Status: "ok" | "due" (remaining <= threshold) |
  *  "archived-or-absent" (critical entry missing) | "absent"
  *  (merchant entry missing — legitimately never created). */
-export function assessTtl(entries, { latestLedger, thresholdLedgers }) {
+export function assessTtl(entries, { latestLedger, thresholdLedgers } = {}) {
   assertLedgerCount("thresholdLedgers", thresholdLedgers);
   if (!isU32Ledger(latestLedger)) {
     throw new Error(
       "latestLedger must be a u32 ledger sequence " +
       `(0..4294967295), got ${typeof latestLedger}`);
   }
-  return entries.map((e) => {
-    if (!KNOWN_KINDS.has(e.kind)) {
-      throw new Error(
-        `unknown TTL entry kind ${JSON.stringify(e.kind)}: a typo'd ` +
-        "critical kind must not assess as a legitimately absent merchant");
+  // Snapshot known fields (2026-12-25 probe): a seed kind/label
+  // echoed whole in refusals, unknown extra fields rode the
+  // assessed entry into reports, holes/null crashed unnamed.
+  if (!Array.isArray(entries) || hasHole(entries))
+    throw new Error("assessTtl entries must be an array of entry objects");
+  return entries.map((e, i) => {
+    if (!(i in entries) || !e || typeof e !== "object" || Array.isArray(e))
+      throw new Error("assessTtl entries must be an array of entry objects");
+    let kind, label, merchant, liveUntilLedgerSeq, ledgerKey;
+    try {
+      ({ kind, label, merchant, liveUntilLedgerSeq, ledgerKey } = e);
+    } catch {
+      throw new Error("assessTtl entry must be a readable entry object");
     }
-    if (e.liveUntilLedgerSeq == null) {
-      return { ...e, remainingLedgers: null,
-        status: CRITICAL_KINDS.has(e.kind) ? "archived-or-absent" : "absent" };
+    if (!KNOWN_KINDS.has(kind)) {
+      throw new Error(
+        "unknown TTL entry kind must be one of " +
+        "instance|code|tokenBalance|merchantCap|merchantWindow: a " +
+        "typo'd critical kind must not assess as a legitimately " +
+        "absent merchant; value not echoed");
+    }
+    const base = { kind,
+      ...(label !== undefined ? { label: echoArg(label) } : {}),
+      ...(merchant !== undefined ? { merchant: echoArg(merchant) } : {}),
+      liveUntilLedgerSeq: liveUntilLedgerSeq ?? null,
+      ...(ledgerKey !== undefined ? { ledgerKey } : {}) };
+    if (liveUntilLedgerSeq == null) {
+      return { ...base, remainingLedgers: null,
+        status: CRITICAL_KINDS.has(kind) ? "archived-or-absent" : "absent" };
     }
     // Bare subtraction reinterpreted type-confused RPC values:
     // "garbage"/{} -> NaN remaining -> "ok" healthy, numeric-string/
     // vec/Infinity/float/past-u32 -> a real-looking ok. A present
     // entry's liveUntil is a u32 sequence or it is malformed.
-    if (!isU32Ledger(e.liveUntilLedgerSeq)) {
+    if (!isU32Ledger(liveUntilLedgerSeq)) {
       throw new Error(
-        `liveUntilLedgerSeq for ${e.label ?? e.kind} must be a u32 ` +
-        `ledger sequence (0..4294967295), got ${typeof e.liveUntilLedgerSeq}`);
+        `liveUntilLedgerSeq for ${echoArg(label ?? kind)} must be a u32 ` +
+        `ledger sequence (0..4294967295), got ${typeof liveUntilLedgerSeq}`);
     }
-    const remainingLedgers = e.liveUntilLedgerSeq - latestLedger;
-    return { ...e, remainingLedgers,
+    const remainingLedgers = liveUntilLedgerSeq - latestLedger;
+    return { ...base, remainingLedgers,
       status: remainingLedgers <= thresholdLedgers ? "due" : "ok" };
   });
 }
 
 export function summarizeTtl(assessed) {
-  for (const e of assessed) {
-    if (!KNOWN_STATUSES.has(e.status)) {
-      throw new Error(
-        `unknown TTL entry status ${JSON.stringify(e.status)}: an ` +
-        "unrecognized status must not summarize as healthy");
+  if (!Array.isArray(assessed) || hasHole(assessed))
+    throw new Error("summarizeTtl assessed must be an array of assessed entries");
+  const snapshot = assessed.map((e, i) => {
+    if (!(i in assessed) || !e || typeof e !== "object" || Array.isArray(e))
+      throw new Error("summarizeTtl assessed must be an array of assessed entries");
+    let status, remainingLedgers;
+    try { ({ status, remainingLedgers } = e); } catch {
+      throw new Error("summarizeTtl entry must be a readable assessed entry");
     }
-  }
-  const count = (s) => assessed.filter((e) => e.status === s).length;
-  const live = assessed.filter((e) => e.remainingLedgers != null);
+    if (!KNOWN_STATUSES.has(status)) {
+      throw new Error(
+        "unknown TTL entry status must be one of " +
+        "ok|due|absent|archived-or-absent|malformed: an " +
+        "unrecognized status must not summarize as healthy; " +
+        "value not echoed");
+    }
+    // A string remainingLedgers summarized healthy with a null min
+    // (2026-12-25 probe); remaining is a signed ledger delta or null.
+    if (remainingLedgers !== null && remainingLedgers !== undefined
+        && !(Number.isSafeInteger(remainingLedgers)
+          && Math.abs(remainingLedgers) <= 0xffffffff))
+      throw new Error(
+        "remainingLedgers must be an integer ledger delta or null; " +
+        "value not echoed");
+    return { status, remainingLedgers: remainingLedgers ?? null };
+  });
+  const count = (st) => snapshot.filter((e) => e.status === st).length;
+  const live = snapshot.filter((e) => e.remainingLedgers != null);
   return {
     ok: count("ok"), due: count("due"), absent: count("absent"),
     archivedOrAbsent: count("archived-or-absent"),
@@ -499,15 +542,153 @@ export async function checkVaultTtl({
   };
 }
 
-/** JSON-safe view of a check/maintain report (drops XDR ledger keys). */
-export function ttlReportJson(report) {
-  const strip = ({ ledgerKey, ...rest }) => rest;
-  return {
-    ...report,
-    entries: report.entries?.map(strip),
-    ...(report.before ? { before: ttlReportJson(report.before) } : {}),
-    ...(report.after ? { after: ttlReportJson(report.after) } : {}),
+/** JSON-safe view of a check/maintain report (drops XDR ledger keys).
+ *  Known fields only, snapshot at the boundary (2026-12-25 probe):
+ *  the spread version rode every hand-built report/entry field raw
+ *  into the keeper JSON line (seed/credentialed URL/ANSI), let a
+ *  report override the line's type/mode, and recursed forever on a
+ *  cyclic before. Labels/identities go through echoArg, problem/
+ *  error text through sanitizeErrorText, typed fields refuse named
+ *  with the value never echoed; honest reports byte-identical. */
+export function ttlReportJson(report, depth = 0) {
+  const bad = (what) => {
+    throw new Error(`ttl report ${what} must be the shape checkVaultTtl/` +
+      "maintainVaultTtl produce; value not echoed");
   };
+  if (!report || typeof report !== "object" || Array.isArray(report)
+      || depth > 2)
+    bad("argument");
+  const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const intOrNull = (v, what, signed = false) => {
+    if (v === null) return null;
+    if (!Number.isSafeInteger(v) || Math.abs(v) > 0xffffffff
+        || (!signed && v < 0)) bad(what);
+    return v;
+  };
+  const textList = (v, what, clean) => {
+    if (!Array.isArray(v) || hasHole(v)) bad(what);
+    return v.map((x, i) => {
+      if (!(i in v) || typeof x !== "string") bad(what);
+      return clean(x);
+    });
+  };
+  const entryJson = (e) => {
+    if (!isObj(e)) bad("entries");
+    let kind, label, merchant, liveUntilLedgerSeq, remainingLedgers, status;
+    try {
+      ({ kind, label, merchant, liveUntilLedgerSeq, remainingLedgers,
+        status } = e);
+    } catch { bad("entries"); }
+    if (!KNOWN_KINDS.has(kind)) bad("entry kind");
+    if (!KNOWN_STATUSES.has(status)) bad("entry status");
+    return { kind,
+      ...(label !== undefined ? { label: echoArg(label) } : {}),
+      ...(merchant !== undefined ? { merchant: echoArg(merchant) } : {}),
+      ...(liveUntilLedgerSeq !== undefined
+        ? { liveUntilLedgerSeq: intOrNull(liveUntilLedgerSeq,
+            "entry liveUntilLedgerSeq") } : {}),
+      ...(remainingLedgers !== undefined
+        ? { remainingLedgers: intOrNull(remainingLedgers,
+            "entry remainingLedgers", true) } : {}),
+      status };
+  };
+  const txJson = (t) => {
+    if (!isObj(t)) bad("restored/extended");
+    let hash, ledger, entries;
+    try { ({ hash, ledger, entries } = t); } catch { bad("restored/extended"); }
+    if (typeof hash !== "string" || !/^[0-9a-fA-F]{64}$/.test(hash))
+      bad("tx hash");
+    return { hash, ledger: intOrNull(ledger, "tx ledger"),
+      entries: textList(entries, "tx entries", echoArg) };
+  };
+  const summaryJson = (v) => {
+    if (!isObj(v)) bad("summary");
+    const out = {};
+    for (const k of ["ok", "due", "absent", "archivedOrAbsent", "malformed",
+        "minRemainingLedgers", "healthy", "discoveryProblems",
+        "entryProblems"]) {
+      let x;
+      try { x = v[k]; } catch { bad("summary"); }
+      if (x === undefined) continue;
+      out[k] = k === "healthy"
+        ? (typeof x === "boolean" ? x : bad("summary healthy"))
+        : k.endsWith("Problems")
+          ? textList(x, `summary ${k}`, sanitizeErrorText)
+          : intOrNull(x, `summary ${k}`, k === "minRemainingLedgers");
+    }
+    return out;
+  };
+  const out = {};
+  for (const k of Object.keys(report)) {
+    let v;
+    switch (k) {
+      case "contractId":
+        try { v = report.contractId; } catch { bad("contractId"); }
+        out.contractId = echoArg(v); break;
+      case "latestLedger": case "thresholdLedgers":
+      case "extendToLedgers": case "rounds":
+        try { v = report[k]; } catch { bad(k); }
+        out[k] = intOrNull(v, k); break;
+      case "healthy":
+        try { v = report.healthy; } catch { bad("healthy"); }
+        if (typeof v !== "boolean") bad("healthy");
+        out.healthy = v; break;
+      case "discovered": {
+        try { v = report.discovered; } catch { bad("discovered"); }
+        if (!isObj(v)) bad("discovered");
+        let merchants, token, problems;
+        try { ({ merchants, token, problems } = v); }
+        catch { bad("discovered"); }
+        out.discovered = {
+          merchants: textList(merchants, "discovered merchants", echoArg),
+          token: token === null ? null : echoArg(token),
+          problems: textList(problems, "discovered problems",
+            sanitizeErrorText) };
+        break;
+      }
+      case "discoveryProblems": case "entryProblems":
+        try { v = report[k]; } catch { bad(k); }
+        out[k] = textList(v, k, sanitizeErrorText); break;
+      case "entries":
+        try { v = report.entries; } catch { bad("entries"); }
+        if (!Array.isArray(v) || hasHole(v)) bad("entries");
+        out.entries = v.map((e, i) => {
+          if (!(i in v)) bad("entries");
+          return entryJson(e);
+        });
+        break;
+      case "summary":
+        try { v = report.summary; } catch { bad("summary"); }
+        out.summary = summaryJson(v); break;
+      case "restored": case "extended":
+        try { v = report[k]; } catch { bad(k); }
+        if (!Array.isArray(v) || hasHole(v)) bad(k);
+        out[k] = v.map((t, i) => {
+          if (!(i in v)) bad(k);
+          return txJson(t);
+        });
+        break;
+      case "restoreFailures": {
+        try { v = report.restoreFailures; } catch { bad(k); }
+        if (!Array.isArray(v) || hasHole(v)) bad(k);
+        out.restoreFailures = v.map((f, i) => {
+          if (!(i in v) || !isObj(f)) bad(k);
+          let entries, error;
+          try { ({ entries, error } = f); } catch { bad(k); }
+          return { entries: textList(entries, "restoreFailure entries",
+              echoArg),
+            error: sanitizeErrorText(error) };
+        });
+        break;
+      }
+      case "before": case "after":
+        try { v = report[k]; } catch { bad(k); }
+        out[k] = ttlReportJson(v, depth + 1); break;
+      default:
+        break; // unknown fields dropped, never read or rendered
+    }
+  }
+  return out;
 }
 
 // ---- extend / restore transactions -------------------------------------------
@@ -631,7 +812,7 @@ export async function maintainVaultTtl({
     throw new Error("maintainVaultTtl needs signerKeypair (fee payer; anyone may pay)");
   }
   if (!Number.isInteger(maxRounds) || maxRounds < 1) {
-    throw new Error(`maxRounds must be a positive integer, got ${maxRounds}`);
+    throw new Error(`maxRounds must be a positive integer, got ${echoArg(maxRounds)}`);
   }
   const rpcImpl = checkOpts.rpcImpl ?? new StellarSdk.rpc.Server(SOROBAN_RPC_URL);
   const opts = { ...checkOpts, contractId, rpcImpl };

@@ -172,18 +172,34 @@ export async function runKeeper({
   vaults, check, signerKeypair, thresholdLedgers, extendToLedgers, rpcImpl,
   checkImpl = checkVaultTtl, maintainImpl = maintainVaultTtl,
   log = (line) => console.log(line),
-}) {
-  if (!vaults.length) {
-    throw new Error("no vault: pass --vault <contractId> or set TOLLGATE_VAULT");
+} = {}) {
+  // Direct-feed options refuse named before any check/maintain
+  // (2026-12-25 probe): a null/string vaults crashed unnamed, a
+  // duplicate vault was maintained twice (double fee), check:"yes"
+  // silently picked check mode, and seed thresholds rode to the
+  // impl. Values never echoed.
+  if (!Array.isArray(vaults) || !vaults.length) {
+    throw new Error("no vault: pass --vault <contractId> or set " +
+      "TOLLGATE_VAULT (runKeeper vaults must be a non-empty array)");
   }
-  assertVaultIds(vaults); // before any check/maintain or JSON line
+  const list = [...new Set(vaults)];
+  assertVaultIds(list); // before any check/maintain or JSON line
+  if (typeof check !== "boolean")
+    throw new Error("runKeeper check must be a boolean");
+  if (typeof log !== "function")
+    throw new Error("runKeeper log must be a function");
+  if (typeof (check ? checkImpl : maintainImpl) !== "function")
+    throw new Error("runKeeper checkImpl/maintainImpl must be a function");
+  validateTtlParams({
+    thresholdLedgers: thresholdLedgers ?? DEFAULT_TTL_THRESHOLD_LEDGERS,
+    extendToLedgers: extendToLedgers ?? DEFAULT_TTL_EXTEND_TO_LEDGERS });
   if (!check && !signerKeypair) {
     throw new Error(
       "maintain mode needs TOLLGATE_OWNER_SECRET (fee payer for " +
       "extend/restore); use --check for a read-only report");
   }
   const results = [];
-  for (const contractId of vaults) {
+  for (const contractId of list) {
     try {
       const report = check
         ? await checkImpl(
@@ -191,9 +207,18 @@ export async function runKeeper({
         : await maintainImpl(
           { contractId, signerKeypair, thresholdLedgers, extendToLedgers,
             rpcImpl });
-      const healthy = check ? report.summary.healthy : report.healthy;
-      const line = { type: "tollgate.ttl", mode: check ? "check" : "maintain",
-        healthy, ...ttlReportJson(report) };
+      // Healthy is a boolean fact, not truthiness: summary.healthy
+      // "yes" read healthy, and the report spread overrode the
+      // line's type/mode with a seed (2026-12-25 probe). The JSON
+      // view is known-fields-only; identity fields are the keeper's.
+      const json = ttlReportJson(report);
+      const healthy = check ? json.summary?.healthy : json.healthy;
+      if (typeof healthy !== "boolean")
+        throw new Error("malformed ttl report from " +
+          `${check ? "check" : "maintain"} (expected a boolean healthy)`);
+      const { healthy: _reportHealthy, ...rest } = json;
+      const line = { type: "tollgate.ttl",
+        mode: check ? "check" : "maintain", healthy, ...rest };
       log(JSON.stringify(line));
       results.push({ contractId, healthy, report });
     } catch (e) {
