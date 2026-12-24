@@ -75,6 +75,27 @@ export const DEFAULT_EXPIRY_REMINDER_LEDGERS = 720;
 export const DEFAULT_STATE_PATH = join(homedir(), ".tollgate", "notify-state.json");
 const MAX_SEEN_KEYS = 1000; // request ids are monotonic; old keys can age out
 
+// Ledger sequences are u32 on-chain (indexer.js enforces the same
+// bound on latest.sequence). A clock/cursor value outside it is
+// malformed, never coerced: a >u32 latest ledger marked every
+// pending request "expired", and junk event ledgers rode Math.max
+// coercion into cursorLedger — float/Infinity/NaN persisted as
+// 1.5/null and bricked the next loadState. Values are never echoed
+// (a seed-shaped string rode the warning log verbatim).
+const U32_MAX = 4294967295;
+const isLedgerSequence = (v) =>
+  Number.isSafeInteger(v) && v >= 1 && v <= U32_MAX;
+const isCursorLedger = (v) =>
+  Number.isSafeInteger(v) && v >= 0 && v <= U32_MAX;
+// Transport-error text for the clock warning: keep the honest
+// message (rpc down), strip controls/bidi, redact URL/StrKey
+// shapes, bound the length (same recipe as indexer fetchDenials).
+const sanitizeClockError = (e) => String(e?.message ?? e)
+  .replace(/https?:\/\/\S+/g, "[url]")
+  .replace(/\b[SC][A-Z2-7]{55}\b/g, "[strkey]")
+  .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/g, " ")
+  .slice(0, 200);
+
 export const WEBHOOK_FORMATS = ["slack", "discord", "json"];
 
 /** Split a vault list value ("C…,C…" or a single id) into clean ids. */
@@ -456,8 +477,7 @@ export function loadState(statePath) {
             || state.seen.some((k) => typeof k !== "string"))) throw badShape();
     if (state.seeded !== undefined && typeof state.seeded !== "boolean")
       throw badShape();
-    if (state.cursorLedger !== undefined
-        && (!Number.isInteger(state.cursorLedger) || state.cursorLedger < 0))
+    if (state.cursorLedger !== undefined && !isCursorLedger(state.cursorLedger))
       throw badShape();
   }
   return parsed;
@@ -536,12 +556,13 @@ export function buildNotification({ vault, action, id, to, amount, expiresLedger
 export function planNotifications({ vault, events, pending, vaultState, notifyHistory = false,
   currentLedger = null, expiryReminderLedgers = DEFAULT_EXPIRY_REMINDER_LEDGERS }) {
   assertVaultId(vault, "planNotifications vault");
-  // A junk clock must fail named, not silently disable reminders.
-  if (currentLedger != null
-      && (!Number.isInteger(currentLedger) || currentLedger < 0))
-    throw new Error(`currentLedger must be a non-negative integer ledger, got ${currentLedger}`);
-  if (!Number.isInteger(expiryReminderLedgers) || expiryReminderLedgers < 0)
-    throw new Error(`expiryReminderLedgers must be a non-negative integer, got ${expiryReminderLedgers}`);
+  // A junk clock must fail named, not silently disable reminders —
+  // and a >u32 clock must not mark every pending request expired.
+  // Values never echo (seed-shaped input rode the error verbatim).
+  if (currentLedger != null && !isLedgerSequence(currentLedger))
+    throw new Error("currentLedger must be a ledger sequence (integer 1..4294967295)");
+  if (!isCursorLedger(expiryReminderLedgers))
+    throw new Error("expiryReminderLedgers must be an integer between 0 and 4294967295");
   const seen = new Set(vaultState?.seen ?? []);
   const seeded = vaultState?.seeded === true;
   const approvalEvents = (events ?? [])
@@ -835,6 +856,17 @@ async function pollVault(vaultState, {
 }) {
 
   const events = await fetchEvents([vault], { lookbackLedgers });
+  // Shape-check before anything is delivered: a junk container or
+  // element crashed unnamed, and a junk ledger poisoned the
+  // persisted cursorLedger (or crashed after delivery, so the
+  // notice re-sent next poll). Refuse named like a fetch failure —
+  // this vault retries next poll, siblings unaffected, value never
+  // echoed. A missing/null ledger is honest (no cursor advance).
+  if (!Array.isArray(events)
+      || events.some((e) => !e || typeof e !== "object" || Array.isArray(e)))
+    throw new Error("malformed events from event fetch (expected an array of event objects)");
+  if (events.some((e) => e.ledger != null && !isLedgerSequence(e.ledger)))
+    throw new Error("malformed event ledger from event fetch (expected a ledger sequence 1..4294967295)");
   let pending = [];
   let pendingError = null;
   if (sourceAccount) {
@@ -883,8 +915,12 @@ async function pollVault(vaultState, {
   const newVaultState = {
     seeded: true,
     seen: [...seen].slice(-MAX_SEEN_KEYS),
+    // Both sides shape-checked above / at loadState, so the max is
+    // exact integer arithmetic — never a coerced or non-finite value
+    // that would persist as null and brick the next load.
     cursorLedger: Math.max(
-      vaultState.cursorLedger ?? 0,
+      isCursorLedger(vaultState.cursorLedger ?? 0)
+        ? vaultState.cursorLedger ?? 0 : 0,
       ...events.map((e) => e.ledger ?? 0), 0),
     updatedAt: new Date().toISOString(),
   };
@@ -946,14 +982,19 @@ export async function runOnce({
   let currentLedger = null;
   if (fetchLatestLedger) {
     try {
+      if (typeof fetchLatestLedger !== "function")
+        throw new Error("fetchLatestLedger is not a function");
       const v = await fetchLatestLedger();
-      if (!Number.isInteger(v) || v < 0)
-        throw new Error(`latest ledger read returned ${v}`);
+      // Sequence shape, not just integer>=0: 0 is no ledger, and a
+      // >u32 value would mark every pending request expired. The
+      // value itself never echoes into the warning.
+      if (!isLedgerSequence(v))
+        throw new Error("malformed latest ledger sequence");
       currentLedger = v;
     } catch (e) {
       errLog(JSON.stringify({
         type: "tollgate.notify.warning",
-        warning: `latest ledger unreadable (${e.message}); expiry reminders skipped this poll`,
+        warning: `latest ledger unreadable (${sanitizeClockError(e)}); expiry reminders skipped this poll`,
       }));
     }
   }
