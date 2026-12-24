@@ -12,7 +12,7 @@
 // Plus live reads (policy / window / balance / allowlist) via simulation,
 // so the dashboard shows budget remaining as the contract itself sees it.
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { sanitizeErrorText } from "./lint.js";
+import { sanitizeErrorText, checkStrKey, echoArg } from "./lint.js";
 import { DENY_REASONS, OWNER_ADMIN_METHODS, SOROBAN_RPC, HORIZON_URL, assertHorizonUrl, extractContractErrorCode, decodePendingQueue, decodeSimAmount, decodePolicyState, decodeWindowState, decodeMerchantWindowState, decodeAllowlist } from "./vault.js";
 
 export { extractContractErrorCode };
@@ -1075,16 +1075,99 @@ export function summarizeFleet(vaults) {
  *  spends" during an RPC outage must never read as "never spent".
  *  fetchState/fetchEvents/fetchDenialsImpl are injectable for
  *  offline tests. */
-export async function indexFleet(registry, {
-  checkSpendFor,
-  rpcImpl,
-  horizonUrl,
-  fetchState = fetchVaultState,
-  fetchEvents = fetchVaultEvents,
-  fetchDenialsImpl = fetchDenials,
-} = {}) {
+export async function indexFleet(registry, opts = {}) {
+  let checkSpendFor, rpcImpl, horizonUrl,
+    fetchState = fetchVaultState, fetchEvents = fetchVaultEvents,
+    fetchDenialsImpl = fetchDenials;
+  try {
+    ({ checkSpendFor, rpcImpl, horizonUrl,
+       fetchState = fetchVaultState, fetchEvents = fetchVaultEvents,
+       fetchDenialsImpl = fetchDenials } = opts ?? {});
+  } catch (e) {
+    throw new Error(
+      `indexFleet: options could not be read (${sanitizeErrorText(e)})`);
+  }
+  // Registry entries are snapshotted + validated here, not only in
+  // dashboard's loadRegistry: indexFleet is also a direct-feed API,
+  // and it used to spread each entry verbatim into the result — a
+  // seed pasted as name/asset/contractId/agent/owner/merchant or
+  // any unknown extra field rode the fleet whole (asset minted a
+  // seed-named spentByAsset bucket), a credentialed-URL/ANSI/bidi
+  // label rode raw, a duplicate contractId double-counted every
+  // spend, null/string/array entries silently became nameless
+  // vaults, and a throwing entry getter rejected with the seed
+  // itself (2026-12-25 probe). Same shapes loadRegistry enforces;
+  // labels ride echoArg (seed/URL redaction, termSafe, cap — honest
+  // short labels byte-identical), unknown fields are dropped, and
+  // refusals name the entry without echoing its values.
+  if (!Array.isArray(registry))
+    throw new Error(
+      "indexFleet: registry must be an array of vault entries");
+  if (!registry.length)
+    throw new Error("indexFleet: registry names no vaults (empty array)");
+  const seenIds = new Set(), seenNames = new Set();
+  // Array.from, not .map: a hole in the registry must refuse named
+  // as entry N, not slip through as undefined stateResults.
+  const entries = Array.from(registry, (raw, i) => {
+    const where = `indexFleet: registry entry ${i + 1}`;
+    let entry;
+    try {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw))
+        throw new Error(
+          `${where} must be an object {contractId, agent, name?, asset?}`);
+      entry = {};
+      for (const f of ["name", "contractId", "agent", "asset",
+                       "merchant", "owner", "network"])
+        if (raw[f] !== undefined) entry[f] = raw[f];
+    } catch (e) {
+      if (e.message?.startsWith(where)) throw e;
+      throw new Error(
+        `${where} could not be read (${sanitizeErrorText(e)})`);
+    }
+    for (const [field, kind] of [["contractId", "contract"],
+                                 ["agent", "account"]]) {
+      const check = checkStrKey(entry[field]);
+      if (check.error || check.kind !== kind)
+        throw new Error(
+          `${where}: ${field} must be a valid ` +
+          `${kind === "contract" ? "C…" : "G…"} StrKey (value not echoed)`);
+    }
+    if (seenIds.has(entry.contractId))
+      throw new Error(
+        `indexFleet: registry has a duplicate contractId ${entry.contractId}`);
+    seenIds.add(entry.contractId);
+    for (const field of ["name", "asset"])
+      if (entry[field] != null
+          && (typeof entry[field] !== "string" || !entry[field].trim()))
+        throw new Error(`${where}: ${field} must be a non-empty string`);
+    for (const field of ["merchant", "owner"])
+      if (entry[field] != null) {
+        const check = checkStrKey(entry[field]);
+        if (check.error || check.kind !== "account")
+          throw new Error(
+            `${where}: ${field} must be a valid G… StrKey ` +
+            `(value not echoed)`);
+      }
+    if (entry.network != null && entry.network !== "testnet")
+      throw new Error(
+        `${where}: network must be "testnet" (this indexer reads ` +
+        `testnet only, value not echoed)`);
+    entry.name = echoArg(entry.name?.trim()
+      ?? `vault-${entry.contractId.slice(1, 7)}`);
+    entry.asset = echoArg(entry.asset?.trim() ?? "unknown");
+    if (seenNames.has(entry.name))
+      throw new Error(
+        `indexFleet: registry has a duplicate entry name ` +
+        echoArg(JSON.stringify(entry.name)));
+    seenNames.add(entry.name);
+    return entry;
+  });
+  registry = entries;
+  // Sync-throwing fetchers land where their async twins do
+  // (stateError / coverage), sanitized — a bare call inside .map
+  // rejected the whole fleet with the raw throw.
   const stateResults = await Promise.all(registry.map((entry) =>
-    fetchState({ ...entry, rpcImpl }).then(
+    Promise.resolve().then(() => fetchState({ ...entry, rpcImpl })).then(
       (state) => ({ state, stateError: null }),
       (e) => ({ state: null, stateError: sanitizeErrorText(e) }))));
   const tokenContractIds = [...new Set(
@@ -1104,8 +1187,10 @@ export async function indexFleet(registry, {
     // without an owner fetchDenials labels coverage incomplete.
     const owner = stateResults[i].state?.policy?.owner ?? entry.owner ?? null;
     const { denials, coverage: denialsCoverage } =
-      await fetchDenialsImpl({ ...entry, owner },
-        checkSpendFor?.(entry), { rpcImpl, horizonUrl }).catch((e) => ({
+      await Promise.resolve()
+        .then(() => fetchDenialsImpl({ ...entry, owner },
+          checkSpendFor?.(entry), { rpcImpl, horizonUrl }))
+        .catch((e) => ({
         denials: [],
         coverage: { complete: false, pagesFetched: 0, truncated: false,
           error: sanitizeErrorText(e), ownerScanned: false },

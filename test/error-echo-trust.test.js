@@ -207,14 +207,14 @@ test("mcp tool error sanitized, intent policy never echoes, honest exact", async
 });
 
 test("indexFleet state/events/denials errors sanitized, honest exact", async () => {
-  const out = await indexFleet([{ contractId: VAULT, name: "x" }], {
+  const out = await indexFleet([{ contractId: VAULT, name: "x", agent: "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B" }], {
     fetchState: async () => { throw new Error(EVIL); },
     fetchEvents: async () => { throw new Error(EVIL); },
     fetchDenialsImpl: async () => { throw new Error(EVIL); } });
   clean(out.vaults[0].stateError, "stateError");
   clean(out.coverage.eventsError, "eventsError");
   clean(out.vaults[0].denialsCoverage.error, "denials coverage.error");
-  const junk = await indexFleet([{ contractId: VAULT, name: "x" }], {
+  const junk = await indexFleet([{ contractId: VAULT, name: "x", agent: "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B" }], {
     fetchState: async () => { throw Object.create(null); },
     fetchEvents: async () => { throw null; },
     fetchDenialsImpl: async () => {
@@ -222,7 +222,7 @@ test("indexFleet state/events/denials errors sanitized, honest exact", async () 
   assert.equal(junk.vaults[0].stateError, "unknown error");
   assert.equal(junk.coverage.eventsError, "unknown error");
   assert.equal(junk.vaults[0].denialsCoverage.error, "unknown error");
-  const honest = await indexFleet([{ contractId: VAULT, name: "x" }], {
+  const honest = await indexFleet([{ contractId: VAULT, name: "x", agent: "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B" }], {
     fetchState: async () => { throw new Error("rpc down"); },
     fetchEvents: async () => [],
     fetchDenialsImpl: async () => ({ denials: [],

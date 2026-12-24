@@ -345,8 +345,8 @@ test("fetchDenials labels Horizon failure and page-cap truncation as incomplete 
 
 test("indexFleet keeps partial-failure evidence instead of silent null/empty", async () => {
   const registry = [
-    { name: "ok", contractId: VAULT, agent: "GOK", asset: "XLM" },
-    { name: "dark", contractId: CAPPED, agent: "GDARK", asset: "XLM" },
+    { name: "ok", contractId: VAULT, agent: MERCHANT, asset: "XLM" },
+    { name: "dark", contractId: CAPPED, agent: "GAAGIY7J4VZM2LG63TJ43OGR2ZNNGKFFSEXLQW7HW2VILUXMXWHZXHKW", asset: "XLM" },
   ];
   const state = {
     policy: { window_limit: 100n, revoked: false, token: null },
@@ -388,7 +388,7 @@ test("indexFleet keeps partial-failure evidence instead of silent null/empty", a
 });
 
 test("indexFleet salvages partial events instead of rejecting the whole fleet", async () => {
-  const registry = [{ name: "ok", contractId: VAULT, agent: "GOK", asset: "XLM" }];
+  const registry = [{ name: "ok", contractId: VAULT, agent: MERCHANT, asset: "XLM" }];
   const state = {
     policy: { window_limit: 100n, revoked: false, token: null },
     window: { spent: 0n, effective_spent: 0n }, balance: 0n,
