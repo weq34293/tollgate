@@ -107,6 +107,20 @@ export function assertVaultIds(ids, label = "vault id") {
   return ids;
 }
 
+/** One vault id at a direct-feed entry (buildNotification /
+ *  planNotifications / hand-built notification / routing / state
+ *  key): the CLI boundary was sealed first, but a hand-built call
+ *  still rode any value verbatim into the message, the copy-paste
+ *  approve command, the jsHint string, the webhook body and the
+ *  Idempotency-Key header (2026-12-24 probe: an S… seed in all of
+ *  them, shell metacharacters in the approve hint, a seed key
+ *  echoed whole by the webhook-routing refusal). Same shape, same
+ *  named refusal, value never echoed. */
+export function assertVaultId(vault, label = "vault id") {
+  assertVaultIds([vault], label);
+  return vault;
+}
+
 // ---- webhook routing --------------------------------------------------
 
 // Stellar contract ids: "C" + 55 base32 chars. A --webhook value of
@@ -158,6 +172,7 @@ export function parseWebhookMap(value, label = "--webhook") {
         `${label} entry must be <vault>=<url> with a C… contract id ` +
         `(value not echoed: webhook URLs are secret)`);
     }
+    assertVaultId(vault, `${label} entry vault`); // checksum, not just shape
     map[vault] = assertWebhookUrl(url, `${label} for vault ${vault}`);
   }
   return map;
@@ -172,9 +187,9 @@ export function normalizeWebhookByVault(webhookByVault, vaults = null) {
     ? [...webhookByVault.entries()] : Object.entries(webhookByVault);
   const map = {};
   for (const [vault, url] of entries) {
-    if (!VAULT_ID_RE.test(vault)) {
-      throw new Error(`dedicated webhook key is not a C… contract id: ${echoArg(vault)}`);
-    }
+    // Checksum shape, value never echoed: the key may be a pasted
+    // secret seed (the old refusal echoed it whole).
+    assertVaultId(vault, "dedicated webhook key");
     map[vault] = assertWebhookUrl(url, `dedicated webhook for vault ${vault}`);
   }
   if (vaults) {
@@ -192,6 +207,7 @@ export function normalizeWebhookByVault(webhookByVault, vaults = null) {
 /** The webhook a vault's notifications go to: its dedicated route
  *  when configured, else the global fallback, else null. */
 export function resolveWebhook(vault, { webhookUrl = null, webhookByVault = {} } = {}) {
+  assertVaultId(vault, "resolveWebhook vault");
   return webhookByVault?.[vault] ?? webhookUrl ?? null;
 }
 
@@ -423,6 +439,16 @@ export function loadState(statePath) {
   // seen-as-string became a char-wise Set, seeded:"yes" reseeded
   // and could swallow the backlog — all re-notify/spam or silence
   // instead of a named refusal.
+  // Vault keys are ids, not free text: a junk key (a seed persisted
+  // before the boundary check, a hand-edited typo) used to load and
+  // re-persist forever while its dedupe state matched no watched
+  // vault. Refuse named, value never echoed.
+  try {
+    assertVaultIds(Object.keys(parsed.vaults),
+      `notify state file ${echoArg(statePath)} vault key`);
+  } catch (e) {
+    throw new Error(`${e.message}; fix or delete the state file explicitly`);
+  }
   for (const state of Object.values(parsed.vaults)) {
     if (!state || typeof state !== "object" || Array.isArray(state)) throw badShape();
     if (state.seen !== undefined
@@ -449,6 +475,7 @@ const eventKey = (action, id) => `${action}:${id}`;
 // ---- notification shape ----------------------------------------------
 
 export function buildNotification({ vault, action, id, to, amount, expiresLedger, ledger, txHash, at, source, ledgersRemaining = null }) {
+  assertVaultId(vault, "buildNotification vault");
   // Bound before allocating: amount arrives from indexer/pending
   // decoding, and BigInt(amount) first meant a giant amount string
   // allocated a giant BigInt before fromStroops' 128-digit bound
@@ -508,6 +535,7 @@ export function buildNotification({ vault, action, id, to, amount, expiresLedger
  *  notification's key once delivery succeeds. */
 export function planNotifications({ vault, events, pending, vaultState, notifyHistory = false,
   currentLedger = null, expiryReminderLedgers = DEFAULT_EXPIRY_REMINDER_LEDGERS }) {
+  assertVaultId(vault, "planNotifications vault");
   // A junk clock must fail named, not silently disable reminders.
   if (currentLedger != null
       && (!Number.isInteger(currentLedger) || currentLedger < 0))
@@ -638,6 +666,11 @@ const commandLines = (n) => n.event === "expired"
  *  notification unchanged. */
 export function formatWebhookPayload(notification, format = "json") {
   const n = notification;
+  // A hand-built notification's vault rides every payload shape
+  // (and the synthesized approve/reject commands); a vaultless
+  // generic payload stays generic.
+  if (n && n.vault !== undefined)
+    assertVaultId(n.vault, "notification vault");
   if (format === "json") return n;
   const fields = notificationFields(n);
   const commands = commandLines(n).join("\n");
@@ -703,6 +736,9 @@ export function formatWebhookPayload(notification, format = "json") {
  *  receiver can drop duplicates instead of re-alerting the owner. */
 export function notificationEventId(notification) {
   const { vault, event, requestId } = notification ?? {};
+  // The id rides Idempotency-Key headers; a junk vault must refuse
+  // named instead of minting a header carrying it (a seed, say).
+  if (vault !== undefined) assertVaultId(vault, "notification vault");
   return vault && event && requestId != null
     ? `tollgate:${vault}:${event}:${requestId}` : null;
 }

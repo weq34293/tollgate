@@ -68,8 +68,12 @@ test("notify: unknown/interval/lookback/format (argv + env) and webhook key echo
   assertEchoSafe(refusal(() => parseNotifyArgs(["--lookback-ledgers", EVIL], {})), "lookback");
   assertEchoSafe(refusal(() => parseNotifyArgs(["--webhook-format", EVIL], {})), "format argv");
   assertEchoSafe(refusal(() => parseNotifyArgs([], { TOLLGATE_NOTIFY_FORMAT: EVIL })), "format env");
-  assertEchoSafe(refusal(() =>
-    normalizeWebhookByVault({ [EVIL]: "https://x.test/hook" })), "webhook key");
+  // Webhook key: not echoed at all now (it may be a pasted secret
+  // seed — notify-vault-shape-trust), stronger than escaped echo.
+  assert.equal(refusal(() =>
+    normalizeWebhookByVault({ [EVIL]: "https://x.test/hook" })),
+    "dedicated webhook key must be a valid C… contract id (checksum StrKey); " +
+    "value not echoed in case a secret seed was pasted");
   const long = refusal(() => parseNotifyArgs(["--interval", "9".repeat(5000)], {}));
   assert.ok(long.length < 300, `overlong echo not capped: ${long.length}`);
   assert.equal(refusal(() => parseNotifyArgs(["--bogus"], {})),

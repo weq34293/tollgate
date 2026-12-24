@@ -12,7 +12,7 @@ import { buildNotification } from "../src/notify.js";
 
 const vault = (amount) => ({ vaults: [{ name: "v", contractId: "CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG", asset: "XLM",
   events: [{ kind: "spend", ledger: 1, to: "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B", amount, txHash: "a".repeat(64) }], denials: [] }] });
-const notify = (amount) => buildNotification({ vault: "C", action: "requested",
+const notify = (amount) => buildNotification({ vault: "CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG", action: "requested",
   id: 1, to: "G", amount, source: "pending" });
 const I128_MAX = (2n ** 127n - 1n).toString();
 
