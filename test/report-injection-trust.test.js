@@ -79,7 +79,7 @@ test("honest CSV stays byte-identical: unicode, comma/quote quoting, signed numb
 
 test("detail text and malformed refusals escape foreign strings at construction", () => {
   const r = buildAuditReport({ vaults: [V({ events: [
-    { kind: "owner", action: "deposit\u001b[2K\rFORGED", amount: "5",
+    { kind: "owner", action: "deposit", amount: "5",
       ledger: 1, txHash: HASH },
     { kind: "owner", action: "agent_rot", oldAgent: "GAAGIY7J4VZM2LG63TJ43OGR2ZNNGKFFSEXLQW7HW2VILUXMXWHZXHKW",
       newAgent: "GDXGSGD7I4OGKKDHO4JVKEFXEHDA2UVDOVBBXDUBBIZSZGTNDOP3L62Q", ledger: 2, txHash: "b".repeat(64) },
@@ -90,7 +90,7 @@ test("detail text and malformed refusals escape foreign strings at construction"
   for (const row of r.rows) {
     assert.ok(!/[\u0000-\u001f\u007f]/.test(row.detail), JSON.stringify(row.detail));
   }
-  assert.ok(r.rows[0].detail.includes("\\x1b[2K\\x0dFORGED"), r.rows[0].detail);
+  assert.equal(r.rows[0].detail, "owner deposit");
   assert.throws(() => buildAuditReport({ vaults: [V({ events: [
     { kind: "owner", action: "x\u001b[2K\rFORGED-OK", amount: "-5",
       ledger: 1, txHash: HASH }] })] }),

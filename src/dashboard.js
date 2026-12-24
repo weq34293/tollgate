@@ -28,6 +28,12 @@ import { indexFleet } from "./indexer.js";
 import { fromStroops, explorerTx, explorerContract, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
 import { lintPolicy, fmtStroops, checkStrKey, echoArg, sanitizeErrorText } from "./lint.js";
 import { diffPolicies, ceilingRatioText } from "./diff.js";
+// Identity echo that preserves a muxed (M…) address: echoArg's seed
+// shape matches inside the 69-char muxed form and would hide the
+// ADDRESS_MUXED lint warning the preview exists to surface. A bare
+// seed/credentialed URL still redacts whole.
+const echoIdentity = (v) => typeof v === "string"
+  && /^M[A-Z2-7]{68}$/.test(v) ? v : echoArg(v);
 
 export const DASHBOARD_USAGE =
   "usage: npm run dashboard -- [--registry <vaults.json>]  " +
@@ -242,16 +248,26 @@ export function policyFromState(v) {
       maxTxsPerWindow: u32State(p.max_txs_per_window === undefined ? 0 : p.max_txs_per_window, 0),
       approvalThreshold: fmtStroops(p.approval_threshold ?? 0n),
       expiresLedger: u32State(p.expires_ledger === undefined ? 0 : p.expires_ledger, 0),
-      allowlist: [...allowlist],
+      // Identity/label slots redact at this boundary (2026-12-25
+      // probe): a seed pasted as owner/agent/allowlist entry/
+      // merchant-cap key rode the preview JSON and the edit form
+      // whole. echoArg keeps honest G/C ids byte-identical and a
+      // redacted entry still fails lint as malformed.
+      allowlist: allowlist.map((a) =>
+        typeof a === "string" ? echoIdentity(a) : a),
       merchantCaps: Object.fromEntries(
         Object.entries(merchantCaps)
-          .map(([merchant, cap]) => [merchant, fmtStroops(cap)])),
+          .map(([merchant, cap]) => [echoIdentity(merchant), fmtStroops(cap)])),
       balance: fmtStroops(v.state.balance ?? 0n),
       // Kill-switch state rides along: dropping it previewed a paused
       // vault as a clean spendable policy. Non-boolean chain shape is
       // state-unavailable (caught below), never truthy-coerced.
       paused: boolState(p.paused), revoked: boolState(p.revoked),
-      owner: p.owner, agent: p.agent, vault: v.contractId, token: p.token,
+      owner: typeof p.owner === "string" ? echoIdentity(p.owner) : p.owner,
+      agent: typeof p.agent === "string" ? echoIdentity(p.agent) : p.agent,
+      vault: typeof v.contractId === "string"
+        ? echoArg(v.contractId) : v.contractId,
+      token: typeof p.token === "string" ? echoIdentity(p.token) : p.token,
     };
   } catch { return null; }
 }
@@ -319,17 +335,47 @@ export function stateMalformed(v) {
 
 /** Attach currentPolicy + lint to every vault; total the findings.
  *  Present-but-malformed state counts as lintUnavailable, never as
- *  zero findings. */
+ *  zero findings. Hand-built fleet data validates before any
+ *  mutation (2026-12-25 probe): null/string vaults, missing totals
+ *  and throwing getters crashed unnamed — the getter with the seed
+ *  itself — after earlier vaults were already annotated. */
 export function annotateFleet(data) {
+  try { return annotateFleetInner(data); }
+  catch (e) {
+    if (e instanceof Error
+        && e.message.startsWith("dashboard fleet malformed:"))
+      throw e;
+    throw new Error("dashboard fleet malformed: unreadable fleet ("
+      + sanitizeErrorText(e) + ")");
+  }
+}
+function annotateFleetInner(data) {
+  const bad = (what) => {
+    throw new Error(`dashboard fleet malformed: ${what}`); };
+  if (!data || typeof data !== "object" || Array.isArray(data))
+    bad("fleet data is not an object");
+  if (!Array.isArray(data.vaults)) bad("vaults is not an array");
+  if (!data.totals || typeof data.totals !== "object"
+      || Array.isArray(data.totals)) bad("totals is not an object");
+  if (!Object.isExtensible(data.totals)) bad("totals is not writable");
+  const notes = Array.from(data.vaults, (v, i) => {
+    if (!v || typeof v !== "object" || Array.isArray(v))
+      bad(`vaults[${i}] is not an object`);
+    if (!Object.isExtensible(v)) bad(`vaults[${i}] is not writable`);
+    const currentPolicy = policyFromState(v);
+    const malformed = stateMalformed(v);
+    return { v, currentPolicy, malformed,
+      lint: currentPolicy && !malformed
+        ? lintPolicy(currentPolicy) : null };
+  });
   let lintErrors = 0, lintWarnings = 0, lintUnavailable = 0;
-  for (const v of data.vaults) {
-    v.currentPolicy = policyFromState(v);
-    v.stateMalformed = stateMalformed(v);
-    v.lint = v.currentPolicy && !v.stateMalformed
-      ? lintPolicy(v.currentPolicy) : null;
-    if (v.stateMalformed) lintUnavailable += 1;
-    lintErrors += v.lint?.errors ?? 0;
-    lintWarnings += v.lint?.warnings ?? 0;
+  for (const n of notes) {
+    n.v.currentPolicy = n.currentPolicy;
+    n.v.stateMalformed = n.malformed;
+    n.v.lint = n.lint;
+    if (n.malformed) lintUnavailable += 1;
+    lintErrors += n.lint?.errors ?? 0;
+    lintWarnings += n.lint?.warnings ?? 0;
   }
   data.totals.lintErrors = lintErrors;
   data.totals.lintWarnings = lintWarnings;
@@ -368,7 +414,9 @@ export function buildPreview(v, params) {
     merchantCaps: { ...current.merchantCaps } };
   for (const f of ["perTxCap", "windowLimit", "approvalThreshold"])
     if (get(f) != null)
-      proposed[f] = String(get(f)).trim()
+      // echoArg: a seed pasted as an amount reflected whole in the
+      // preview JSON; the redacted text still fails lint closed.
+      proposed[f] = echoArg(String(get(f)).trim())
         || (f === "approvalThreshold" ? "0" : "");
   for (const f of ["windowLedgers", "maxTxsPerWindow", "expiresLedger"])
     if (get(f) != null) {
@@ -384,10 +432,10 @@ export function buildPreview(v, params) {
       proposed[f] = raw === "" ? 0 : /^\d+$/.test(raw) ? Number(raw) : raw;
     }
   for (const f of ["owner", "agent"])
-    if (get(f) != null) proposed[f] = String(get(f)).trim();
+    if (get(f) != null) proposed[f] = echoIdentity(String(get(f)).trim());
   if (get("allowlist") != null)
     proposed.allowlist = String(get("allowlist"))
-      .split(/[\n,]+/).map((a) => a.trim()).filter(Boolean);
+      .split(/[\n,]+/).map((a) => echoIdentity(a.trim())).filter(Boolean);
   if (get("merchantCaps") != null) {
     proposed.merchantCaps = {};
     for (const line of String(get("merchantCaps")).split(/\n+/)) {
@@ -397,14 +445,18 @@ export function buildPreview(v, params) {
       // Well-formed, first occurrence: address -> cap string (lint/diff
       // validate both). Anything else is kept verbatim with an empty
       // cap so lint/diff reject it instead of it vanishing.
-      if (parts.length === 2 && !(parts[0] in proposed.merchantCaps))
-        proposed.merchantCaps[parts[0]] = parts[1];
+      if (parts.length === 2
+          && !(echoIdentity(parts[0]) in proposed.merchantCaps))
+        proposed.merchantCaps[echoIdentity(parts[0])] = echoArg(parts[1]);
       else
-        proposed.merchantCaps[trimmed] = "";
+        proposed.merchantCaps[echoArg(trimmed)] = "";
     }
   }
   return {
-    vault: { name: v.name, contractId: v.contractId, asset: v.asset },
+    vault: { name: typeof v.name === "string" ? echoArg(v.name) : v.name,
+      contractId: typeof v.contractId === "string"
+        ? echoArg(v.contractId) : v.contractId,
+      asset: typeof v.asset === "string" ? echoArg(v.asset) : v.asset },
     current, proposed,
     lint: lintPolicy(proposed),
     diff: diffPolicies(current, proposed),
@@ -413,11 +465,26 @@ export function buildPreview(v, params) {
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+// Fleet direct-feed labels (2026-12-25 probe): esc() alone reflected
+// a seed/credentialed URL/ANSI/bidi/huge name, asset, stateError,
+// action or reason code whole on the unauthenticated page. label()
+// is esc over echoArg — honest labels byte-identical.
+const label = (s) => esc(echoArg(s ?? ""));
+const txHref = (h) => typeof h === "string" && /^[0-9a-fA-F]{1,64}$/.test(h)
+  ? esc(explorerTx(h)) : "#";
+const contractHref = (id) => {
+  const c = checkStrKey(id);
+  return !c.error && c.kind === "contract" ? esc(explorerContract(id)) : "#";
+};
 // short() renders untrusted indexer/registry strings (payee,
 // merchant, agent, contract id): escape the slice — a crafted
 // value must not inject markup through its first/last chars.
-const short = (a) => typeof a === "string" && a
-  ? esc(`${a.slice(0, 6)}…${a.slice(-4)}`) : "—";
+const short = (a) => {
+  if (typeof a !== "string" || !a) return "—";
+  const redacted = echoArg(a);
+  return redacted !== a ? esc(redacted)
+    : esc(`${a.slice(0, 6)}…${a.slice(-4)}`);
+};
 // Counts (totals, per-vault spend/denial/approval counts, coverage
 // gaps, event counts/ids) are indexer-shaped: only a non-negative
 // safe integer renders as a number. A string/object payload, NaN,
@@ -437,8 +504,8 @@ const count = (x) => isCount(x) ? String(x) : "⚠️";
  *  Policy/budget amounts keep amt(): budget-left is honestly
  *  negative when window spend passes a lowered limit. */
 const amt = (v, asset) => {
-  try { return `${fromStroops(v)} ${esc(asset)}`; }
-  catch { return `⚠️ amount malformed (${esc(asset)})`; }
+  try { return `${fromStroops(v)} ${label(asset)}`; }
+  catch { return `⚠️ amount malformed (${label(asset)})`; }
 };
 // Sign check without BigInt(): a giant digit string from untrusted
 // decoding must not allocate here before fromStroops' magnitude
@@ -448,7 +515,7 @@ const isNegativeStroops = (v) =>
   || (typeof v === "number" && v < 0)
   || (typeof v === "string" && /^-[0-9]*[1-9][0-9]*$/.test(v.trim()));
 const rowAmt = (v, asset) => isNegativeStroops(v)
-  ? `⚠️ amount malformed (${esc(asset)})` : amt(v, asset);
+  ? `⚠️ amount malformed (${label(asset)})` : amt(v, asset);
 
 function lintSection(v) {
   if (v.stateMalformed ?? stateMalformed(v))
@@ -462,20 +529,20 @@ function lintSection(v) {
     ? `🧹 policy lint: <b>${count(lint.errors)} error(s), ${count(lint.warnings)} warning(s)</b>`
     : `🧹 policy lint clean ✅`;
   const findings = lint.findings.map((f) =>
-    `<p class="row finding ${f.severity}">${f.severity === "error" ? "⛔" : "⚠️"} ` +
-    `<b>${esc(f.code)}</b> (${esc(f.field)}): ${esc(f.message)}<br>fix: ${esc(f.fix)}</p>`)
+    `<p class="row finding ${label(f.severity)}">${f.severity === "error" ? "⛔" : "⚠️"} ` +
+    `<b>${label(f.code)}</b> (${label(f.field)}): ${label(f.message)}<br>fix: ${label(f.fix)}</p>`)
     .join("");
   const field = (name, label, value, hint) =>
-    `<label>${label} <input name="${name}" value="${esc(value)}" size="10"></label>` +
+    `<label>${label} <input name="${name}" value="${esc(echoArg(value ?? ""))}" size="10"></label>` +
     (hint ? ` <span class=hint>${hint}</span>` : "");
   return `<div class=lint>
-  <p>${head} · effective window ceiling <b>${ceiling == null ? "—" : `${fmtStroops(ceiling)} ${esc(v.asset)}`}</b>` +
-    (v.asset !== "XLM" ? ` <span class=hint>(lint amounts are in ${esc(v.asset)} units)</span>` : "") +
+  <p>${head} · effective window ceiling <b>${ceiling == null ? "—" : `${fmtStroops(ceiling)} ${label(v.asset)}`}</b>` +
+    (v.asset !== "XLM" ? ` <span class=hint>(lint amounts are in ${label(v.asset)} units)</span>` : "") +
     `</p>
   ${findings}
   <details><summary>preview a policy change (diff, read-only — nothing is applied)</summary>
   <form method="get" action="/preview">
-  <input type="hidden" name="vault" value="${esc(v.contractId)}">
+  <input type="hidden" name="vault" value="${label(v.contractId)}">
   <p>${field("perTxCap", "per-tx cap", current.perTxCap)}
      ${field("windowLimit", "window limit", current.windowLimit)}
      ${field("approvalThreshold", "approval above", current.approvalThreshold, "0 = no approval tier")}</p>
@@ -483,12 +550,12 @@ function lintSection(v) {
      ${field("maxTxsPerWindow", "max txs/window", current.maxTxsPerWindow, "0 = unlimited")}
      ${field("expiresLedger", "expires ledger", current.expiresLedger, "0 = never")}</p>
   <p><label>allowlist (one merchant per line)<br>
-  <textarea name="allowlist" rows="3" cols="60">${esc(current.allowlist.join("\n"))}</textarea></label></p>
-  <p><label>merchant sub-budgets (one <code>address cap</code> per line, cap in ${esc(v.asset)})<br>
+  <textarea name="allowlist" rows="3" cols="60">${current.allowlist.map((a) => label(a)).join("\n")}</textarea></label></p>
+  <p><label>merchant sub-budgets (one <code>address cap</code> per line, cap in ${label(v.asset)})<br>
   <textarea name="merchantCaps" rows="3" cols="60">${esc(Object.entries(current.merchantCaps)
     .map(([merchant, cap]) => `${merchant} ${cap}`).join("\n"))}</textarea></label></p>
-  <p><label>owner <input name="owner" value="${esc(current.owner ?? "")}" size="60"></label></p>
-  <p><label>agent <input name="agent" value="${esc(current.agent ?? "")}" size="60"></label></p>
+  <p><label>owner <input name="owner" value="${label(current.owner ?? "")}" size="60"></label></p>
+  <p><label>agent <input name="agent" value="${label(current.agent ?? "")}" size="60"></label></p>
   <p class=hint>Changing owner/agent previews a trust-boundary rotation and the diff
   labels it weakening; clearing either fails closed. Clearing a guard field — or a
   sub-budget line — previews removing it, also weakening.</p>
@@ -498,6 +565,8 @@ function lintSection(v) {
 }
 
 function vaultCard(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v))
+    return `<div class=card><p>⚠️ vault malformed — entry is not an object; not shown rather than guessed</p></div>`;
   const malformed = v.stateMalformed ?? stateMalformed(v);
   const p = malformed ? null : v.state?.policy, w = v.state?.window;
   // Percentage in BigInt: Number(huge spent) is Infinity, which
@@ -528,24 +597,24 @@ function vaultCard(v) {
     || [...events, ...denials].some((r) => !isCount(r.ledger));
   const rows = [
     ...events.filter((e) => e.kind === "spend").map((e) => ({
-      ledger: ledgerKey(e.ledger), html: `✅ spend <b>${rowAmt(e.amount, v.asset)}</b> → ${short(e.to)} · <a href="${esc(explorerTx(e.txHash))}">tx</a>` })),
+      ledger: ledgerKey(e.ledger), html: `✅ spend <b>${rowAmt(e.amount, v.asset)}</b> → ${short(e.to)} · <a href="${txHref(e.txHash)}">tx</a>` })),
     ...events.filter((e) => e.kind === "owner").map((e) => ({
-      ledger: ledgerKey(e.ledger), html: `🛠 owner ${esc(e.action)}${e.merchant ? ` ${short(e.merchant)}` : ""}${e.cap != null ? ` cap ${rowAmt(e.cap, v.asset)}` : ""}${e.amount != null ? ` <b>${rowAmt(e.amount, v.asset)}</b>` : ""}${e.count != null ? ` count ${count(e.count)}` : ""}${e.newAgent ? ` → ${short(e.newAgent)}` : ""} · <a href="${esc(explorerTx(e.txHash))}">tx</a>` })),
+      ledger: ledgerKey(e.ledger), html: `🛠 owner ${label(e.action)}${e.merchant ? ` ${short(e.merchant)}` : ""}${e.cap != null ? ` cap ${rowAmt(e.cap, v.asset)}` : ""}${e.amount != null ? ` <b>${rowAmt(e.amount, v.asset)}</b>` : ""}${e.count != null ? ` count ${count(e.count)}` : ""}${e.newAgent ? ` → ${short(e.newAgent)}` : ""} · <a href="${txHref(e.txHash)}">tx</a>` })),
     ...events.filter((e) => e.kind === "approval").map((e) => ({
-      ledger: ledgerKey(e.ledger), html: `${e.action === "requested" ? "🙋" : e.action === "approved" ? "✅" : "🚫"} approval ${esc(e.action)} #${count(e.id)} <b>${rowAmt(e.amount, v.asset)}</b> → ${short(e.to)} · <a href="${esc(explorerTx(e.txHash))}">tx</a>` })),
+      ledger: ledgerKey(e.ledger), html: `${e.action === "requested" ? "🙋" : e.action === "approved" ? "✅" : "🚫"} approval ${label(e.action)} #${count(e.id)} <b>${rowAmt(e.amount, v.asset)}</b> → ${short(e.to)} · <a href="${txHref(e.txHash)}">tx</a>` })),
     ...denials.map((d) => ({
       ledger: ledgerKey(d.ledger), html: d.via === "approve_spend" || d.via === "reject_spend"
         // Refused owner approval/rejection: envelope carries only
         // the request id, no amount/payee to render.
-        ? `🚫 denied owner ${d.via === "approve_spend" ? "approval" : "rejection"} #${d.requestId == null ? "?" : count(d.requestId)} · ${esc(d.reason?.code ?? "DENIED")} · <a href="${esc(explorerTx(d.txHash))}">tx</a>`
+        ? `🚫 denied owner ${d.via === "approve_spend" ? "approval" : "rejection"} #${d.requestId == null ? "?" : count(d.requestId)} · ${label(d.reason?.code ?? "DENIED")} · <a href="${txHref(d.txHash)}">tx</a>`
         : OWNER_ADMIN_METHODS.has(d.via)
           // Refused owner admin tx: show only envelope fields
           // (merchant/cap/attempted amount/count/new agent).
           // pause/unpause/revoke/remove_merchant have no typed
           // contract error — say so instead of inventing a code
           // or rendering a payee that never existed.
-          ? `🚫 denied owner ${esc(d.via)}${d.merchant ? ` ${short(d.merchant)}` : ""}${d.cap != null ? ` cap ${rowAmt(d.cap, v.asset)}` : ""}${d.amount != null ? ` <b>${rowAmt(d.amount, v.asset)}</b>` : ""}${d.merchantCount != null ? ` count ${count(d.merchantCount)}` : ""}${d.newAgent ? ` → ${short(d.newAgent)}` : ""} · ${esc(d.reason?.code ?? "no typed contract error")} · <a href="${esc(explorerTx(d.txHash))}">tx</a>`
-          : `🚫 denied${d.via === "request_spend" ? " approval request" : ""} <b>${rowAmt(d.amount, v.asset)}</b> → ${short(d.to)} · ${esc(d.reason?.code ?? "DENIED")} · <a href="${esc(explorerTx(d.txHash))}">tx</a>` })),
+          ? `🚫 denied owner ${label(d.via)}${d.merchant ? ` ${short(d.merchant)}` : ""}${d.cap != null ? ` cap ${rowAmt(d.cap, v.asset)}` : ""}${d.amount != null ? ` <b>${rowAmt(d.amount, v.asset)}</b>` : ""}${d.merchantCount != null ? ` count ${count(d.merchantCount)}` : ""}${d.newAgent ? ` → ${short(d.newAgent)}` : ""} · ${label(d.reason?.code ?? "no typed contract error")} · <a href="${txHref(d.txHash)}">tx</a>`
+          : `🚫 denied${d.via === "request_spend" ? " approval request" : ""} <b>${rowAmt(d.amount, v.asset)}</b> → ${short(d.to)} · ${label(d.reason?.code ?? "DENIED")} · <a href="${txHref(d.txHash)}">tx</a>` })),
   ].sort((a, b) => b.ledger - a.ledger).slice(0, 8);
   const pending = malformed ? [] : (v.state?.pending ?? []).map((r) =>
     `⏳ pending approval #${count(r.id)}: <b>${amt(r.amount, v.asset)}</b> → ${short(r.to)} (expires ledger ${count(r.expiresLedger)})`);
@@ -556,17 +625,17 @@ function vaultCard(v) {
       return `merchant sub-budget ${short(merchant)}: <b>${amt(used, v.asset)} / ${amt(cap, v.asset)}</b>`;
     });
   return `<div class=card>
-  <h2>${esc(v.name)} <span class=asset>${esc(v.asset)}</span> <span class=status>${status}</span></h2>
-  <p class=mono>vault <a href="${esc(explorerContract(v.contractId))}">${short(v.contractId)}</a> · agent ${short(v.agent)}</p>
+  <h2>${label(v.name)} <span class=asset>${label(v.asset)}</span> <span class=status>${status}</span></h2>
+  <p class=mono>vault <a href="${contractHref(v.contractId)}">${short(v.contractId)}</a> · agent ${short(v.agent)}</p>
   ${p ? `<p>per-tx cap <b>${amt(p.per_tx_cap, v.asset)}</b> · window <b>${amt(w.effective_spent ?? w.spent, v.asset)} / ${amt(p.window_limit, v.asset)}</b>
     (${pct}%) · budget left <b>${amt(v.budgetRemaining, v.asset)}</b> · vault balance <b>${amt(v.state.balance, v.asset)}</b>
-    · allowlist ${count(v.state.allowlist.length)} merchant(s) · txs this window ${count(w.tx_count)}${p.max_txs_per_window ? `/${count(p.max_txs_per_window)}` : ""}</p>
+    · allowlist ${count(v.state.allowlist?.length)} merchant(s) · txs this window ${count(w.tx_count)}${p.max_txs_per_window ? `/${count(p.max_txs_per_window)}` : ""}</p>
   <div class=bar><div style="width:${barPct}%"></div></div>
   ${stroopsValue(p.approval_threshold ?? 0n) > 0n ? `<p>human approval above <b>${amt(p.approval_threshold, v.asset)}</b> — small spends automatic, large spends queue for the owner</p>` : ""}
   ${pending.length ? `<p>${pending.join("<br>")}</p>` : ""}
   ${subBudgets.length ? `<p>${subBudgets.join(" · ")}</p>` : ""}` : malformed
     ? `<p>state malformed — live policy could not be validated; caps, balance and kill-switch status are not shown rather than guessed</p>`
-    : `<p>state unavailable${v.stateError ? ` (${esc(v.stateError)})` : ""}</p>`}
+    : `<p>state unavailable${v.stateError ? ` (${label(v.stateError)})` : ""}</p>`}
   ${lintSection(v)}
   <p>${count(v.spendCount)} spends (${rowAmt(v.spentTotal, v.asset)} total)${v.eventsError ? " (event history incomplete — lower bound)" : ""} · ${count(v.denialCount)} denials indexed${v.denialsCoverage && !v.denialsCoverage.complete ? " (denial history incomplete — lower bound)" : ""} · ${count(v.ownerActionCount ?? 0)} owner actions · approvals ${count(v.approvalCounts?.requested ?? 0)} requested / ${count(v.approvalCounts?.approved ?? 0)} approved / ${count(v.approvalCounts?.rejected ?? 0)} rejected · ${count(v.pendingCount ?? 0)} pending</p>
   ${rows.map((r) => `<p class=row>${r.html}</p>`).join("") || "<p class=row>no activity indexed yet</p>"}
@@ -593,19 +662,36 @@ button{background:#1e3a5f;color:#e8ecf8;border:1px solid #334155;border-radius:6
 .verdict.tightening,.verdict.unchanged{background:#052e16;color:#bbf7d0}
 .verdict.neutral{background:#422006;color:#fde68a}</style>`;
 
-export function renderFleetPage({ vaults, totals, indexedAt, coverage }) {
+export function renderFleetPage(data) {
+  // Hand-built fleet data labels itself malformed instead of 500ing
+  // unnamed (2026-12-25 probe: null totals/vaults, a string vault
+  // rendered as a garbage card, a throwing getter threw the seed).
+  let vaults, totals, indexedAt, coverage;
+  try {
+    ({ vaults, totals, indexedAt, coverage } = data ?? {});
+    if (!Array.isArray(vaults)
+        || !totals || typeof totals !== "object"
+        || Array.isArray(totals))
+      throw new Error("vaults/totals shape");
+  } catch (e) {
+    return `<!doctype html><meta charset=utf-8><title>Tollgate fleet</title>`
+      + `${STYLE}<h1>🛂 Tollgate fleet</h1>`
+      + `<p class="verdict mixed">⚠️ fleet data malformed — `
+      + `${label(sanitizeErrorText(e))}; totals are not shown rather `
+      + `than guessed.</p>`;
+  }
   // A partial index (dark vault state / incomplete denial or event
   // history) makes every fleet total a lower bound; say so above
   // the numbers instead of presenting them as complete. Only the
   // gaps that actually happened are listed, and the RPC error text
   // is escaped — it is untrusted input on an unauthenticated page.
-  const gaps = coverage && !coverage.complete ? [
+  const gaps = coverage && coverage.complete !== true ? [
     coverage.stateUnavailable
       ? `${count(coverage.stateUnavailable)} vault state(s) unavailable` : null,
     coverage.denialsIncomplete
       ? `${count(coverage.denialsIncomplete)} vault(s) with denial history incomplete` : null,
     coverage.eventsError
-      ? `event history incomplete (${esc(coverage.eventsError)})` : null,
+      ? `event history incomplete (${label(coverage.eventsError)})` : null,
     coverage.pendingUnavailable
       ? `${count(coverage.pendingUnavailable)} vault(s) with approval queue unavailable` : null,
     coverage.merchantCapsUnavailable
@@ -614,7 +700,10 @@ export function renderFleetPage({ vaults, totals, indexedAt, coverage }) {
   // Fleet spent per asset (sorted for determinism), never summed
   // across assets; legacy totals without spentByAsset show nothing
   // rather than an invented zero.
-  const spentEntries = Object.entries(totals.spentByAsset ?? {})
+  const spentEntries = Object.entries(
+      totals.spentByAsset && typeof totals.spentByAsset === "object"
+        && !Array.isArray(totals.spentByAsset)
+        ? totals.spentByAsset : {})
     .sort(([a], [b]) => a.localeCompare(b));
   const spentSegment = spentEntries.length
     ? " · spent " + spentEntries
@@ -628,40 +717,47 @@ ${STYLE}
 <h1>🛂 Tollgate fleet — policy-bound wallets for AI agents</h1>
 <p>Owners fund on-chain policy vaults; agents can only spend inside the policy.
 Every spend and denial below is indexed live from Stellar testnet
-(Soroban events + failed transactions), indexed at ${esc(indexedAt)}.
+(Soroban events + failed transactions), indexed at ${label(indexedAt)}.
 Each card lints the vault's live policy and previews policy changes
 as a weakening/tightening diff before the owner applies anything.</p>${partial}
 <p><b>${count(totals.agents)} agents</b> · ${count(totals.spends)} spends${spentSegment} · ${count(totals.denials)} denials stopped by contract${totals.adminDenials ? ` (incl. ${count(totals.adminDenials)} refused owner admin)` : ""} · ${count(totals.revoked)} revoked · ${count(totals.approvalsApproved ?? 0)} owner-approved large spends · ${count(totals.pending ?? 0)} pending approval · policy lint: ${count(totals.lintErrors ?? 0)} error(s) / ${count(totals.lintWarnings ?? 0)} warning(s) across the fleet${(totals.lintUnavailable ?? vaults.filter((v) => stateMalformed(v)).length) ? ` · lint unavailable for ${count(totals.lintUnavailable ?? vaults.filter((v) => stateMalformed(v)).length)} malformed vault(s)` : ""}</p>
-${vaults.map(vaultCard).join("")}`;
+${vaults.map((v) => {
+    try { return vaultCard(v); }
+    catch (e) {
+      return `<div class=card><p>⚠️ vault malformed — `
+        + `${label(sanitizeErrorText(e))}; card not shown rather `
+        + `than guessed</p></div>`;
+    }
+  }).join("")}`;
 }
 
 export function renderPreviewPage(preview) {
   const { vault: v, lint, diff } = preview;
   const icon = { weakening: "🔴", tightening: "🟢", neutral: "🟡" };
   const changes = diff.changes.map((c) =>
-    `<p class="change ${c.direction}">${icon[c.direction]} ` +
-    `<b>${c.direction.toUpperCase()}</b> ${esc(c.field)}: ${esc(c.detail)}</p>`)
+    `<p class="change ${label(c.direction)}">${icon[c.direction] ?? ""} ` +
+    `<b>${label(String(c.direction ?? "").toUpperCase())}</b> ${label(c.field)}: ${label(c.detail)}</p>`)
     .join("");
   const errors = (diff.errors ?? []).map((e) =>
-    `<p class="change weakening">⛔ ${esc(e)}</p>`).join("");
+    `<p class="change weakening">⛔ ${label(e)}</p>`).join("");
   const findings = lint.findings.map((f) =>
-    `<p class="row finding ${f.severity}">${f.severity === "error" ? "⛔" : "⚠️"} ` +
-    `<b>${esc(f.code)}</b> (${esc(f.field)}): ${esc(f.message)}<br>fix: ${esc(f.fix)}</p>`)
+    `<p class="row finding ${label(f.severity)}">${f.severity === "error" ? "⛔" : "⚠️"} ` +
+    `<b>${label(f.code)}</b> (${label(f.field)}): ${label(f.message)}<br>fix: ${label(f.fix)}</p>`)
     .join("");
-  return `<!doctype html><meta charset=utf-8><title>Tollgate policy preview — ${esc(v.name)}</title>
+  return `<!doctype html><meta charset=utf-8><title>Tollgate policy preview — ${label(v.name)}</title>
 ${STYLE}
-<h1>🛂 Policy change preview — ${esc(v.name)} <span class=asset>${esc(v.asset)}</span></h1>
-<p class=mono>vault ${esc(v.contractId)}</p>
+<h1>🛂 Policy change preview — ${label(v.name)} <span class=asset>${label(v.asset)}</span></h1>
+<p class=mono>vault ${label(v.contractId)}</p>
 <p>Read-only preview against the live policy: nothing has been applied on-chain.
 Weakening moves are highlighted; apply the change with the owner client only
 after reviewing them.</p>
-<div class="verdict ${esc(diff.verdict.level)}">
-<p><b>verdict: ${esc(diff.verdict.level)}</b> — ${esc(diff.verdict.summary)}</p>
+<div class="verdict ${label(diff.verdict.level)}">
+<p><b>verdict: ${label(diff.verdict.level)}</b> — ${label(diff.verdict.summary)}</p>
 <p>${diff.verdict.safeWithoutReview
     ? "✅ safe without review (no weakening, nothing flagged for manual review)"
     : "⚠️ not safe without review — weakening or unassessed changes present"}</p>
-${diff.ceiling ? `<p>effective window ceiling ${esc(diff.ceiling.oldXlm)} -&gt; ${esc(diff.ceiling.newXlm)} ${esc(v.asset)}` +
-    ` (${esc(ceilingRatioText(diff.ceiling))})</p>` : ""}
+${diff.ceiling ? `<p>effective window ceiling ${label(diff.ceiling.oldXlm)} -&gt; ${label(diff.ceiling.newXlm)} ${label(v.asset)}` +
+    ` (${label(ceilingRatioText(diff.ceiling))})</p>` : ""}
 </div>
 ${errors}${changes || (diff.ok ? "<p>no policy change</p>" : "")}
 <h2>Proposed policy lint</h2>
@@ -669,7 +765,7 @@ ${errors}${changes || (diff.ok ? "<p>no policy change</p>" : "")}
     ? `<b>${count(lint.errors)} error(s), ${count(lint.warnings)} warning(s)</b>`
     : "policy lint clean ✅"} · effective window ceiling <b>${
       lint.summary.effectiveWindowCeilingStroops == null ? "—"
-        : `${fmtStroops(lint.summary.effectiveWindowCeilingStroops)} ${esc(v.asset)}`}</b></p>
+        : `${fmtStroops(lint.summary.effectiveWindowCeilingStroops)} ${label(v.asset)}`}</b></p>
 ${findings}
 <p><a href="/">← back to fleet</a></p>`;
 }
@@ -716,14 +812,14 @@ function previewParamError(searchParams) {
     if (!PREVIEW_PARAMS.includes(key)) {
       const near = PREVIEW_PARAMS.find(
         (k) => k.toLowerCase() === key.toLowerCase());
-      return `unknown parameter ${JSON.stringify(key)}` +
+      return `unknown parameter ${JSON.stringify(echoArg(key))}` +
         (near ? ` — did you mean ${JSON.stringify(near)}?` : "") +
         `; known parameters: ${PREVIEW_PARAMS.join(", ")}. ` +
         "Unknown parameters are rejected, never ignored: a typo'd " +
         "guard would silently not apply.";
     }
     if (seen.has(key))
-      return `duplicate parameter ${JSON.stringify(key)}: ` +
+      return `duplicate parameter ${JSON.stringify(echoArg(key))}: ` +
         "give each preview parameter once; a repeated value " +
         "would silently discard the later one.";
     seen.add(key);
@@ -744,13 +840,15 @@ export function routeRequest(urlString, data) {
         ? json(400, { error: paramError })
         : respond(400, "text/plain", paramError);
     const id = url.searchParams.get("vault");
-    const v = data.vaults.find((x) => x.contractId === id || x.name === id);
+    const v = (Array.isArray(data?.vaults) ? data.vaults : [])
+      .find((x) => x && typeof x === "object"
+        && (x.contractId === id || x.name === id));
     const preview = v ? buildPreview(v, url.searchParams) : null;
     if (!preview)
       return url.pathname.startsWith("/api/")
-        ? json(404, { error: `unknown or unavailable vault: ${id}` })
+        ? json(404, { error: `unknown or unavailable vault: ${echoArg(id ?? "")}` })
         : respond(404, "text/plain",
-            `unknown or unavailable vault: ${id}`);
+            `unknown or unavailable vault: ${echoArg(id ?? "")}`);
     return url.pathname.startsWith("/api/")
       ? json(200, preview)
       : respond(200, "text/html", renderPreviewPage(preview));

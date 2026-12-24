@@ -100,8 +100,8 @@ test("report refuses junk denial code/via/reason shapes; asset/name keep label d
   // non-string buckets "unknown", strings trim; __proto__ total kept.
   const r = buildAuditReport({ vaults: [
     V({ asset: { evil: 1 }, events: [spend()] }),
-    V({ name: "v2", asset: "__proto__", events: [spend({ ledger: 11 })] }),
-    V({ name: "v3", asset: "  USDC  ", events: [spend({ ledger: 12 })] }),
+    V({ name: "v2", asset: "__proto__", contractId: "CBBFWADGPG76PT6NTWJJ5ZRZK5Z2Q3DHQIASX6NAGBBK7FWBCPH2C7QT", events: [spend({ ledger: 11 })] }),
+    V({ name: "v3", asset: "  USDC  ", contractId: "CDVZTKDCKIKENFWW22J5R5XQVCE4QSMZDY6AGCATJIRASPTFQUWUDY4X", events: [spend({ ledger: 12 })] }),
   ] });
   assert.equal(r.rows[0].asset, "unknown");
   assert.equal(r.totalsByAsset.unknown.spentStroops, "5000000");

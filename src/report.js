@@ -41,6 +41,7 @@ import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { fromStroops, explorerTx, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
 import { loadRegistry } from "./dashboard.js";
+import { OWNER_EVENTS } from "./indexer.js";
 import { termSafe, echoArg, checkStrKey, sanitizeErrorText } from "./lint.js";
 
 const amountFields = (amount) => amount == null
@@ -167,20 +168,99 @@ function limitsOf(limits, where) {
   };
 }
 
+// Fleet-envelope trust (2026-12-25 probe): the label/coverage/error
+// slots around the validated records rode raw — a seed/credentialed
+// URL/ANSI/bidi/huge vault name or asset minted export rows and a
+// totals bucket, coverage complete:"yes" exported as complete,
+// stateError/eventsError/denialsCoverage/coverage objects passed
+// through whole (unknown fields included), duplicate vaults
+// double-counted every spend, an unknown owner action exported as
+// audit fact, and a throwing getter threw the seed itself. Labels
+// take echoArg (the summarizeFleet asset discipline), error text
+// sanitizeErrorText (already applied at the indexer source, so
+// honest text is byte-identical), coverage keeps only its known
+// typed fields, and duplicates/unknown actions refuse named.
+const errorTextOf = (value, where, what) => {
+  if (value == null) return null;
+  if (typeof value !== "string" || !value.trim())
+    badRecord(where, `${what} is not a non-empty string or null`);
+  return sanitizeErrorText(value);
+};
+const countOf = (value, where, what) => {
+  if (!Number.isSafeInteger(value) || value < 0)
+    badRecord(where, `${what} is not a non-negative integer count`);
+  return value;
+};
+function denialsCoverageOf(value, where) {
+  if (value == null) return null;
+  if (!isRecord(value) || typeof value.complete !== "boolean")
+    badRecord(where, "denialsCoverage.complete is not a boolean");
+  const out = { complete: value.complete };
+  if (value.pagesFetched !== undefined)
+    out.pagesFetched = countOf(value.pagesFetched, where,
+      "denialsCoverage.pagesFetched");
+  for (const f of ["truncated", "ownerScanned"]) {
+    if (value[f] !== undefined) {
+      if (typeof value[f] !== "boolean")
+        badRecord(where, `denialsCoverage.${f} is not a boolean`);
+      out[f] = value[f];
+    }
+  }
+  if (value.error !== undefined)
+    out.error = errorTextOf(value.error, where, "denialsCoverage.error");
+  if (value.malformedRecords !== undefined)
+    out.malformedRecords = countOf(value.malformedRecords, where,
+      "denialsCoverage.malformedRecords");
+  return out;
+}
+function coverageOf(value) {
+  if (value == null) return null;
+  if (!isRecord(value) || typeof value.complete !== "boolean")
+    badRecord("coverage", "complete is not a boolean");
+  const out = { complete: value.complete };
+  for (const f of ["stateUnavailable", "denialsIncomplete",
+      "pendingUnavailable", "merchantCapsUnavailable"])
+    if (value[f] !== undefined)
+      out[f] = countOf(value[f], "coverage", `coverage.${f}`);
+  if (value.eventsError !== undefined)
+    out.eventsError = errorTextOf(value.eventsError, "coverage",
+      "coverage.eventsError");
+  return out;
+}
+
 /** Pure: indexer fleet data -> audit report (JSON-safe, no BigInt).
  *  Index coverage rides along (top-level + per vault): a partial
  *  index must not export as complete, and vaults indexed before
  *  coverage existed export null (unknown), never silently complete. */
-export function buildAuditReport({ vaults = [], indexedAt = null, coverage = null } = {}) {
+export function buildAuditReport(input = {}) {
+  try { return buildAuditReportInner(input); }
+  catch (e) {
+    // A throwing getter on hand-built records must refuse named
+    // sanitized, never throw the seed it hid behind.
+    if (e instanceof Error
+        && e.message.startsWith("audit report input malformed:"))
+      throw e;
+    badRecord("fleet", `unreadable record (${sanitizeErrorText(e)})`);
+  }
+}
+function buildAuditReportInner(input) {
+  if (!isRecord(input)) badRecord("fleet", "is not an object");
+  let { vaults = [], indexedAt = null, coverage = null } = input;
   if (!Array.isArray(vaults)) badRecord("vaults", "is not an array");
   indexedAt = atOf(indexedAt, "indexedAt", "indexedAt");
+  coverage = coverageOf(coverage);
+  const seenVaults = new Set(), seenIds = new Set(), seenNames = new Set();
   const rows = [];
   const vaultSummaries = [];
   const totalsByAsset = Object.create(null);
 
   for (const [vi, v] of vaults.entries()) {
     if (!isRecord(v)) badRecord(`vaults[${vi}]`, "is not an object");
-    const where = `vault ${show(JSON.stringify(v.name ?? vi))}`;
+    if (seenVaults.has(v))
+      badRecord(`vaults[${vi}]`, "is the same vault object twice");
+    seenVaults.add(v);
+    const where = `vault ${typeof v.name === "string"
+      ? echoArg(v.name) : vi}`;
     for (const field of ["events", "denials"]) {
       if (v[field] !== undefined && !Array.isArray(v[field]))
         badRecord(where, `${field} is not an array`);
@@ -188,10 +268,18 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
     if (v.name != null && typeof v.name !== "string")
       badRecord(where, "vault name is not a string");
     const contractId = addressOf(v.contractId, where, "contractId", { kinds: ["contract"] });
+    if (seenIds.has(contractId))
+      badRecord(where, "duplicate contractId in fleet");
+    seenIds.add(contractId);
+    const name = typeof v.name === "string" ? echoArg(v.name) : v.name;
+    if (typeof name === "string" && name) {
+      if (seenNames.has(name)) badRecord(where, "duplicate vault name in fleet");
+      seenNames.add(name);
+    }
     const agent = addressOf(v.agent, where, "agent", { kinds: ["account"], nullable: true });
     const asset = typeof v.asset === "string" && v.asset.trim()
-      ? v.asset.trim() : "unknown";
-    const base = { vault: v.name, contractId, asset };
+      ? echoArg(v.asset.trim()) : "unknown";
+    const base = { vault: name, contractId, asset };
     const spentByMerchant = Object.create(null);
     const denialsByCode = Object.create(null);
     const approvals = { requested: 0, approved: 0, rejected: 0 };
@@ -206,6 +294,8 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
       if (e.kind === "spend") {
         const amt = stroops(e.amount, `${where} spend at ledger ${e.ledger}`);
         const to = addressOf(e.to, `${where} spend at ledger ${e.ledger}`, "spend to");
+        if (e.via != null && e.via !== "transfer" && e.via !== "spend")
+          badRecord(where, `spend via ${show(JSON.stringify(echoArg(String(e.via))))} is not spend/transfer at ledger ${e.ledger}`);
         const via = e.via === "transfer" ? "native-x402" : "spend";
         rows.push({ ...base, ledger: e.ledger, at, kind: "spend",
           via, to, ...amountFields(amt),
@@ -233,6 +323,8 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
             + (e.expiresLedger != null ? ` expiresLedger=${e.expiresLedger}` : "")),
           txHash, explorer: explorerTx(txHash) });
       } else if (e.kind === "owner") {
+        if (!OWNER_EVENTS.has(e.action))
+          badRecord(where, `unknown owner action ${show(JSON.stringify(echoArg(String(e.action ?? ""))))} at ledger ${e.ledger}`);
         ownerActions += 1;
         // Structured fields from decodeEvent; fall back to the raw
         // data tuple so records indexed before they existed (or
@@ -311,6 +403,8 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
       if (d.reason != null && (!isRecord(d.reason)
           || (d.reason.code != null && typeof d.reason.code !== "string")))
         badRecord(dWhere, "denial reason is not an object with a string code");
+      const reasonCode = d.reason?.code == null ? null
+        : echoArg(d.reason.code);
       const denialTo = [
         addressOf(d.to, dWhere, "denial to", { nullable: true }),
         addressOf(d.merchant, dWhere, "denial merchant", { nullable: true }),
@@ -318,7 +412,7 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
       ].find((x) => x != null) ?? null;
       const key = errorCode == null ? "unknown" : String(errorCode);
       const bucket = denialsByCode[key] ??=
-        { count: 0, reasonCode: d.reason?.code ?? null };
+        { count: 0, reasonCode };
       bucket.count += 1;
       // Refused owner admin tx: detail names the method, the
       // typed code (or its honest absence — pause/unpause/revoke/
@@ -327,7 +421,7 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
       let adminDetail = null;
       if (OWNER_ADMIN_METHODS.has(d.via)) {
         adminDetail = `owner ${d.via} denied: `
-          + (d.reason?.code ?? "no typed contract error");
+          + (reasonCode ?? "no typed contract error");
         if (d.cap != null) adminDetail += ` capStroops=${stroops(d.cap, `${where} denial cap at ledger ${d.ledger}`)}`;
         if (d.merchantCount != null) {
           adminDetail += ` count=${u32Of(d.merchantCount, `${where} denial at ledger ${d.ledger}`, "merchantCount")}`;
@@ -356,23 +450,23 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
         to: denialTo,
         ...amountFields(denialAmt),
         errorCode,
-        reasonCode: d.reason?.code ?? null,
+        reasonCode,
         reasonSource: d.reasonSource ?? null,
         detail: termSafe(adminDetail ?? (d.via === "request_spend"
-          ? `approval request denied: ${d.reason?.code ?? "denied"}`
+          ? `approval request denied: ${reasonCode ?? "denied"}`
           : d.via === "approve_spend"
-            ? `owner approval #${d.requestId ?? "?"} denied: ${d.reason?.code ?? "denied"}`
+            ? `owner approval #${d.requestId ?? "?"} denied: ${reasonCode ?? "denied"}`
             : d.via === "reject_spend"
-              ? `owner rejection #${d.requestId ?? "?"} denied: ${d.reason?.code ?? "denied"}`
-            : (d.reason?.code ?? "denied"))),
+              ? `owner rejection #${d.requestId ?? "?"} denied: ${reasonCode ?? "denied"}`
+            : (reasonCode ?? "denied"))),
         txHash, explorer: explorerTx(txHash) });
     }
 
     vaultSummaries.push({
       ...base, agent,
-      stateError: v.stateError ?? null,
-      denialsCoverage: v.denialsCoverage ?? null,
-      eventsError: v.eventsError ?? null,
+      stateError: errorTextOf(v.stateError, where, "stateError"),
+      denialsCoverage: denialsCoverageOf(v.denialsCoverage, where),
+      eventsError: errorTextOf(v.eventsError, where, "eventsError"),
       spentStroops: spent.toString(), spent: fromStroops(spent),
       depositedStroops: deposited.toString(), deposited: fromStroops(deposited),
       withdrawnStroops: withdrawn.toString(), withdrawn: fromStroops(withdrawn),
@@ -413,6 +507,15 @@ const CSV_COLUMNS = ["ledger", "at", "vault", "contractId", "asset", "kind",
 
 /** RFC 4180 CSV: CRLF rows, fields quoted when they need it. */
 export function reportToCsv(report) {
+  try { return reportToCsvInner(report); }
+  catch (e) {
+    if (e instanceof Error && e.message.startsWith("audit report CSV:"))
+      throw e;
+    throw new Error("audit report CSV: unreadable report ("
+      + sanitizeErrorText(e) + "); refusing to export it");
+  }
+}
+function reportToCsvInner(report) {
   if (!isRecord(report) || !Array.isArray(report.rows))
     throw new Error("audit report CSV: report.rows is not an array; "
       + "refusing to export a malformed report");
@@ -427,7 +530,14 @@ export function reportToCsv(report) {
     // bell/backspace) and bidi/zero-width format chars in foreign
     // names render as visible escapes, never raw. Honest printable
     // and unicode text passes byte-identical.
-    let s = termSafe(String(x)).replace(
+    // Direct-fed rows: a seed/credentialed-URL cell redacts through
+    // echoArg before the CSV escapes (honest cells byte-identical).
+    let s = (typeof x === "string"
+      ? (col === "explorer"
+          && /^https:\/\/stellar\.expert\/explorer\/testnet\/tx\/[0-9a-fA-F]{64}$/.test(x)
+          ? x : echoArg(x))
+      : termSafe(String(x)))
+      .replace(
       /[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g,
       (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
     // Spreadsheet formula injection: a text cell starting (after
@@ -441,7 +551,7 @@ export function reportToCsv(report) {
     return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
   };
   return [CSV_COLUMNS.join(","),
-    ...report.rows.map((r, i) => {
+    ...Array.from(report.rows, (r, i) => {
       if (!isRecord(r))
         throw new Error(`audit report CSV: rows[${i}] is not an object; `
           + "refusing to export a malformed report");
