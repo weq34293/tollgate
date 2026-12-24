@@ -6,7 +6,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { checkVaultTtl, maintainVaultTtl, SOROBAN_RPC_URL } from "./ttl.js";
 import { toStroops, fromStroops, I128_MAX } from "./amount.js";
 import { checkIntent, validateIntentPolicy } from "./intent.js";
-import { echoArg, sanitizeErrorText } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText } from "./lint.js";
 
 export { toStroops, fromStroops } from "./amount.js";
 
@@ -810,6 +810,106 @@ export class VaultClient {
       resolveRpc({ rpcUrl, rpcImpl }));
   }
 
+  // Argument snapshot shared by the three spend entry points
+  // (2026-12-25 probe): bare destructuring silently ignored
+  // unknown keys — a contractId/agentKeypair the caller believed
+  // retargeted the spend while money moved from this client's
+  // vault, a typo'd `amount` surfacing only as a bare missing-
+  // amount error — null/undefined threw an unnamed destructure
+  // TypeError, and a throwing getter threw the seed itself.
+  // intent is snapshotted too: checkIntent reads resourceUrl
+  // twice, and the second read (denial message) threw a getter's
+  // seed past its own guard. Known fields are read once; unknown
+  // keys refuse named (echoArg redacts a seed-shaped key name).
+  #spendArgs(opts, name) {
+    if (!opts || typeof opts !== "object" || Array.isArray(opts))
+      throw new Error(
+        `${name} arguments must be an object {to, amountXlm, intent?}`);
+    let keys;
+    try { keys = Object.keys(opts); } catch {
+      throw new Error(
+        `${name} arguments must be a readable object; value not echoed`);
+    }
+    for (const k of keys) {
+      if (k === "contractId" || k === "agentKeypair")
+        throw new Error(
+          `${name} argument ${k} is not accepted: the vault and ` +
+          `agent key are fixed by the VaultClient constructor — ` +
+          `construct a client for that vault instead of ` +
+          `retargeting this one per call`);
+      if (!["to", "amountXlm", "intent"].includes(k))
+        throw new Error(
+          `unknown ${name} argument ${echoArg(k)} (must be one of ` +
+          `to|amountXlm|intent); a typo'd argument must not ` +
+          `silently drop what it meant to declare`);
+    }
+    const out = {};
+    for (const k of ["to", "amountXlm", "intent"]) {
+      try { out[k] = opts[k]; } catch {
+        throw new Error(
+          `${name} argument ${k} must be readable; value not echoed`);
+      }
+    }
+    const intent = out.intent;
+    if (intent && typeof intent === "object" && !Array.isArray(intent)) {
+      let intentKeys;
+      try { intentKeys = Object.keys(intent); } catch {
+        throw new Error(
+          `${name} argument intent must be a readable object; ` +
+          `value not echoed`);
+      }
+      for (const k of intentKeys)
+        if (!["category", "resourceUrl"].includes(k))
+          throw new Error(
+            `${name} argument intent.${echoArg(k)} is not a known ` +
+            `field (known: category, resourceUrl) — refusing to ` +
+            `ignore it`);
+      const snap = {};
+      for (const k of ["category", "resourceUrl"]) {
+        try { snap[k] = intent[k]; } catch {
+          throw new Error(
+            `${name} argument intent.${k} must be readable; ` +
+            `value not echoed`);
+        }
+      }
+      out.intent = snap;
+    }
+    return out;
+  }
+
+  // Payee/amount shape, validated after the intent gate (a wired
+  // policy still answers malformed payments with its typed
+  // INTENT_* denial, byte-identical) and before any RPC —
+  // checkSpend used to call getAccount first, so a junk payee
+  // cost an RPC round-trip and an RPC outage masked the real
+  // error. The SDK's Address.fromString echoed a seed-shaped
+  // `to` whole (ANSI/huge values unbounded) and toStroops leaked
+  // a seed-shaped amount's first 32 chars; checkStrKey/echoArg/
+  // sanitizeErrorText are the shared recipes. G/M/C payees all
+  // stay valid (muxed and contract merchants spend today).
+  // Returns the exact stroops so the amount parses once.
+  #spendShape({ to, amountXlm }, name) {
+    if (typeof to !== "string" || to === "")
+      throw new Error(
+        `${name} argument to must be a merchant address string ` +
+        `(G.../M.../C...)`);
+    const checked = checkStrKey(to);
+    if (checked.kind === "secret")
+      throw new Error(
+        `${name} argument to must be a merchant address ` +
+        `(G.../M.../C...), not a secret seed (S...): value not echoed`);
+    if (checked.error)
+      throw new Error(
+        `${name} argument to ${echoArg(to)} is not a valid ` +
+        `Stellar address (G.../M.../C...)`);
+    try {
+      return toStroops(amountXlm);
+    } catch (e) {
+      throw new Error(
+        `${name} argument amountXlm: ${sanitizeErrorText(e)}`);
+    }
+  }
+
   // Intent gate shared by the three spend entry points. Returns a
   // denial result or null. Intent declared without a wired policy
   // throws named — never silently ignored.
@@ -827,29 +927,33 @@ export class VaultClient {
   /** Spend from the vault. Returns {ok:true,hash,ledger} or
    *  {ok:false,denied:{errorCode,code,message,fix}}. Never throws on a
    *  policy denial — denial is a normal, structured answer. */
-  async spend({ to, amountXlm, intent }) {
+  async spend(opts) {
+    const { to, amountXlm, intent } = this.#spendArgs(opts, "spend");
     const denied = this.#intentGate(to, amountXlm, intent);
     if (denied) return denied;
+    const stroops = this.#spendShape({ to, amountXlm }, "spend");
     return invoke({
       contractId: this.contractId,
       method: "spend",
-      args: [addr(to), i128(toStroops(amountXlm))],
+      args: [addr(to), i128(stroops)],
       signer: this.agentKeypair,
       rpcImpl: this.rpcImpl,
     });
   }
 
   /** Dry-run via check_spend simulation: same denial shape, no money moves. */
-  async checkSpend({ to, amountXlm, intent }) {
+  async checkSpend(opts) {
+    const { to, amountXlm, intent } = this.#spendArgs(opts, "checkSpend");
     const denied = this.#intentGate(to, amountXlm, intent);
     if (denied) return denied;
+    const stroops = this.#spendShape({ to, amountXlm }, "checkSpend");
     const account = await this.rpcImpl.getAccount(this.agentKeypair.publicKey());
     const contract = new StellarSdk.Contract(this.contractId);
     const tx = new StellarSdk.TransactionBuilder(account, {
       fee: StellarSdk.BASE_FEE,
       networkPassphrase: StellarSdk.Networks.TESTNET,
     })
-      .addOperation(contract.call("check_spend", addr(to), i128(toStroops(amountXlm))))
+      .addOperation(contract.call("check_spend", addr(to), i128(stroops)))
       .setTimeout(60)
       .build();
     const sim = await this.rpcImpl.simulateTransaction(tx);
@@ -866,13 +970,15 @@ export class VaultClient {
    *  an unqualified request returns the usual {ok:false,denied}
    *  instead of entering the queue. Success adds requestId. Filing
    *  reserves no budget: approval re-validates at decision time. */
-  async requestSpend({ to, amountXlm, intent }) {
+  async requestSpend(opts) {
+    const { to, amountXlm, intent } = this.#spendArgs(opts, "requestSpend");
     const denied = this.#intentGate(to, amountXlm, intent);
     if (denied) return denied;
+    const stroops = this.#spendShape({ to, amountXlm }, "requestSpend");
     const r = await invoke({
       contractId: this.contractId,
       method: "request_spend",
-      args: [addr(to), i128(toStroops(amountXlm))],
+      args: [addr(to), i128(stroops)],
       signer: this.agentKeypair,
       rpcImpl: this.rpcImpl,
     });
