@@ -74,10 +74,10 @@ test("decodeFailedSpend refuses type-confused envelope args named", () => {
 test("fetchDenials marks malformed denial envelopes incomplete, keeps honest ones", async () => {
   const owner = StellarSdk.Keypair.random();
   const recs = [
-    { successful: false, hash: "bad1", ledger: 70,
+    { successful: false, hash: "a1".repeat(32), ledger: 70,
       created_at: "2026-12-23T00:00:00Z",
       envelope_xdr: mk("spend", [A, sym("lots")]), result_xdr: null },
-    { successful: false, hash: "ok1", ledger: 71,
+    { successful: false, hash: "a2".repeat(32), ledger: 71,
       created_at: "2026-12-23T00:01:00Z",
       envelope_xdr: mk("spend", [A, i128(30000000n)]),
       result_xdr: "Error(Contract, #5)" },
@@ -90,7 +90,7 @@ test("fetchDenials marks malformed denial envelopes incomplete, keeps honest one
           _links: {} }) }),
       getTransaction: async () => { throw new Error("retention dropped"); } });
   assert.equal(denials.length, 1);
-  assert.equal(denials[0].txHash, "ok1");
+  assert.equal(denials[0].txHash, "a2".repeat(32));
   assert.equal(coverage.complete, false);
   assert.match(coverage.error, /malformed denial: amount has the wrong shape/);
 });

@@ -229,9 +229,9 @@ test("fetchDenials follows Horizon pagination and labels reason source", async (
   const rec = (hash, ledger) => ({ successful: false, hash, ledger,
     created_at: "2026-12-17T00:00:00Z", envelope_xdr: mkTx(), result_xdr: null });
   const pages = [
-    { _embedded: { records: [rec("aa", 10)] },
+    { _embedded: { records: [rec("aa".repeat(32), 10)] },
       _links: { next: { href: "https://horizon.test/page2" } } },
-    { _embedded: { records: [rec("bb", 9)] }, _links: {} },
+    { _embedded: { records: [rec("bb".repeat(32), 9)] }, _links: {} },
   ];
   let i = 0;
   const { denials, coverage } = await fetchDenials(
@@ -451,7 +451,7 @@ test("denial history covers request_spend: a refused approval request is not inv
   // request_spend semantics — check_spend would mislabel any
   // above-threshold request APPROVAL_REQUIRED (#15), a code
   // request_spend itself never returns.
-  const rec = { successful: false, hash: "cc", ledger: 42,
+  const rec = { successful: false, hash: "a1".repeat(32), ledger: 42,
     created_at: "2026-12-20T00:00:00Z", envelope_xdr: mkTx("request_spend"), result_xdr: null };
   let replayVia = null;
   const { denials } = await fetchDenials(
@@ -493,7 +493,7 @@ test("denial history covers refused approve_spend: owner's failed approval is no
   assert.equal(d.to, null);
   assert.equal(d.amount, null);
 
-  const rec = { successful: false, hash: "dd", ledger: 50,
+  const rec = { successful: false, hash: "a2".repeat(32), ledger: 50,
     created_at: "2026-12-20T00:00:00Z", envelope_xdr: approveTx, result_xdr: null };
   let replayCalls = 0;
   const fetchImpl = async (u) => ({ ok: true, json: async () => (
@@ -545,7 +545,7 @@ test("denial history covers refused reject_spend: owner's failed rejection is no
   assert.equal(d.to, null);
   assert.equal(d.amount, null);
 
-  const rec = { successful: false, hash: "ee", ledger: 51,
+  const rec = { successful: false, hash: "a3".repeat(32), ledger: 51,
     created_at: "2026-12-20T00:00:00Z", envelope_xdr: rejectTx,
     result_xdr: "Error(Contract, #16)" };
   let replayCalls = 0;
@@ -591,15 +591,15 @@ test("default replay path replays the same entry point, not always check_spend",
     StellarSdk.nativeToScVal(900000000n, { type: "i128" })];
   const recs = {
     [agent.publicKey()]: [
-      { successful: false, hash: "r1", ledger: 60,
+      { successful: false, hash: "a4".repeat(32), ledger: 60,
         created_at: "2026-12-20T00:00:00Z",
         envelope_xdr: mkTx("request_spend", spendArgs), result_xdr: null },
-      { successful: false, hash: "s1", ledger: 61,
+      { successful: false, hash: "a5".repeat(32), ledger: 61,
         created_at: "2026-12-20T00:01:00Z",
         envelope_xdr: mkTx("spend", spendArgs), result_xdr: null },
     ],
     [owner.publicKey()]: [
-      { successful: false, hash: "a1", ledger: 62,
+      { successful: false, hash: "a6".repeat(32), ledger: 62,
         created_at: "2026-12-20T00:02:00Z",
         envelope_xdr: mkTx("approve_spend",
           [StellarSdk.nativeToScVal(3n, { type: "u64" })], owner),
@@ -739,11 +739,11 @@ test("denial history covers refused owner admin txs: failed pause/cap/limits are
   // (owner auth; check_spend on null to/amount would invent a
   // code), and a codeless pause stays reason-null, not invented.
   const recs = [
-    { successful: false, hash: "f1", ledger: 60,
+    { successful: false, hash: "a7".repeat(32), ledger: 60,
       created_at: "2026-12-20T00:00:00Z",
       envelope_xdr: adminTx("set_merchant_cap", addr(merchant), i128(1n)),
       result_xdr: "Error(Contract, #13)" },
-    { successful: false, hash: "f2", ledger: 61,
+    { successful: false, hash: "a8".repeat(32), ledger: 61,
       created_at: "2026-12-20T00:01:00Z",
       envelope_xdr: adminTx("pause"), result_xdr: null },
   ];

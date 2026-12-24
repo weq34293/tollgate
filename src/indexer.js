@@ -40,9 +40,6 @@ export const OWNER_EVENTS = new Set([
 export const APPROVAL_EVENTS = new Set(["requested", "approved", "rejected"]);
 
 /** Decode one RPC event into a spend/revoked/owner record, or null. */
-const contractIdOf = (ev) => typeof ev.contractId === "string"
-  ? ev.contractId
-  : StellarSdk.StrKey.encodeContract(Buffer.from(ev.contractId._id));
 
 // Strict numeric shapes for decoded events. scValToNative maps
 // i128/u64 to bigint and u32 to number, so a type-confused event
@@ -93,19 +90,67 @@ const denialAddress = (v, field) => (typeof v === "string"
     || StellarSdk.StrKey.isValidContract(v))
   ? v : malformedDenial(field));
 
+// Structured envelope fields get the same discipline: txHash, the
+// ledger close time, the emitting contract and every address slot
+// rode raw from the RPC/Horizon envelope into the audit JSON, the
+// explorer URL, dashboard hrefs and notify webhook text — an ANSI
+// txHash cleared the terminal row, a path-shaped one rewrote the
+// explorer link, a string topic in the payee slot exported as the
+// merchant of record, a junk `at`/string denial ledger exported
+// as audit fact with coverage complete. Honest shapes are exact:
+// 64-hex hash, RFC3339 close time, checksum-valid StrKeys.
+const TX_HASH_RE = /^[0-9a-fA-F]{64}$/;
+const txHashField = (v, fail) => (typeof v === "string"
+  && TX_HASH_RE.test(v) ? v : fail("txHash"));
+const AT_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+const atField = (v, fail, { nullable = false } = {}) => {
+  if (v == null && nullable) return null;
+  const m = typeof v === "string" ? AT_RE.exec(v) : null;
+  if (!m) return fail("at");
+  const [y, mo, d, h, mi, sec] = m.slice(1, 7).map(Number);
+  const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  const off = m[8] === "Z" ? [0, 0] : m[8].slice(1).split(":").map(Number);
+  return mo >= 1 && mo <= 12 && d >= 1 && d <= days[mo - 1]
+    && h <= 23 && mi <= 59 && sec <= 60 && off[0] <= 23 && off[1] <= 59
+    ? v : fail("at");
+};
+const addressField = (v, field) => (typeof v === "string"
+  && (StellarSdk.StrKey.isValidEd25519PublicKey(v)
+    || StellarSdk.StrKey.isValidContract(v))
+  ? v : malformedEvent(field));
+const contractIdOf = (ev) => {
+  if (typeof ev.contractId === "string")
+    return StellarSdk.StrKey.isValidContract(ev.contractId)
+      ? ev.contractId : malformedEvent("contractId");
+  // SDK object form: ContractId wrapper carrying the 32 raw bytes.
+  let bytes;
+  try { bytes = Buffer.from(ev.contractId?._id); } catch { bytes = null; }
+  return bytes?.length === 32
+    ? StellarSdk.StrKey.encodeContract(bytes)
+    : malformedEvent("contractId");
+};
+
 export function decodeEvent(ev) {
   const native = (v) => StellarSdk.scValToNative(
     typeof v === "string" ? StellarSdk.xdr.ScVal.fromXDR(v, "base64") : v);
   const topics = (ev.topic ?? []).map(native);
+  const known = topics[0] === "spend" || topics[0] === "revoked"
+    || (topics[0] === "transfer" && topics.length >= 3)
+    || APPROVAL_EVENTS.has(topics[0]) || OWNER_EVENTS.has(topics[0]);
+  if (!known) return null;
+  const txHash = txHashField(ev.txHash, malformedEvent);
+  const at = atField(ev.ledgerClosedAt, malformedEvent, { nullable: true });
   if (topics[0] === "spend") {
     const [amount, windowSpent, ledger] =
       tupleField(native(ev.value), 3, "spend data");
     return {
-      kind: "spend", contractId: contractIdOf(ev), to: topics[1],
+      kind: "spend", contractId: contractIdOf(ev),
+      to: addressField(topics[1], "spend to"),
       amount: amountField(amount, "spend amount"),
       windowSpent: amountField(windowSpent, "spend windowSpent"),
       ledger: u32Field(ledger ?? ev.ledger, "spend ledger"),
-      txHash: ev.txHash, at: ev.ledgerClosedAt ?? null,
+      txHash, at,
     };
   }
   if (topics[0] === "transfer" && topics.length >= 3) {
@@ -116,27 +161,27 @@ export function decodeEvent(ev) {
     // whose `from` is a tracked vault and dedupes against the
     // richer `spend` event direct spends emit in the same tx.
     return {
-      kind: "spend", via: "transfer", contractId: topics[1],
-      to: topics[2], amount: amountField(native(ev.value), "transfer amount"),
+      kind: "spend", via: "transfer",
+      contractId: addressField(topics[1], "transfer from"),
+      to: addressField(topics[2], "transfer to"), amount: amountField(native(ev.value), "transfer amount"),
       windowSpent: null, ledger: u32Field(ev.ledger, "transfer ledger"),
-      txHash: ev.txHash,
-      at: ev.ledgerClosedAt ?? null,
+      txHash, at,
     };
   }
   if (topics[0] === "revoked") {
-    return { kind: "revoked", contractId: contractIdOf(ev), ledger: u32Field(ev.ledger, "revoked ledger"), txHash: ev.txHash, at: ev.ledgerClosedAt ?? null };
+    return { kind: "revoked", contractId: contractIdOf(ev), ledger: u32Field(ev.ledger, "revoked ledger"), txHash, at };
   }
   if (APPROVAL_EVENTS.has(topics[0])) {
     const data = tupleField(native(ev.value),
       topics[0] === "requested" ? 4 : 3, "approval data");
     return {
       kind: "approval", action: topics[0], contractId: contractIdOf(ev),
-      to: topics[1] ?? null,
+      to: addressField(topics[1], "approval to"),
       id: idField(data[0]), amount: amountField(data[1], "approval amount"),
       expiresLedger: topics[0] === "requested"
         ? u32Field(data[2], "approval expiresLedger") : null,
       ledger: u32Field(data[data.length - 1] ?? ev.ledger, "approval ledger"),
-      txHash: ev.txHash, at: ev.ledgerClosedAt ?? null,
+      txHash, at,
     };
   }
   if (OWNER_EVENTS.has(topics[0])) {
@@ -151,7 +196,8 @@ export function decodeEvent(ev) {
       // topics[1] is a merchant for m_added/m_removed/m_cap, the new
       // agent for agent_rot (whose data is [old_agent, ledger]).
       // m_cap data is [cap, ledger]; cap 0 = sub-budget cleared.
-      merchant: topics[0] === "agent_rot" ? null : (topics[1] ?? null),
+      merchant: ["m_added", "m_removed", "m_cap"].includes(topics[0])
+        ? addressField(topics[1], "owner merchant") : null,
       cap: topics[0] === "m_cap" ? amountField(data[0], "m_cap cap") : null,
       // Money/policy values, structured (data stays for compat):
       // deposit/withdraw data is [amount, ledger]; allowlist and
@@ -170,11 +216,12 @@ export function decodeEvent(ev) {
         expiresLedger: u32Field(data[3], "limits expiresLedger"),
         approvalThreshold: amountField(data[4], "limits approvalThreshold"),
       } : null,
-      newAgent: topics[0] === "agent_rot" ? (topics[1] ?? null) : null,
-      oldAgent: topics[0] === "agent_rot" ? data[0] : null,
+      newAgent: topics[0] === "agent_rot"
+        ? addressField(topics[1], "agent_rot newAgent") : null,
+      oldAgent: topics[0] === "agent_rot"
+        ? addressField(data[0], "agent_rot oldAgent") : null,
       data,
-      ledger: u32Field(ledger ?? ev.ledger, "owner ledger"), txHash: ev.txHash,
-      at: ev.ledgerClosedAt ?? null,
+      ledger: u32Field(ledger ?? ev.ledger, "owner ledger"), txHash, at,
     };
   }
   return null;
@@ -366,7 +413,10 @@ export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
     // Recognized refusal of this vault from here on: malformed args
     // throw named (malformedDenial), never a silent null.
     const m = String(resultXdr ?? "").match(/Error\(Contract, #(\d+)\)/);
-    const errorCode = m ? Number(m[1]) : null;
+    // Contract error codes are u32; a past-u32 digit string in a
+    // foreign result is not a code the contract can emit and must
+    // not export as one (1e+23 in the audit denialsByCode).
+    const errorCode = m ? denialU32(Number(m[1]), "error code") : null;
     let args;
     try {
       args = invoke.args.map((a) => StellarSdk.scValToNative(a));
@@ -502,17 +552,27 @@ export async function fetchDenials({ agent, owner, contractId }, checkSpend,
   const denials = [];
   for (const rec of records) {
     if (rec.successful) continue;
-    let decoded;
+    let decoded, envelope;
     try {
       decoded = decodeFailedSpend(
         { envelopeXdr: rec.envelope_xdr, resultXdr: rec.result_xdr }, contractId);
+      // The Horizon envelope fields are structured facts too: a
+      // junk hash/ledger/created_at on a recognized refusal is
+      // malformed-denial incomplete coverage, never exported raw
+      // with coverage complete.
+      if (decoded) envelope = {
+        txHash: txHashField(rec.hash, malformedDenial),
+        ledger: denialU32(rec.ledger, "ledger"),
+        at: atField(rec.created_at, malformedDenial),
+      };
     } catch (e) {
       // Recognized refusal with type-confused args: the record is
       // not dropped silently — coverage goes incomplete, named.
       coverage.malformedDenials = (coverage.malformedDenials ?? 0) + 1;
       coverage.complete = false;
       coverage.error = [coverage.error,
-        `${e?.message ?? e} (tx ${rec.hash ?? "unknown"})`]
+        `${e?.message ?? e} (tx ${TX_HASH_RE.test(rec.hash ?? "")
+          ? rec.hash : "unknown"})`]
         .filter(Boolean).join("; ");
       continue;
     }
@@ -522,8 +582,8 @@ export async function fetchDenials({ agent, owner, contractId }, checkSpend,
     if (!errorCode) {
       try {
         const got = getTransaction
-          ? await getTransaction(rec.hash)
-          : await rpcImpl.getTransaction(rec.hash);
+          ? await getTransaction(envelope.txHash)
+          : await rpcImpl.getTransaction(envelope.txHash);
         errorCode = extractContractErrorCode(
           got?.diagnosticEventsXdr ?? got?.diagnosticEvents, contractId);
         if (errorCode) reasonSource = "diagnostic";
@@ -544,8 +604,8 @@ export async function fetchDenials({ agent, owner, contractId }, checkSpend,
     }
     denials.push({
       ...decoded, errorCode: errorCode ?? reason?.errorCode ?? null,
-      txHash: rec.hash, ledger: rec.ledger,
-      at: rec.created_at, reason: reason ?? null, reasonSource,
+      txHash: envelope.txHash, ledger: envelope.ledger,
+      at: envelope.at, reason: reason ?? null, reasonSource,
     });
   }
   return { denials: denials.sort((a, b) => a.ledger - b.ledger), coverage };
@@ -681,6 +741,7 @@ export function summarizeFleet(vaults) {
   // USDC stroops is a number in no currency (report.js states the
   // same principle for the audit export). Unlabeled vaults bucket
   // under "unknown", never merged into a named asset.
+  const spentByAsset = new Map();
   const totals = { agents: vaults.length, spentByAsset: {}, spends: 0, denials: 0, adminDenials: 0, revoked: 0, ownerActions: 0, approvalsRequested: 0, approvalsApproved: 0, approvalsRejected: 0, pending: 0, stateUnavailable: 0, denialsIncomplete: 0, pendingUnavailable: 0, merchantCapsUnavailable: 0 };
   for (const v of vaults) {
     v.spentTotal = v.events.filter((e) => e.kind === "spend")
@@ -707,8 +768,13 @@ export function summarizeFleet(vaults) {
             "effective spent");
       } catch { v.budgetRemaining = null; }
     }
-    const asset = v.asset || "unknown";
-    totals.spentByAsset[asset] = (totals.spentByAsset[asset] ?? 0n) + v.spentTotal;
+    // Asset is an operator label: only a non-blank string names a
+    // bucket (anything else is unlabeled = "unknown"), and the
+    // bucket map is prototype-safe — a plain object swallowed the
+    // total for asset "__proto__" entirely.
+    const asset = typeof v.asset === "string" && v.asset.trim()
+      ? v.asset.trim() : "unknown";
+    spentByAsset.set(asset, (spentByAsset.get(asset) ?? 0n) + v.spentTotal);
     totals.spends += v.spendCount;
     totals.denials += v.denialCount;
     // Refused owner admin txs ride in denials (same recovery
@@ -734,6 +800,7 @@ export function summarizeFleet(vaults) {
     if (v.denialsCoverage && !v.denialsCoverage.complete) totals.denialsIncomplete += 1;
     if (v.state?.policy.revoked) totals.revoked += 1;
   }
+  totals.spentByAsset = Object.fromEntries(spentByAsset);
   return totals;
 }
 
