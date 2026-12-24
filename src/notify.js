@@ -142,6 +142,135 @@ export function assertVaultId(vault, label = "vault id") {
   return vault;
 }
 
+// The remaining notification fields get the same discipline: the
+// vault face was sealed first, but to/action/id/expiresLedger/
+// ledger/txHash/at/source/ledgersRemaining still rode verbatim
+// into the message, the copy-paste approve command, the jsHint,
+// the webhook body and the Idempotency-Key header (2026-12-24
+// probe: an S… seed in every one of them, shell metacharacters in
+// id reaching the approve command, ANSI/bidi/multi-KB values raw,
+// type-confused values stringified, a BigInt id crashing unnamed
+// in JSON.stringify). Honest shapes are exact, from the upstream
+// decoders: indexer.js addressField/u32Field/idField/txHashField/
+// atField and vault.js decodePendingQueue. Refuse named, value
+// never echoed — it may be the secret seed itself.
+const NOTIFICATION_ACTIONS = new Set(
+  ["requested", "expiring", "expired", "approved", "rejected"]);
+const EVENT_ACTIONS = new Set(["requested", "approved", "rejected"]);
+const TX_HASH_RE = /^[0-9a-fA-F]{64}$/;
+const AT_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+const isAddress = (v) => {
+  const check = checkStrKey(v);
+  return !check.error && (check.kind === "account" || check.kind === "contract");
+};
+const isRequestId = (v) =>
+  Number.isSafeInteger(v) && v >= 0;
+const isAt = (v) => {
+  const m = typeof v === "string" ? AT_RE.exec(v) : null;
+  if (!m) return false;
+  const [y, mo, d, h, mi, sec] = m.slice(1, 7).map(Number);
+  const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  const off = m[8] === "Z" ? [0, 0] : m[8].slice(1).split(":").map(Number);
+  return mo >= 1 && mo <= 12 && d >= 1 && d <= days[mo - 1]
+    && h <= 23 && mi <= 59 && sec <= 60 && off[0] <= 23 && off[1] <= 59;
+};
+const fieldRefusal = (label, shape) => {
+  throw new Error(
+    `${label} must be ${shape}; value not echoed in case a secret seed was pasted`);
+};
+function assertNotificationFields(label, f) {
+  if (!NOTIFICATION_ACTIONS.has(f.action))
+    fieldRefusal(`${label} action`,
+      "one of requested|expiring|expired|approved|rejected");
+  if (!isRequestId(f.id))
+    fieldRefusal(`${label} id`, "a request id (safe integer >= 0)");
+  if (!isAddress(f.to))
+    fieldRefusal(`${label} to`, "a valid G… account or C… contract id (checksum StrKey)");
+  for (const name of ["expiresLedger", "ledger"])
+    if (f[name] != null && !isCursorLedger(f[name]))
+      fieldRefusal(`${label} ${name}`, "a ledger sequence (integer 0..4294967295) or null");
+  if (f.txHash != null
+      && !(typeof f.txHash === "string" && TX_HASH_RE.test(f.txHash)))
+    fieldRefusal(`${label} txHash`, "a 64-hex transaction hash or null");
+  if (f.at != null && !isAt(f.at))
+    fieldRefusal(`${label} at`, "an RFC3339 ledger close time or null");
+  if (f.source !== "event" && f.source !== "pending")
+    fieldRefusal(`${label} source`, "event or pending");
+  if (f.ledgersRemaining != null
+      && !(Number.isSafeInteger(f.ledgersRemaining)
+        && Math.abs(f.ledgersRemaining) <= U32_MAX))
+    fieldRefusal(`${label} ledgersRemaining`,
+      "an integer between -4294967295 and 4294967295 or null");
+}
+
+/** A hand-built notification (formatWebhookPayload /
+ *  notificationEventId / deliverWebhook): every field it carries
+ *  must have the shape buildNotification would have produced —
+ *  junk event/requestId minted an Idempotency-Key containing it,
+ *  junk merchant/amount/message/hints posted verbatim in the
+ *  webhook body. Absent fields stay absent (a vaultless generic
+ *  payload never reaches here); present fields refuse named. */
+function assertHandBuiltNotification(n) {
+  assertVaultId(n.vault, "notification vault");
+  if (n.type !== undefined && n.type !== "tollgate.approval")
+    fieldRefusal("notification type", "tollgate.approval");
+  // Present fields only: buildNotification's required-field check
+  // runs on the fields actually carried, defaults filling the rest
+  // with honest placeholders that cannot mask a junk present value.
+  assertNotificationFields("notification", {
+    action: n.event ?? "approved",
+    id: n.requestId ?? 0,
+    to: n.merchant ?? n.vault,
+    expiresLedger: n.expiresLedger ?? null,
+    ledger: n.ledger ?? null,
+    txHash: n.txHash ?? null,
+    at: n.at ?? null,
+    source: n.source ?? "event",
+    ledgersRemaining: n.ledgersRemaining ?? null,
+  });
+  if (n.amountStroops !== undefined
+      && !(typeof n.amountStroops === "string"
+        && /^-?\d{1,128}$/.test(n.amountStroops)
+        && BigInt(n.amountStroops).toString() === n.amountStroops))
+    fieldRefusal("notification amountStroops",
+      "a canonical integer stroops string");
+  if (n.amountXlm !== undefined
+      && !(typeof n.amountXlm === "string"
+        && /^-?\d{1,128}(\.\d{1,7})?$/.test(n.amountXlm)
+        && (n.amountStroops === undefined
+          || fromStroops(n.amountStroops) === n.amountXlm)))
+    fieldRefusal("notification amountXlm",
+      "the exact XLM decimal for amountStroops");
+  if (n.message !== undefined
+      && !(typeof n.message === "string" && n.message.length <= 1000
+        && !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/.test(n.message)
+        && !/\bS[A-Z2-7]{55}\b/.test(n.message)))
+    fieldRefusal("notification message",
+      "plain text without control/bidi characters or a secret seed");
+  // Hints are derived, never free text: a carried hint must be
+  // byte-identical to the command buildNotification synthesizes
+  // for this vault/event/id (absent stays absent; resolved events
+  // carry none and the payload synthesizes them).
+  const cli = (fn) =>
+    `stellar contract invoke --id ${n.vault} --source <owner-key> --network testnet -- ${fn} --id ${n.requestId}`;
+  const expected = {
+    approveHint: n.event === "requested" || n.event === "expiring"
+      ? cli("approve_spend") : undefined,
+    rejectHint: n.event === "requested" || n.event === "expiring"
+      || n.event === "expired" ? cli("reject_spend") : undefined,
+    jsHint: n.event === "requested" || n.event === "expiring"
+      ? `approveSpend({ contractId: "${n.vault}", ownerKeypair, id: ${n.requestId} }) / rejectSpend({ contractId: "${n.vault}", ownerKeypair, id: ${n.requestId} }) from src/vault.js`
+      : n.event === "expired"
+        ? `rejectSpend({ contractId: "${n.vault}", ownerKeypair, id: ${n.requestId} }) from src/vault.js`
+        : undefined,
+  };
+  for (const name of ["approveHint", "rejectHint", "jsHint"])
+    if (n[name] !== undefined && n[name] !== expected[name])
+      fieldRefusal(`notification ${name}`,
+        "the exact command synthesized for this vault, event and request id");
+}
+
 // ---- webhook routing --------------------------------------------------
 
 // Stellar contract ids: "C" + 55 base32 chars. A --webhook value of
@@ -496,6 +625,8 @@ const eventKey = (action, id) => `${action}:${id}`;
 
 export function buildNotification({ vault, action, id, to, amount, expiresLedger, ledger, txHash, at, source, ledgersRemaining = null }) {
   assertVaultId(vault, "buildNotification vault");
+  assertNotificationFields("buildNotification",
+    { action, id, to, expiresLedger, ledger, txHash, at, source, ledgersRemaining });
   // Bound before allocating: amount arrives from indexer/pending
   // decoding, and BigInt(amount) first meant a giant amount string
   // allocated a giant BigInt before fromStroops' 128-digit bound
@@ -568,6 +699,20 @@ export function planNotifications({ vault, events, pending, vaultState, notifyHi
   const approvalEvents = (events ?? [])
     .filter((e) => e.kind === "approval")
     .sort((a, b) => (a.ledger - b.ledger) || (a.id - b.id));
+  // Event action/id become dedupe keys even while seeding (no
+  // notification is built then): junk there persisted a poisoned
+  // seen key that could suppress the real event. On-chain approval
+  // actions are requested|approved|rejected only — expiring/expired
+  // are synthesized from the pending queue below. Remaining fields
+  // are validated by buildNotification when a notice is queued.
+  for (const e of approvalEvents) {
+    if (!EVENT_ACTIONS.has(e.action))
+      fieldRefusal("planNotifications event action",
+        "one of requested|approved|rejected");
+    if (!isRequestId(e.id))
+      fieldRefusal("planNotifications event id",
+        "a request id (safe integer >= 0)");
+  }
   const notifications = [];
   const markSeen = [];
   const queued = new Set();
@@ -687,11 +832,11 @@ const commandLines = (n) => n.event === "expired"
  *  notification unchanged. */
 export function formatWebhookPayload(notification, format = "json") {
   const n = notification;
-  // A hand-built notification's vault rides every payload shape
+  // A hand-built notification's fields ride every payload shape
   // (and the synthesized approve/reject commands); a vaultless
   // generic payload stays generic.
   if (n && n.vault !== undefined)
-    assertVaultId(n.vault, "notification vault");
+    assertHandBuiltNotification(n);
   if (format === "json") return n;
   const fields = notificationFields(n);
   const commands = commandLines(n).join("\n");
@@ -757,9 +902,10 @@ export function formatWebhookPayload(notification, format = "json") {
  *  receiver can drop duplicates instead of re-alerting the owner. */
 export function notificationEventId(notification) {
   const { vault, event, requestId } = notification ?? {};
-  // The id rides Idempotency-Key headers; a junk vault must refuse
-  // named instead of minting a header carrying it (a seed, say).
-  if (vault !== undefined) assertVaultId(vault, "notification vault");
+  // The id rides Idempotency-Key headers; junk vault/event/
+  // requestId must refuse named instead of minting a header
+  // carrying it (a seed, say).
+  if (vault !== undefined) assertHandBuiltNotification(notification);
   return vault && event && requestId != null
     ? `tollgate:${vault}:${event}:${requestId}` : null;
 }
