@@ -605,11 +605,27 @@ export async function fetchDenials({ agent, owner, contractId }, checkSpend,
   // Transport errors keep their message (socket hang up) but not
   // raw: controls/bidi stripped, URLs and StrKey shapes redacted
   // (provider keys ride in the Horizon base path), length bounded.
-  const sanitize = (e) => String(e?.message ?? e)
-    .replace(/https?:\/\/\S+/g, "[url]")
-    .replace(/\b[SC][A-Z2-7]{55}\b/g, "[strkey]")
-    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/g, " ")
-    .slice(0, 200);
+  // Same hardened recipe as notify's sanitizeTransportError:
+  // controls first and no \b around the StrKey shape — an ANSI
+  // prefix ("\x1b[31mS…") or a word character either side defeated
+  // the word-boundary anchor and the seed rode coverage.error
+  // verbatim (2026-12-24 probe); the URL shape is scheme-case-
+  // insensitive and covers schemeless credentialed forms, whose
+  // password leaked; a non-Error throw (null, a null-prototype
+  // object, a throwing message getter) names "unknown error"
+  // instead of crashing the scan or rejecting with the seed.
+  const sanitize = (e) => {
+    let text;
+    try { text = String(e?.message ?? e); }
+    catch { return "unknown error"; }
+    if (text === "null" || text === "undefined") return "unknown error";
+    return text
+      .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/g, " ")
+      .replace(/https?:\/\/\S+/gi, "[url]")
+      .replace(/\/\/[^\s/@]+:[^\s/@]+@\S+/g, "[url]")
+      .replace(/[SC][A-Z2-7]{55}/g, "[strkey]")
+      .slice(0, 200);
+  };
   const isObj = (v) => v !== null && typeof v === "object"
     && !Array.isArray(v);
   // One Horizon record's shape: successful is a real boolean (a
@@ -830,7 +846,7 @@ export async function fetchDenials({ agent, owner, contractId }, checkSpend,
       coverage.malformedDenials = (coverage.malformedDenials ?? 0) + 1;
       coverage.complete = false;
       coverage.error = [coverage.error,
-        `${e?.message ?? e} (tx ${TX_HASH_RE.test(rec.hash ?? "")
+        `${sanitize(e)} (tx ${TX_HASH_RE.test(rec.hash ?? "")
           ? rec.hash : "unknown"})`]
         .filter(Boolean).join("; ");
       continue;

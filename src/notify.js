@@ -105,7 +105,8 @@ const sanitizeTransportError = (e) => {
   // seed, so a word-boundary anchor let it through verbatim.
   return text
     .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/g, " ")
-    .replace(/https?:\/\/\S+/g, "[url]")
+    .replace(/https?:\/\/\S+/gi, "[url]")
+    .replace(/\/\/[^\s/@]+:[^\s/@]+@\S+/g, "[url]")
     .replace(/[SC][A-Z2-7]{55}/g, "[strkey]")
     .slice(0, 200);
 };
@@ -243,23 +244,28 @@ function assertHandBuiltNotification(n) {
     source: n.source ?? "event",
     ledgersRemaining: n.ledgersRemaining ?? null,
   });
+  // Chain amounts are never negative: a hand-built -5 stroops /
+  // -0.0000005 XLM pair posted "wants -5 XLM" verbatim under the
+  // old -? caliber (2026-12-24 probe).
   if (n.amountStroops !== undefined
       && !(typeof n.amountStroops === "string"
-        && /^-?\d{1,128}$/.test(n.amountStroops)
+        && /^\d{1,128}$/.test(n.amountStroops)
         && BigInt(n.amountStroops).toString() === n.amountStroops))
     fieldRefusal("notification amountStroops",
-      "a canonical integer stroops string");
+      "a canonical non-negative integer stroops string");
   if (n.amountXlm !== undefined
       && !(typeof n.amountXlm === "string"
-        && /^-?\d{1,128}(\.\d{1,7})?$/.test(n.amountXlm)
+        && /^\d{1,128}(\.\d{1,7})?$/.test(n.amountXlm)
         && (n.amountStroops === undefined
           || fromStroops(n.amountStroops) === n.amountXlm)))
     fieldRefusal("notification amountXlm",
       "the exact XLM decimal for amountStroops");
+  // No \b around the seed shape: "x<seed>" / "<seed>x" slipped the
+  // word-boundary anchor into the webhook payload (2026-12-24 probe).
   if (n.message !== undefined
       && !(typeof n.message === "string" && n.message.length <= 1000
         && !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/.test(n.message)
-        && !/\bS[A-Z2-7]{55}\b/.test(n.message)))
+        && !/S[A-Z2-7]{55}/.test(n.message)))
     fieldRefusal("notification message",
       "plain text without control/bidi characters or a secret seed");
   // Hints are derived, never free text: a carried hint must be
@@ -705,6 +711,12 @@ export function buildNotification({ vault, action, id, to, amount, expiresLedger
   // named errors) before any BigInt exists; padding/i128 stay exact.
   const amountXlm = fromStroops(amount);
   const amountStroops = BigInt(amount);
+  // Chain amounts are never negative (indexer/pending decoders
+  // refuse them); a direct-feed negative posted "wants -5 XLM"
+  // verbatim (2026-12-24 probe). Value never echoed.
+  if (amountStroops < 0n)
+    throw new Error("buildNotification amount must be a "
+      + "non-negative stroops amount; value not echoed");
   const cli = (fn) =>
     `stellar contract invoke --id ${vault} --source <owner-key> --network testnet -- ${fn} --id ${id}`;
   return {
