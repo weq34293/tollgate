@@ -132,9 +132,20 @@ const contractIdOf = (ev) => {
 };
 
 export function decodeEvent(ev) {
-  const native = (v) => StellarSdk.scValToNative(
-    typeof v === "string" ? StellarSdk.xdr.ScVal.fromXDR(v, "base64") : v);
-  const topics = (ev.topic ?? []).map(native);
+  // Element/topic shapes first: a null/string element used to crash
+  // unnamed on ev.ledger (or vanish as an unknown event), a string
+  // topic crashed on .map, and junk topic XDR threw the SDK's bare
+  // "invalid base64 input" — none named the malformed field.
+  if (!ev || typeof ev !== "object" || Array.isArray(ev))
+    malformedEvent("event");
+  if (!Array.isArray(ev.topic)) malformedEvent("topic");
+  const native = (v, field) => {
+    try {
+      return StellarSdk.scValToNative(
+        typeof v === "string" ? StellarSdk.xdr.ScVal.fromXDR(v, "base64") : v);
+    } catch { return malformedEvent(field); }
+  };
+  const topics = ev.topic.map((v) => native(v, "topic"));
   const known = topics[0] === "spend" || topics[0] === "revoked"
     || (topics[0] === "transfer" && topics.length >= 3)
     || APPROVAL_EVENTS.has(topics[0]) || OWNER_EVENTS.has(topics[0]);
@@ -143,7 +154,7 @@ export function decodeEvent(ev) {
   const at = atField(ev.ledgerClosedAt, malformedEvent, { nullable: true });
   if (topics[0] === "spend") {
     const [amount, windowSpent, ledger] =
-      tupleField(native(ev.value), 3, "spend data");
+      tupleField(native(ev.value, "value"), 3, "spend data");
     return {
       kind: "spend", contractId: contractIdOf(ev),
       to: addressField(topics[1], "spend to"),
@@ -163,7 +174,7 @@ export function decodeEvent(ev) {
     return {
       kind: "spend", via: "transfer",
       contractId: addressField(topics[1], "transfer from"),
-      to: addressField(topics[2], "transfer to"), amount: amountField(native(ev.value), "transfer amount"),
+      to: addressField(topics[2], "transfer to"), amount: amountField(native(ev.value, "value"), "transfer amount"),
       windowSpent: null, ledger: u32Field(ev.ledger, "transfer ledger"),
       txHash, at,
     };
@@ -172,7 +183,7 @@ export function decodeEvent(ev) {
     return { kind: "revoked", contractId: contractIdOf(ev), ledger: u32Field(ev.ledger, "revoked ledger"), txHash, at };
   }
   if (APPROVAL_EVENTS.has(topics[0])) {
-    const data = tupleField(native(ev.value),
+    const data = tupleField(native(ev.value, "value"),
       topics[0] === "requested" ? 4 : 3, "approval data");
     return {
       kind: "approval", action: topics[0], contractId: contractIdOf(ev),
@@ -186,7 +197,7 @@ export function decodeEvent(ev) {
   }
   if (OWNER_EVENTS.has(topics[0])) {
     // Data is (key values..., ledger), or a bare ledger for pause/unpause.
-    const raw = native(ev.value);
+    const raw = native(ev.value, "value");
     const bare = topics[0] === "paused" || topics[0] === "unpaused";
     const data = bare ? raw
       : tupleField(raw, topics[0] === "limits" ? 6 : 2, "owner data");
@@ -272,14 +283,36 @@ export function segmentRanges(start, end, size = 5_000) {
 /** Ledger encoded in a getEvents cursor (a TOID: ledger in the high
  * 32 bits), or null. Cursor pages ignore endLedger — measured: a
  * page after a 5k segment scanned the next 10k ledgers and then hit
- * the processing limit — so paging must stop at the segment end. */
+ * the processing limit — so paging must stop at the segment end.
+ * Strict shape only: bare Number() parsing read "1e30-0" as a ledger
+ * past the segment end (silently truncating the scan as complete),
+ * "0x…"/"+…"/float forms as ledger 0, and a 20-digit TOID past
+ * int64 as a rounded ledger. Honest cursors are decimal TOID-op. */
+const CURSOR_RE = /^(\d{1,19})-(\d{1,10})$/;
+function parseCursor(cursor) {
+  const m = typeof cursor === "string" ? CURSOR_RE.exec(cursor) : null;
+  if (!m) return null;
+  const toid = BigInt(m[1]);
+  return toid <= 9223372036854775807n && BigInt(m[2]) <= 4294967295n
+    ? { toid, ledger: Number(toid >> 32n) } : null;
+}
 export function cursorLedger(cursor) {
-  const toid = Number(String(cursor ?? "").split("-")[0]);
-  return Number.isFinite(toid) && toid > 0 ? Math.floor(toid / 4294967296) : null;
+  return parseCursor(cursor)?.ledger ?? null;
 }
 
 export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000, tokenContractIds = [], rpcImpl = rpc } = {}) {
+  if (!Number.isSafeInteger(lookbackLedgers)
+      || lookbackLedgers < 0 || lookbackLedgers > 4294967295)
+    throw new Error("lookbackLedgers must be a u32 ledger count");
   const latest = await rpcImpl.getLatestLedger();
+  // A junk sequence used to scan nothing and resolve as complete
+  // coverage (NaN ranges), coerce a string sequence, pass float /
+  // past-u32 ledgers to the RPC, and loop forever at Infinity.
+  if (!latest || typeof latest !== "object"
+      || !Number.isSafeInteger(latest.sequence)
+      || latest.sequence < 1 || latest.sequence > 4294967295)
+    throw new Error(
+      "malformed getLatestLedger response: sequence has the wrong shape");
   const startLedger = Math.max(1, latest.sequence - lookbackLedgers);
   const vaultSet = new Set(contractIds);
   const filters = buildEventFilters(contractIds, tokenContractIds);
@@ -292,26 +325,58 @@ export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000,
   async function scanSegment(group, segStart, segEnd) {
     const found = [];
     try {
-      let cursor, prevCursor;
+      let cursor, prevToid;
       // RPC scans a bounded ledger range per page: an empty page is
-      // not the end, only a cursor that stops advancing is.
+      // not the end, only a cursor that stops advancing is. The page
+      // envelope is shape-checked before any of it is trusted: junk
+      // events/cursor/ledger values refuse named (value never echoed)
+      // into the salvaged-partial path below, never a silent complete
+      // scan, a verbatim junk cursor re-sent, or 500 duplicate pages.
       for (let page = 0; page < 500; page++) {
         const res = await rpcImpl.getEvents({
           filters: group,
           limit: 1000,
           ...(cursor ? { cursor } : { startLedger: segStart, endLedger: segEnd }),
         });
-        for (const ev of res.events ?? []) {
-          if (ev.ledger > segEnd) continue;
+        if (!res || typeof res !== "object" || !Array.isArray(res.events))
+          throw new Error(
+            "malformed getEvents response: events has the wrong shape");
+        for (const ev of res.events) {
+          if (!ev || typeof ev !== "object" || Array.isArray(ev))
+            malformedEvent("event");
+          // Envelope ledger gates the segment: junk/missing used to
+          // bypass the range filter (NaN comparisons) and duplicate
+          // across segments; valid out-of-segment ledgers are the
+          // honest cursor-overshoot shape and stay skipped.
+          if (!Number.isSafeInteger(ev.ledger)
+              || ev.ledger < 0 || ev.ledger > 4294967295)
+            malformedEvent("ledger");
+          if (ev.ledger < segStart || ev.ledger > segEnd) continue;
           const decoded = decodeEvent(ev);
           if (!decoded) continue;
+          // The decoded (data) ledger is the audit fact and the
+          // notify cursor input: outside this segment it is a
+          // malformed page, not an event (u32max poisoned the
+          // cursor past every future event).
+          if (decoded.ledger < segStart || decoded.ledger > segEnd)
+            malformedEvent("ledger");
           if (decoded.via === "transfer" && !vaultSet.has(decoded.contractId)) continue;
           found.push(decoded);
         }
-        prevCursor = cursor;
+        if (res.cursor == null) break;
+        const parsed = parseCursor(res.cursor);
+        if (!parsed)
+          throw new Error(
+            "malformed getEvents response: cursor has the wrong shape");
+        if (prevToid !== undefined && parsed.toid < prevToid)
+          throw new Error(
+            "malformed getEvents response: cursor does not advance");
+        if (parsed.toid === prevToid || parsed.ledger >= segEnd) break;
+        prevToid = parsed.toid;
         cursor = res.cursor;
-        if (!cursor || cursor === prevCursor) break;
-        if ((cursorLedger(cursor) ?? 0) >= segEnd) break;
+        if (page === 499)
+          throw new Error(
+            "malformed getEvents response: page limit exceeded");
       }
     } catch (e) {
       if (!/processing limit/.test(String(e?.message ?? e))

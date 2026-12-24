@@ -276,7 +276,10 @@ test("buildEventFilters keeps filters <=5 ids and narrows token transfers", () =
   assert.deepEqual(segmentRanges(1, 12_000),
     [[1, 5_000], [5_001, 10_000], [10_001, 12_000]]);
   assert.deepEqual(segmentRanges(7, 7), [[7, 7]]);
-  assert.equal(cursorLedger("0027092408890032127-4294967295"), 6307943);
+  // Exact TOID>>32: float division rounded this end-of-ledger cursor
+  // (low bits all set) up to the next ledger, which could stop a
+  // segment scan one ledger early.
+  assert.equal(cursorLedger("0027092408890032127-4294967295"), 6307942);
   assert.equal(cursorLedger(null), null);
 });
 
