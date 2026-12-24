@@ -462,7 +462,22 @@ const i128 = (v) => StellarSdk.nativeToScVal(BigInt(v), { type: "i128" });
 
 const U32_MAX = 4294967295;
 const U64_MAX = 2n ** 64n - 1n;
-const show = (v) => typeof v === "string" ? JSON.stringify(v) : String(v);
+// Safe echo for a rejected scalar argument (2026-12-25 probe):
+// the old show() rendered strings whole (a seed/ANSI/huge u32 or
+// request-id value rode the refusal unbounded) and String(v) on
+// an object called its toString — a seed return rode the error,
+// a throwing valueOf/toString threw the seed itself. Strings go
+// through echoArg (seed/URL redaction, termSafe, length cap) and
+// stay quoted as before; numbers/booleans/bigints render bounded;
+// anything else names its type without coercing it.
+const show = (v) => {
+  if (typeof v === "string") return JSON.stringify(echoArg(v));
+  if (typeof v === "number" || typeof v === "boolean"
+      || typeof v === "bigint") return echoArg(String(v));
+  if (v === null) return "null";
+  if (v === undefined) return "undefined";
+  return Array.isArray(v) ? "an array" : `a ${typeof v}`;
+};
 
 /** u32 contract argument with the field named: the SDK's raw
  *  "invalid value (-1) for type u32" / BigInt conversion errors do
@@ -479,17 +494,68 @@ function u32Arg(name, v) {
  *  getPending returns and callers naturally pass (number, bigint,
  *  digit string); everything else fails named instead of a raw
  *  BigInt/SDK conversion error. */
-function requestIdArg(id) {
+function requestIdArg(id, name) {
   let v = null;
   if (typeof id === "bigint") v = id;
   else if (typeof id === "number" && Number.isInteger(id)) v = BigInt(id);
   else if (typeof id === "string" && /^\d+$/.test(id)) v = BigInt(id);
   if (v === null || v < 0n || v > U64_MAX) {
     throw new Error(
-      `id must be a non-negative integer request id (u64 on-chain), got ${show(id)}`);
+      `${name ? `${name} argument id` : "id"} must be a non-negative ` +
+      `integer request id (u64 on-chain), got ${show(id)}`);
   }
   return StellarSdk.nativeToScVal(v, { type: "u64" });
 }
+
+/** OwnerClient write-argument discipline (2026-12-25 probe):
+ *  extra arguments were silently ignored on every write method —
+ *  an identity object passed trailing was believed to retarget
+ *  the write while it landed on this client's vault — address
+ *  fields rode the SDK's "Unsupported address type" error whole
+ *  (seed/ANSI/huge/credentialed-URL/toString result), and amount
+ *  fields leaked a seed-shaped value's 32-char prefix with no
+ *  field named. Same recipes as the spend entry points:
+ *  checkStrKey kind check, echoArg, sanitizeErrorText. G/M/C
+ *  addresses all stay valid (the contract's own #10/#13 rules
+ *  decide self-dealing); zero amounts stay the contract's
+ *  verdict (#4, cap-clear), never a client throw. */
+function noExtraArgs(name, rest, takes) {
+  if (rest.length)
+    throw new Error(
+      `${name} takes ${takes}; extra arguments are not accepted — ` +
+      `the vault and owner key are fixed by the OwnerClient ` +
+      `constructor, construct a client for that vault instead of ` +
+      `retargeting this one per call`);
+}
+
+function ownerAmount(name, field, value) {
+  try {
+    return toStroops(value);
+  } catch (e) {
+    throw new Error(
+      `${name} argument ${field}: ${sanitizeErrorText(e)}`);
+  }
+}
+
+function ownerAddrString(name, field, value) {
+  if (typeof value !== "string" || value === "")
+    throw new Error(
+      `${name} argument ${field} must be an address string ` +
+      `(G.../M.../C...)`);
+  const checked = checkStrKey(value);
+  if (checked.kind === "secret")
+    throw new Error(
+      `${name} argument ${field} must be an address ` +
+      `(G.../M.../C...), not a secret seed (S...): value not echoed`);
+  if (checked.error)
+    throw new Error(
+      `${name} argument ${field} ${echoArg(value)} is not a valid ` +
+      `Stellar address (G.../M.../C...)`);
+  return value;
+}
+
+const ownerAddr = (name, field, value) =>
+  addr(ownerAddrString(name, field, value));
 
 /** Owner rotates the agent key (compromised or routine rotation)
  *  without redeploying or resetting the window budget: the new agent
@@ -1100,19 +1166,78 @@ export class OwnerClient {
     });
   }
 
-  deposit(amountXlm) { return this.#call("deposit", [i128(toStroops(amountXlm))]); }
-  withdraw(amountXlm) { return this.#call("withdraw", [i128(toStroops(amountXlm))]); }
+  deposit(amountXlm, ...rest) {
+    noExtraArgs("deposit", rest, "one argument (amountXlm)");
+    return this.#call("deposit",
+      [i128(ownerAmount("deposit", "amountXlm", amountXlm))]);
+  }
+  withdraw(amountXlm, ...rest) {
+    noExtraArgs("withdraw", rest, "one argument (amountXlm)");
+    return this.#call("withdraw",
+      [i128(ownerAmount("withdraw", "amountXlm", amountXlm))]);
+  }
 
   /** Replace the whole allowlist (deduped on-chain, max 64; a
-   *  self-dealing entry anywhere rejects the whole list #13). */
-  setAllowlist(merchants) {
-    if (!Array.isArray(merchants)) throw new Error("merchants must be an array of addresses");
+   *  self-dealing entry anywhere rejects the whole list #13).
+   *  Elements are snapshotted by index: a sparse hole was
+   *  silently dropped while the rest was written, an element
+   *  getter threw its seed itself, and a stray property (a
+   *  contractId believed to retarget) was silently ignored. */
+  setAllowlist(merchants, ...rest) {
+    noExtraArgs("setAllowlist", rest, "one argument (merchants)");
+    if (!Array.isArray(merchants))
+      throw new Error(
+        "setAllowlist argument merchants must be an array of addresses");
+    let keys;
+    try { keys = Object.keys(merchants); } catch {
+      throw new Error(
+        "setAllowlist argument merchants must be a readable array; " +
+        "value not echoed");
+    }
+    for (const k of keys) {
+      const idx = Number(k);
+      if (!Number.isInteger(idx) || idx < 0 || String(idx) !== k
+          || idx >= merchants.length)
+        throw new Error(
+          `setAllowlist argument merchants has unknown property ` +
+          `${echoArg(k)}; pass a plain array of merchant addresses`);
+    }
+    const snap = [];
+    for (let i = 0; i < merchants.length; i++) {
+      let present;
+      try { present = i in merchants; } catch {
+        throw new Error(
+          `setAllowlist argument merchants[${i}] must be readable; ` +
+          `value not echoed`);
+      }
+      if (!present)
+        throw new Error(
+          `setAllowlist argument merchants[${i}] is missing (sparse ` +
+          `array): refusing to write an allowlist with an entry ` +
+          `silently dropped`);
+      try { snap.push(merchants[i]); } catch {
+        throw new Error(
+          `setAllowlist argument merchants[${i}] must be readable; ` +
+          `value not echoed`);
+      }
+    }
     return this.#call("set_allowlist", [
-      StellarSdk.nativeToScVal(merchants.map((m) => StellarSdk.Address.fromString(m)), { type: "address" }),
+      StellarSdk.nativeToScVal(
+        snap.map((m, i) => StellarSdk.Address.fromString(
+          ownerAddrString("setAllowlist", `merchants[${i}]`, m))),
+        { type: "address" }),
     ]);
   }
-  addMerchant(merchant) { return this.#call("add_merchant", [addr(merchant)]); }
-  removeMerchant(merchant) { return this.#call("remove_merchant", [addr(merchant)]); }
+  addMerchant(merchant, ...rest) {
+    noExtraArgs("addMerchant", rest, "one argument (merchant)");
+    return this.#call("add_merchant",
+      [ownerAddr("addMerchant", "merchant", merchant)]);
+  }
+  removeMerchant(merchant, ...rest) {
+    noExtraArgs("removeMerchant", rest, "one argument (merchant)");
+    return this.#call("remove_merchant",
+      [ownerAddr("removeMerchant", "merchant", merchant)]);
+  }
 
   /** Update caps/threshold/expiry atomically. approvalThresholdXlm
    *  "0" disables the approval tier. The contract's #10 rules
@@ -1126,15 +1251,53 @@ export class OwnerClient {
    *  not (lint APPROVAL_TIER_DEAD; the recommender never emits
    *  one either). Unlike the recommender this does not silently
    *  rewrite the owner's number to "0": it refuses and says why. */
-  updateLimits({ perTxCapXlm, windowLimitXlm, maxTxsPerWindow,
-                 expiresLedger, approvalThresholdXlm }) {
-    const cap = toStroops(perTxCapXlm);
-    const limit = toStroops(windowLimitXlm);
-    const threshold = toStroops(approvalThresholdXlm);
+  updateLimits(opts, ...rest) {
+    noExtraArgs("updateLimits", rest, "one argument (the limits object)");
+    // Snapshot like the spend entry points: bare destructuring
+    // silently ignored unknown/identity keys while limits were
+    // written to this client's vault, null threw unnamed, and a
+    // throwing getter threw the seed itself.
+    const fields = ["perTxCapXlm", "windowLimitXlm", "maxTxsPerWindow",
+                    "expiresLedger", "approvalThresholdXlm"];
+    if (!opts || typeof opts !== "object" || Array.isArray(opts))
+      throw new Error(
+        `updateLimits arguments must be an object {${fields.join(", ")}}`);
+    let keys;
+    try { keys = Object.keys(opts); } catch {
+      throw new Error(
+        "updateLimits arguments must be a readable object; value not echoed");
+    }
+    for (const k of keys) {
+      if (k === "contractId" || k === "ownerKeypair"
+          || k === "signerKeypair")
+        throw new Error(
+          `updateLimits argument ${k} is not accepted: the vault ` +
+          `and owner key are fixed by the OwnerClient constructor — ` +
+          `construct a client for that vault instead of ` +
+          `retargeting this one per call`);
+      if (!fields.includes(k))
+        throw new Error(
+          `unknown updateLimits argument ${echoArg(k)} (must be one ` +
+          `of ${fields.join("|")}); a typo'd argument must not ` +
+          `silently drop what it meant to declare`);
+    }
+    const snap = {};
+    for (const k of fields) {
+      try { snap[k] = opts[k]; } catch {
+        throw new Error(
+          `updateLimits argument ${k} must be readable; value not echoed`);
+      }
+    }
+    const { perTxCapXlm, windowLimitXlm, maxTxsPerWindow,
+            expiresLedger, approvalThresholdXlm } = snap;
+    const cap = ownerAmount("updateLimits", "perTxCapXlm", perTxCapXlm);
+    const limit = ownerAmount("updateLimits", "windowLimitXlm", windowLimitXlm);
+    const threshold = ownerAmount(
+      "updateLimits", "approvalThresholdXlm", approvalThresholdXlm);
     if (cap <= 0n) {
       throw new Error(
         `perTxCapXlm must be positive (the contract rejects ` +
-        `per_tx_cap <= 0 with #10 INVALID_POLICY), got ${show(perTxCapXlm)}`);
+        `per_tx_cap <= 0 with #10 INVALID_POLICY), got ${fromStroops(cap)}`);
     }
     if (limit < cap) {
       throw new Error(
@@ -1160,21 +1323,39 @@ export class OwnerClient {
     ]);
   }
 
-  pause() { return this.#call("pause", []); }
-  unpause() { return this.#call("unpause", []); }
+  pause(...rest) {
+    noExtraArgs("pause", rest, "no arguments");
+    return this.#call("pause", []);
+  }
+  unpause(...rest) {
+    noExtraArgs("unpause", rest, "no arguments");
+    return this.#call("unpause", []);
+  }
   /** One-way: a revoked vault cannot be un-revoked, even by rotating
    *  the agent key. Funds stay withdrawable by the owner. */
-  revoke() { return this.#call("revoke", []); }
+  revoke(...rest) {
+    noExtraArgs("revoke", rest, "no arguments");
+    return this.#call("revoke", []);
+  }
 
-  rotateAgent(newAgent) { return this.#call("rotate_agent", [addr(newAgent)]); }
-  setMerchantCap(merchant, capXlm) {
-    return this.#call("set_merchant_cap", [addr(merchant), i128(toStroops(capXlm))]);
+  rotateAgent(newAgent, ...rest) {
+    noExtraArgs("rotateAgent", rest, "one argument (newAgent)");
+    return this.#call("rotate_agent",
+      [ownerAddr("rotateAgent", "newAgent", newAgent)]);
   }
-  approveSpend(id) {
-    return this.#call("approve_spend", [requestIdArg(id)]);
+  setMerchantCap(merchant, capXlm, ...rest) {
+    noExtraArgs("setMerchantCap", rest, "two arguments (merchant, capXlm)");
+    return this.#call("set_merchant_cap", [
+      ownerAddr("setMerchantCap", "merchant", merchant),
+      i128(ownerAmount("setMerchantCap", "capXlm", capXlm))]);
   }
-  rejectSpend(id) {
-    return this.#call("reject_spend", [requestIdArg(id)]);
+  approveSpend(id, ...rest) {
+    noExtraArgs("approveSpend", rest, "one argument (id)");
+    return this.#call("approve_spend", [requestIdArg(id, "approveSpend")]);
+  }
+  rejectSpend(id, ...rest) {
+    noExtraArgs("rejectSpend", rest, "one argument (id)");
+    return this.#call("reject_spend", [requestIdArg(id, "rejectSpend")]);
   }
 
   /** Pending approval queue via simulation (no signing). */
