@@ -41,7 +41,7 @@ import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { fromStroops, explorerTx, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
 import { loadRegistry } from "./dashboard.js";
-import { termSafe } from "./lint.js";
+import { termSafe, checkStrKey } from "./lint.js";
 
 const amountFields = (amount) => amount == null
   ? { amountStroops: null, amount: null }
@@ -111,6 +111,51 @@ function idOf(value, where, what) {
     badRecord(where, `${what} ${show(JSON.stringify(value ?? null))} is not a non-negative integer id`);
   return value;
 }
+// Structured envelope fields get the indexer discipline at this
+// boundary too (2026-12-24 probe): buildAuditReport also takes
+// hand-built / foreign fleet records, and their txHash/at/address
+// slots rode raw into the export — an ANSI txHash landed raw in
+// JSON, a path-shaped one rewrote the explorer URL
+// (tx/../../etc?x=1), a missing one minted tx/undefined, junk at
+// (-5, object, year 99999) exported as audit fact, and an
+// injection string in to/merchant became the merchant of record
+// and a spentByMerchant bucket ("[object Object]" / "undefined"
+// for object/missing to). CSV termSafe escaping does not fix a
+// forged explorer link or a false merchant in JSON. Honest shapes
+// are exact, mirroring decodeEvent/fetchDenials: 64-hex hash,
+// RFC3339 close time (nullable), checksum-valid StrKeys. Labels
+// keep label discipline: vault name is a string or absent, asset
+// buckets like summarizeFleet (non-blank string trimmed, else
+// "unknown", prototype-safe totals).
+const TX_HASH_RE = /^[0-9a-fA-F]{64}$/;
+function txHashOf(rec, where) {
+  if (typeof rec.txHash !== "string" || !TX_HASH_RE.test(rec.txHash))
+    badRecord(where, `txHash ${show(JSON.stringify(rec.txHash ?? null))} is not a 64-hex hash`);
+  return rec.txHash;
+}
+const AT_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+function atOf(value, where, what = "at") {
+  if (value == null) return null;
+  const m = typeof value === "string" ? AT_RE.exec(value) : null;
+  const ok = m && (() => {
+    const [y, mo, d, h, mi, sec] = m.slice(1, 7).map(Number);
+    const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
+    const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    const off = m[8] === "Z" ? [0, 0] : m[8].slice(1).split(":").map(Number);
+    return mo >= 1 && mo <= 12 && d >= 1 && d <= days[mo - 1]
+      && h <= 23 && mi <= 59 && sec <= 60 && off[0] <= 23 && off[1] <= 59;
+  })();
+  if (!ok)
+    badRecord(where, `${what} ${show(JSON.stringify(value))} is not an RFC3339 timestamp`);
+  return value;
+}
+function addressOf(value, where, what, { kinds = ["account", "contract"], nullable = false } = {}) {
+  if (value == null && nullable) return null;
+  const check = checkStrKey(value);
+  if (check.error || !kinds.includes(check.kind))
+    badRecord(where, `${what} ${show(JSON.stringify(value ?? null))} is not a checksum-valid ${kinds.join("/")} StrKey`);
+  return value;
+}
 function limitsOf(limits, where) {
   if (!isRecord(limits)) badRecord(where, "limits is not an object");
   return {
@@ -128,6 +173,7 @@ function limitsOf(limits, where) {
  *  coverage existed export null (unknown), never silently complete. */
 export function buildAuditReport({ vaults = [], indexedAt = null, coverage = null } = {}) {
   if (!Array.isArray(vaults)) badRecord("vaults", "is not an array");
+  indexedAt = atOf(indexedAt, "indexedAt", "indexedAt");
   const rows = [];
   const vaultSummaries = [];
   const totalsByAsset = Object.create(null);
@@ -139,7 +185,13 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
       if (v[field] !== undefined && !Array.isArray(v[field]))
         badRecord(where, `${field} is not an array`);
     }
-    const base = { vault: v.name, contractId: v.contractId, asset: v.asset };
+    if (v.name != null && typeof v.name !== "string")
+      badRecord(where, "vault name is not a string");
+    const contractId = addressOf(v.contractId, where, "contractId", { kinds: ["contract"] });
+    const agent = addressOf(v.agent, where, "agent", { kinds: ["account"], nullable: true });
+    const asset = typeof v.asset === "string" && v.asset.trim()
+      ? v.asset.trim() : "unknown";
+    const base = { vault: v.name, contractId, asset };
     const spentByMerchant = Object.create(null);
     const denialsByCode = Object.create(null);
     const approvals = { requested: 0, approved: 0, rejected: 0 };
@@ -149,17 +201,20 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
     for (const [ei, e] of (v.events ?? []).entries()) {
       if (!isRecord(e)) badRecord(where, `events[${ei}] is not an object`);
       ledgerOf(e, `${where} events[${ei}]`);
+      const txHash = txHashOf(e, `${where} events[${ei}]`);
+      const at = atOf(e.at, `${where} events[${ei}]`);
       if (e.kind === "spend") {
         const amt = stroops(e.amount, `${where} spend at ledger ${e.ledger}`);
+        const to = addressOf(e.to, `${where} spend at ledger ${e.ledger}`, "spend to");
         const via = e.via === "transfer" ? "native-x402" : "spend";
-        rows.push({ ...base, ledger: e.ledger, at: e.at ?? null, kind: "spend",
-          via, to: e.to, ...amountFields(amt),
+        rows.push({ ...base, ledger: e.ledger, at, kind: "spend",
+          via, to, ...amountFields(amt),
           errorCode: null, reasonCode: null, reasonSource: null,
           detail: via === "native-x402" ? "native x402 exact payment" : "vault spend",
-          txHash: e.txHash, explorer: explorerTx(e.txHash) });
+          txHash, explorer: explorerTx(txHash) });
         spent += amt; spends += 1;
         if (via === "native-x402") nativeX402Spends += 1;
-        const m = spentByMerchant[e.to] ??= { stroops: 0n, spends: 0 };
+        const m = spentByMerchant[to] ??= { stroops: 0n, spends: 0 };
         m.stroops += amt; m.spends += 1;
       } else if (e.kind === "approval") {
         if (!["requested", "approved", "rejected"].includes(e.action))
@@ -169,12 +224,14 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
         if (e.expiresLedger != null)
           u32Of(e.expiresLedger, `${where} approval at ledger ${e.ledger}`, "approval expiresLedger");
         approvals[e.action] += 1;
-        rows.push({ ...base, ledger: e.ledger, at: e.at ?? null, kind: "approval",
-          via: null, to: e.to ?? null, ...amountFields(amt),
+        rows.push({ ...base, ledger: e.ledger, at, kind: "approval",
+          via: null,
+          to: addressOf(e.to, `${where} approval at ledger ${e.ledger}`, "approval to", { nullable: true }),
+          ...amountFields(amt),
           errorCode: null, reasonCode: null, reasonSource: null,
           detail: termSafe(`approval ${e.action} #${e.id}`
             + (e.expiresLedger != null ? ` expiresLedger=${e.expiresLedger}` : "")),
-          txHash: e.txHash, explorer: explorerTx(e.txHash) });
+          txHash, explorer: explorerTx(txHash) });
       } else if (e.kind === "owner") {
         ownerActions += 1;
         // Structured fields from decodeEvent; fall back to the raw
@@ -204,27 +261,32 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
           + ` approvalThresholdStroops=${limits.approvalThreshold}`;
         if (count != null)
           detail += ` count=${u32Of(count, `${where} owner ${e.action} at ledger ${e.ledger}`, "count")}`;
+        const merchant = addressOf(e.merchant,
+          `${where} owner ${e.action} at ledger ${e.ledger}`, "owner merchant", { nullable: true });
+        const newAgent = addressOf(e.newAgent,
+          `${where} owner ${e.action} at ledger ${e.ledger}`, "owner newAgent", { nullable: true });
         if (e.action === "agent_rot") {
-          const oldAgent = e.oldAgent ?? (data ? data[0] : null);
-          if (oldAgent) detail += ` ${oldAgent} -> ${e.newAgent ?? ""}`.trimEnd();
+          const oldAgent = addressOf(e.oldAgent ?? (data ? data[0] : null),
+            `${where} owner agent_rot at ledger ${e.ledger}`, "owner oldAgent", { nullable: true });
+          if (oldAgent) detail += ` ${oldAgent} -> ${newAgent ?? ""}`.trimEnd();
         }
         if (e.action === "m_cap" && money === 0n) {
           detail += " (sub-budget cleared)";
         }
-        rows.push({ ...base, ledger: e.ledger, at: e.at ?? null, kind: "owner",
-          via: null, to: e.merchant ?? e.newAgent ?? null,
+        rows.push({ ...base, ledger: e.ledger, at, kind: "owner",
+          via: null, to: merchant ?? newAgent ?? null,
           ...amountFields(money ?? null),
           errorCode: null, reasonCode: null, reasonSource: null,
           // detail interpolates foreign action/agent strings:
           // termSafe at construction like lint/diff text sinks.
           detail: termSafe(detail),
-          txHash: e.txHash, explorer: explorerTx(e.txHash) });
+          txHash, explorer: explorerTx(txHash) });
       } else if (e.kind === "revoked") {
-        rows.push({ ...base, ledger: e.ledger, at: e.at ?? null, kind: "revoked",
+        rows.push({ ...base, ledger: e.ledger, at, kind: "revoked",
           via: null, to: null, ...amountFields(null),
           errorCode: null, reasonCode: null, reasonSource: null,
           detail: "policy revoked by owner",
-          txHash: e.txHash, explorer: explorerTx(e.txHash) });
+          txHash, explorer: explorerTx(txHash) });
       } else {
         badRecord(where, `unknown event kind ${show(JSON.stringify(e.kind ?? null))} at ledger ${e.ledger}`);
       }
@@ -232,9 +294,29 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
     for (const [di, d] of (v.denials ?? []).entries()) {
       if (!isRecord(d)) badRecord(where, `denials[${di}] is not an object`);
       ledgerOf(d, `${where} denials[${di}]`);
+      const txHash = txHashOf(d, `${where} denials[${di}]`);
+      const at = atOf(d.at, `${where} denials[${di}]`);
       const denialAmt = stroops(d.amount, `${where} denial at ledger ${d.ledger}`,
         { nullable: true });
-      const key = d.errorCode == null ? "unknown" : String(d.errorCode);
+      const dWhere = `${where} denial at ledger ${d.ledger}`;
+      const errorCode = d.errorCode == null ? null
+        : u32Of(d.errorCode, dWhere, "denial errorCode");
+      if (d.via != null && d.via !== "spend" && d.via !== "request_spend"
+          && d.via !== "approve_spend" && d.via !== "reject_spend"
+          && !OWNER_ADMIN_METHODS.has(d.via))
+        badRecord(dWhere, `denial via ${show(JSON.stringify(d.via))} is not a known refused method`);
+      if (d.reasonSource != null
+          && !["diagnostic", "replay"].includes(d.reasonSource))
+        badRecord(dWhere, `denial reasonSource ${show(JSON.stringify(d.reasonSource))} is not diagnostic/replay`);
+      if (d.reason != null && (!isRecord(d.reason)
+          || (d.reason.code != null && typeof d.reason.code !== "string")))
+        badRecord(dWhere, "denial reason is not an object with a string code");
+      const denialTo = [
+        addressOf(d.to, dWhere, "denial to", { nullable: true }),
+        addressOf(d.merchant, dWhere, "denial merchant", { nullable: true }),
+        addressOf(d.newAgent, dWhere, "denial newAgent", { nullable: true }),
+      ].find((x) => x != null) ?? null;
+      const key = errorCode == null ? "unknown" : String(errorCode);
       const bucket = denialsByCode[key] ??=
         { count: 0, reasonCode: d.reason?.code ?? null };
       bucket.count += 1;
@@ -262,7 +344,7 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
       if ((d.via === "approve_spend" || d.via === "reject_spend")
           && d.requestId != null)
         idOf(d.requestId, `${where} denial at ledger ${d.ledger}`, "requestId");
-      rows.push({ ...base, ledger: d.ledger, at: d.at ?? null, kind: "denied",
+      rows.push({ ...base, ledger: d.ledger, at, kind: "denied",
         // via: "spend" | "request_spend" | "approve_spend" |
         // "reject_spend" | an owner admin method; null = indexed
         // before the distinction existed, never silently a plain
@@ -271,9 +353,9 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
         // put the merchant/new agent in `to` like owner rows do;
         // amount is the attempted deposit/withdraw only.
         via: d.via ?? null,
-        to: d.to ?? d.merchant ?? d.newAgent ?? null,
+        to: denialTo,
         ...amountFields(denialAmt),
-        errorCode: d.errorCode ?? null,
+        errorCode,
         reasonCode: d.reason?.code ?? null,
         reasonSource: d.reasonSource ?? null,
         detail: termSafe(adminDetail ?? (d.via === "request_spend"
@@ -283,11 +365,11 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
             : d.via === "reject_spend"
               ? `owner rejection #${d.requestId ?? "?"} denied: ${d.reason?.code ?? "denied"}`
             : (d.reason?.code ?? "denied"))),
-        txHash: d.txHash, explorer: explorerTx(d.txHash) });
+        txHash, explorer: explorerTx(txHash) });
     }
 
     vaultSummaries.push({
-      ...base, agent: v.agent,
+      ...base, agent,
       stateError: v.stateError ?? null,
       denialsCoverage: v.denialsCoverage ?? null,
       eventsError: v.eventsError ?? null,
@@ -302,7 +384,7 @@ export function buildAuditReport({ vaults = [], indexedAt = null, coverage = nul
       denialsByCode, approvals, ownerActions,
     });
 
-    const t = totalsByAsset[v.asset] ??= {
+    const t = totalsByAsset[asset] ??= {
       spent: 0n, deposited: 0n, withdrawn: 0n,
       spends: 0, nativeX402Spends: 0, denials: 0, vaults: 0 };
     t.spent += spent; t.deposited += deposited; t.withdrawn += withdrawn;

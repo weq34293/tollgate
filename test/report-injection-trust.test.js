@@ -18,13 +18,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildAuditReport, reportToCsv } from "../src/report.js";
 
+const M1 = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
+const CID = "CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG";
+const HASH = "a".repeat(64);
 const V = (over = {}) => ({
-  name: "v1", contractId: "C1", asset: "XLM", agent: "G1",
+  name: "v1", contractId: CID, asset: "XLM", agent: "GDXGSGD7I4OGKKDHO4JVKEFXEHDA2UVDOVBBXDUBBIZSZGTNDOP3L62Q",
   events: [], denials: [], ...over,
 });
 const spend = (over = {}) => ({
-  kind: "spend", ledger: 10, at: null, to: "Gmerch",
-  amount: 5000000n, txHash: "abc", ...over,
+  kind: "spend", ledger: 10, at: null, to: M1,
+  amount: 5000000n, txHash: HASH, ...over,
 });
 const malformed = /audit report input malformed/;
 // Row separators are the only raw CR/LF a CSV may contain.
@@ -67,8 +70,8 @@ test("honest CSV stays byte-identical: unicode, comma/quote quoting, signed numb
   assert.equal(reportToCsv(r),
     "ledger,at,vault,contractId,asset,kind,via,to,amount,amountStroops,"
     + "errorCode,reasonCode,reasonSource,detail,txHash,explorer\r\n"
-    + '10,,"café ☕, ""main"" agent",C1,XLM,spend,spend,Gmerch,0.5,5000000,,,,vault spend,abc,'
-    + "https://stellar.expert/explorer/testnet/tx/abc\r\n");
+    + `10,,"café ☕, ""main"" agent",${CID},XLM,spend,spend,${M1},0.5,5000000,,,,vault spend,${HASH},`
+    + `https://stellar.expert/explorer/testnet/tx/${HASH}\r\n`);
   const neg = reportToCsv({ rows: [{ ledger: 1, vault: "v",
     amount: "-1.5", amountStroops: -15000000n }] });
   assert.ok(neg.includes(",-1.5,-15000000,"), neg);
@@ -77,11 +80,11 @@ test("honest CSV stays byte-identical: unicode, comma/quote quoting, signed numb
 test("detail text and malformed refusals escape foreign strings at construction", () => {
   const r = buildAuditReport({ vaults: [V({ events: [
     { kind: "owner", action: "deposit\u001b[2K\rFORGED", amount: "5",
-      ledger: 1, txHash: "t1" },
-    { kind: "owner", action: "agent_rot", oldAgent: "GOLD\u001b[2K\rX",
-      newAgent: "GNEW", ledger: 2, txHash: "t2" },
+      ledger: 1, txHash: HASH },
+    { kind: "owner", action: "agent_rot", oldAgent: "GAAGIY7J4VZM2LG63TJ43OGR2ZNNGKFFSEXLQW7HW2VILUXMXWHZXHKW",
+      newAgent: "GDXGSGD7I4OGKKDHO4JVKEFXEHDA2UVDOVBBXDUBBIZSZGTNDOP3L62Q", ledger: 2, txHash: "b".repeat(64) },
   ], denials: [
-    { ledger: 3, amount: null, errorCode: 3, via: "spend", txHash: "t3",
+    { ledger: 3, amount: null, errorCode: 3, via: "spend", txHash: "c".repeat(64),
       reason: { code: "DENIED\u001b[2K\rFORGED" } },
   ] })] });
   for (const row of r.rows) {
@@ -90,7 +93,7 @@ test("detail text and malformed refusals escape foreign strings at construction"
   assert.ok(r.rows[0].detail.includes("\\x1b[2K\\x0dFORGED"), r.rows[0].detail);
   assert.throws(() => buildAuditReport({ vaults: [V({ events: [
     { kind: "owner", action: "x\u001b[2K\rFORGED-OK", amount: "-5",
-      ledger: 1, txHash: "t" }] })] }),
+      ledger: 1, txHash: HASH }] })] }),
     (e) => malformed.test(e.message) && !/[\u001b\r]/.test(e.message)
       && e.message.includes("\\x1b"));
 });
@@ -104,34 +107,34 @@ test("impossible limits/count/id numerics refuse named, honest u32 edges exact",
     { expiresLedger: Infinity }, { expiresLedger: "9\nfake" }]) {
     assert.throws(() => buildAuditReport({ vaults: [V({ events: [
       { kind: "owner", action: "limits", limits: limits(over),
-        ledger: 1, txHash: "t" }] })] }), malformed, JSON.stringify(over));
+        ledger: 1, txHash: HASH }] })] }), malformed, JSON.stringify(over));
   }
   for (const count of [-1, NaN, 1.5, "3\n999,fake", 4294967296]) {
     assert.throws(() => buildAuditReport({ vaults: [V({ events: [
-      { kind: "owner", action: "allowlist", count, ledger: 1, txHash: "t" }] })] }),
+      { kind: "owner", action: "allowlist", count, ledger: 1, txHash: HASH }] })] }),
       malformed, `count ${String(count)}`);
   }
   for (const over of [{ id: "7\u001b[2K" }, { id: -1 }, { id: 1.5 },
     { id: undefined }, { expiresLedger: "9\nfake" }, { expiresLedger: -1 }]) {
     assert.throws(() => buildAuditReport({ vaults: [V({ events: [
-      { kind: "approval", action: "requested", id: 7, to: "G", amount: "1",
-        ledger: 1, txHash: "t", ...over }] })] }), malformed, JSON.stringify(over));
+      { kind: "approval", action: "requested", id: 7, to: M1, amount: "1",
+        ledger: 1, txHash: HASH, ...over }] })] }), malformed, JSON.stringify(over));
   }
   assert.throws(() => buildAuditReport({ vaults: [V({ denials: [
     { ledger: 1, amount: null, errorCode: 3, via: "set_allowlist",
-      merchantCount: "3\nfake", txHash: "t" }] })] }), malformed);
+      merchantCount: "3\nfake", txHash: HASH }] })] }), malformed);
   assert.throws(() => buildAuditReport({ vaults: [V({ denials: [
     { ledger: 1, amount: null, errorCode: 3, via: "approve_spend",
-      requestId: "7\u001b[2K", txHash: "t" }] })] }), malformed);
+      requestId: "7\u001b[2K", txHash: HASH }] })] }), malformed);
   // Honest edges: u32 max, zero count/id, absent expiry/requestId.
   const r = buildAuditReport({ vaults: [V({ events: [
-    { kind: "owner", action: "limits", ledger: 1, txHash: "a",
+    { kind: "owner", action: "limits", ledger: 1, txHash: HASH,
       limits: limits({ maxTxsPerWindow: 0, expiresLedger: 4294967295 }) },
-    { kind: "owner", action: "allowlist", count: 0, ledger: 2, txHash: "b" },
-    { kind: "approval", action: "approved", id: 0, to: "G", amount: "1",
-      ledger: 3, txHash: "c" },
+    { kind: "owner", action: "allowlist", count: 0, ledger: 2, txHash: "b".repeat(64) },
+    { kind: "approval", action: "approved", id: 0, to: M1, amount: "1",
+      ledger: 3, txHash: "c".repeat(64) },
   ], denials: [
-    { ledger: 4, amount: null, errorCode: 3, via: "approve_spend", txHash: "d" },
+    { ledger: 4, amount: null, errorCode: 3, via: "approve_spend", txHash: "d".repeat(64) },
   ] })] });
   assert.match(r.rows[0].detail, /maxTxsPerWindow=0 expiresLedger=4294967295/);
   assert.match(r.rows[1].detail, /count=0/);

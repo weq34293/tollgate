@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { buildAuditReport, reportToCsv, parseReportArgs } from "../src/report.js";
 
 const M1 = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
-const M2 = "GBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+const M2 = "GA34XXDFDSHABHFHHLQJPZM5MG23YKKRII27SOQDAGN3G7FXQUJ6EX6S";
+const H = (c) => c.repeat(64);
 
 function fleet() {
   return {
@@ -15,24 +16,24 @@ function fleet() {
         name: 'research, "main" agent', contractId: "CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG",
         agent: "GDXGSGD7I4OGKKDHO4JVKEFXEHDA2UVDOVBBXDUBBIZSZGTNDOP3L62Q", asset: "XLM",
         events: [
-          { kind: "spend", to: M1, amount: 15000000n, ledger: 100, txHash: "aa", at: "2026-12-18T10:00:00Z" },
-          { kind: "spend", via: "transfer", to: M1, amount: 5000000n, ledger: 120, txHash: "bb", at: "2026-12-18T10:10:00Z" },
-          { kind: "spend", to: M2, amount: 1n, ledger: 90, txHash: "cc", at: null },
-          { kind: "approval", action: "requested", id: 3, to: M1, amount: 20000000n, ledger: 130, txHash: "dd", at: null },
-          { kind: "approval", action: "approved", id: 3, to: M1, amount: 20000000n, ledger: 131, txHash: "ee", at: null },
-          { kind: "owner", action: "m_cap", merchant: M1, cap: 15000000n, ledger: 80, txHash: "ff", at: null },
+          { kind: "spend", to: M1, amount: 15000000n, ledger: 100, txHash: H("a"), at: "2026-12-18T10:00:00Z" },
+          { kind: "spend", via: "transfer", to: M1, amount: 5000000n, ledger: 120, txHash: H("b"), at: "2026-12-18T10:10:00Z" },
+          { kind: "spend", to: M2, amount: 1n, ledger: 90, txHash: H("c"), at: null },
+          { kind: "approval", action: "requested", id: 3, to: M1, amount: 20000000n, ledger: 130, txHash: H("d"), at: null },
+          { kind: "approval", action: "approved", id: 3, to: M1, amount: 20000000n, ledger: 131, txHash: H("e"), at: null },
+          { kind: "owner", action: "m_cap", merchant: M1, cap: 15000000n, ledger: 80, txHash: H("f"), at: null },
         ],
         denials: [
-          { kind: "denied", to: M1, amount: 30000000n, errorCode: 5, reason: { code: "PER_TX_CAP_EXCEEDED" }, reasonSource: "diagnostic", ledger: 110, txHash: "gg", at: null },
-          { kind: "denied", to: M2, amount: 1000000n, errorCode: 6, reason: { code: "MERCHANT_NOT_ALLOWED" }, reasonSource: "replay", ledger: 111, txHash: "hh", at: null },
-          { kind: "denied", to: M1, amount: 30000000n, errorCode: 5, reason: { code: "PER_TX_CAP_EXCEEDED" }, reasonSource: "diagnostic", ledger: 112, txHash: "ii", at: null },
+          { kind: "denied", to: M1, amount: 30000000n, errorCode: 5, reason: { code: "PER_TX_CAP_EXCEEDED" }, reasonSource: "diagnostic", ledger: 110, txHash: H("1"), at: null },
+          { kind: "denied", to: M2, amount: 1000000n, errorCode: 6, reason: { code: "MERCHANT_NOT_ALLOWED" }, reasonSource: "replay", ledger: 111, txHash: H("2"), at: null },
+          { kind: "denied", to: M1, amount: 30000000n, errorCode: 5, reason: { code: "PER_TX_CAP_EXCEEDED" }, reasonSource: "diagnostic", ledger: 112, txHash: H("3"), at: null },
         ],
       },
       {
         name: "api-agent", contractId: "CBBFWADGPG76PT6NTWJJ5ZRZK5Z2Q3DHQIASX6NAGBBK7FWBCPH2C7QT",
         agent: "GDOCHQFEKGJ7TN6EQY5UCM2DPNI3RL6B5BNXQ43YHMSTOX3WF3QOOBQH", asset: "USDC",
         events: [
-          { kind: "spend", to: M1, amount: 123456789012345678n, ledger: 105, txHash: "jj", at: null },
+          { kind: "spend", to: M1, amount: 123456789012345678n, ledger: 105, txHash: H("4"), at: null },
         ],
         denials: [],
       },
@@ -46,27 +47,27 @@ test("report rows unify spends, denials, approvals, owner actions in ledger orde
   assert.equal(r.rows.length, 10);
   const ledgers = r.rows.map((x) => x.ledger);
   assert.deepEqual(ledgers, [...ledgers].sort((a, b) => a - b));
-  const native = r.rows.find((x) => x.txHash === "bb");
+  const native = r.rows.find((x) => x.txHash === H("b"));
   assert.equal(native.kind, "spend");
   assert.equal(native.via, "native-x402");
-  assert.equal(r.rows.find((x) => x.txHash === "aa").via, "spend");
-  const denied = r.rows.find((x) => x.txHash === "hh");
+  assert.equal(r.rows.find((x) => x.txHash === H("a")).via, "spend");
+  const denied = r.rows.find((x) => x.txHash === H("2"));
   assert.equal(denied.kind, "denied");
   assert.equal(denied.errorCode, 6);
   assert.equal(denied.reasonCode, "MERCHANT_NOT_ALLOWED");
   // A replay-labelled code must stay labelled: state may have moved.
   assert.equal(denied.reasonSource, "replay");
-  assert.equal(r.rows.find((x) => x.txHash === "dd").detail, "approval requested #3");
-  assert.match(r.rows.find((x) => x.txHash === "aa").explorer,
-    /stellar\.expert\/explorer\/testnet\/tx\/aa$/);
+  assert.equal(r.rows.find((x) => x.txHash === H("d")).detail, "approval requested #3");
+  assert.match(r.rows.find((x) => x.txHash === H("a")).explorer,
+    /stellar\.expert\/explorer\/testnet\/tx\/a{64}$/);
 });
 
 test("amounts are exact stroops strings, never floats", () => {
   const r = buildAuditReport(fleet());
-  const big = r.rows.find((x) => x.txHash === "jj");
+  const big = r.rows.find((x) => x.txHash === H("4"));
   assert.equal(big.amountStroops, "123456789012345678");
   assert.equal(big.amount, "12345678901.2345678");
-  assert.equal(r.rows.find((x) => x.txHash === "cc").amount, "0.0000001");
+  assert.equal(r.rows.find((x) => x.txHash === H("c")).amount, "0.0000001");
   // JSON-serializable as-is (no BigInt leaks).
   assert.doesNotThrow(() => JSON.stringify(r));
 });
@@ -118,28 +119,28 @@ test("owner money/policy events keep their values, not just their names", () => 
     agent: M1, asset: "XLM", denials: [],
     events: [
       // Shape decodeEvent emits today: values only inside raw data.
-      { kind: "owner", action: "deposit", data: [200000000n, 10], ledger: 10, txHash: "d1" },
-      { kind: "owner", action: "withdraw", data: [50000000n, 11], ledger: 11, txHash: "d2" },
-      { kind: "owner", action: "limits", data: [20000000n, 100000000n, 5, 9999, 10000000n, 12], ledger: 12, txHash: "d3" },
-      { kind: "owner", action: "allowlist", data: [3, 13], ledger: 13, txHash: "d4" },
-      { kind: "owner", action: "agent_rot", newAgent: M2, oldAgent: OLD, data: [OLD, 14], ledger: 14, txHash: "d5" },
-      { kind: "owner", action: "m_cap", merchant: M1, cap: 0n, data: [0n, 15], ledger: 15, txHash: "d6" },
-      { kind: "approval", action: "requested", id: 7, to: M1, amount: 30000000n, expiresLedger: 4242, ledger: 16, txHash: "d7" },
+      { kind: "owner", action: "deposit", data: [200000000n, 10], ledger: 10, txHash: H("1") },
+      { kind: "owner", action: "withdraw", data: [50000000n, 11], ledger: 11, txHash: H("2") },
+      { kind: "owner", action: "limits", data: [20000000n, 100000000n, 5, 9999, 10000000n, 12], ledger: 12, txHash: H("3") },
+      { kind: "owner", action: "allowlist", data: [3, 13], ledger: 13, txHash: H("4") },
+      { kind: "owner", action: "agent_rot", newAgent: M2, oldAgent: OLD, data: [OLD, 14], ledger: 14, txHash: H("5") },
+      { kind: "owner", action: "m_cap", merchant: M1, cap: 0n, data: [0n, 15], ledger: 15, txHash: H("6") },
+      { kind: "approval", action: "requested", id: 7, to: M1, amount: 30000000n, expiresLedger: 4242, ledger: 16, txHash: H("7") },
     ],
   }] });
   const by = Object.fromEntries(r.rows.map((x) => [x.txHash, x]));
-  assert.equal(by.d1.amountStroops, "200000000");
-  assert.equal(by.d1.amount, "20");
-  assert.equal(by.d2.amountStroops, "50000000");
-  assert.match(by.d3.detail, /perTxCapStroops=20000000/);
-  assert.match(by.d3.detail, /windowLimitStroops=100000000/);
-  assert.match(by.d3.detail, /maxTxsPerWindow=5/);
-  assert.match(by.d3.detail, /expiresLedger=9999/);
-  assert.match(by.d3.detail, /approvalThresholdStroops=10000000/);
-  assert.match(by.d4.detail, /count=3/);
-  assert.ok(by.d5.detail.includes(OLD) && by.d5.detail.includes(M2));
-  assert.match(by.d6.detail, /cleared/);
-  assert.match(by.d7.detail, /expiresLedger=4242/);
+  assert.equal(by[H("1")].amountStroops, "200000000");
+  assert.equal(by[H("1")].amount, "20");
+  assert.equal(by[H("2")].amountStroops, "50000000");
+  assert.match(by[H("3")].detail, /perTxCapStroops=20000000/);
+  assert.match(by[H("3")].detail, /windowLimitStroops=100000000/);
+  assert.match(by[H("3")].detail, /maxTxsPerWindow=5/);
+  assert.match(by[H("3")].detail, /expiresLedger=9999/);
+  assert.match(by[H("3")].detail, /approvalThresholdStroops=10000000/);
+  assert.match(by[H("4")].detail, /count=3/);
+  assert.ok(by[H("5")].detail.includes(OLD) && by[H("5")].detail.includes(M2));
+  assert.match(by[H("6")].detail, /cleared/);
+  assert.match(by[H("7")].detail, /expiresLedger=4242/);
   assert.equal(r.vaults[0].depositedStroops, "200000000");
   assert.equal(r.vaults[0].withdrawnStroops, "50000000");
   assert.equal(r.totalsByAsset.XLM.depositedStroops, "200000000");
@@ -209,15 +210,15 @@ test("report keeps denied approval requests distinct from denied spends", () => 
   const f = fleet();
   f.vaults[0].denials.push({ kind: "denied", via: "request_spend", to: M1,
     amount: 900000000n, errorCode: 18, reason: { code: "APPROVAL_QUEUE_FULL" },
-    reasonSource: "diagnostic", ledger: 115, txHash: "kk", at: null });
+    reasonSource: "diagnostic", ledger: 115, txHash: H("5"), at: null });
   const r = buildAuditReport(f);
-  const row = r.rows.find((x) => x.txHash === "kk");
+  const row = r.rows.find((x) => x.txHash === H("5"));
   assert.equal(row.kind, "denied");
   assert.equal(row.via, "request_spend");
   assert.match(row.detail, /approval request/);
   assert.match(reportToCsv(r), /request_spend/);
   // Legacy denials indexed before via existed: unknown, not "spend".
-  assert.equal(r.rows.find((x) => x.txHash === "gg").via, null);
+  assert.equal(r.rows.find((x) => x.txHash === H("1")).via, null);
 });
 
 test("report exports a refused owner approval with request id, no invented amount", () => {
@@ -225,9 +226,9 @@ test("report exports a refused owner approval with request id, no invented amoun
   f.vaults[0].denials.push({ kind: "denied", via: "approve_spend", requestId: 7,
     to: null, amount: null, errorCode: 17,
     reason: { code: "PENDING_EXPIRED" }, reasonSource: "diagnostic",
-    ledger: 116, txHash: "ll", at: null });
+    ledger: 116, txHash: H("6"), at: null });
   const r = buildAuditReport(f);
-  const row = r.rows.find((x) => x.txHash === "ll");
+  const row = r.rows.find((x) => x.txHash === H("6"));
   assert.equal(row.kind, "denied");
   assert.equal(row.via, "approve_spend");
   assert.equal(row.to, null);
@@ -242,9 +243,9 @@ test("report exports a refused owner rejection with request id, no invented amou
   f.vaults[0].denials.push({ kind: "denied", via: "reject_spend", requestId: 9,
     to: null, amount: null, errorCode: 16,
     reason: { code: "PENDING_NOT_FOUND" }, reasonSource: "diagnostic",
-    ledger: 117, txHash: "mm", at: null });
+    ledger: 117, txHash: H("7"), at: null });
   const r = buildAuditReport(f);
-  const row = r.rows.find((x) => x.txHash === "mm");
+  const row = r.rows.find((x) => x.txHash === H("7"));
   assert.equal(row.kind, "denied");
   assert.equal(row.via, "reject_spend");
   assert.equal(row.to, null);
@@ -257,22 +258,22 @@ test("report exports a refused owner rejection with request id, no invented amou
 test("report exports refused owner admin txs with envelope fields only", () => {
   const f = fleet();
   f.vaults[0].denials.push(
-    { kind: "denied", via: "set_merchant_cap", merchant: "G".padEnd(56, "A"),
+    { kind: "denied", via: "set_merchant_cap", merchant: M2,
       cap: 15_000_000n, to: null, amount: null, errorCode: 13,
       reason: { code: "SELF_DEALING" }, reasonSource: "diagnostic",
-      ledger: 118, txHash: "nn", at: null },
+      ledger: 118, txHash: H("8"), at: null },
     { kind: "denied", via: "pause", to: null, amount: null,
       errorCode: null, reason: null, reasonSource: null,
-      ledger: 119, txHash: "oo", at: null });
+      ledger: 119, txHash: H("9"), at: null });
   const r = buildAuditReport(f);
-  const capRow = r.rows.find((x) => x.txHash === "nn");
+  const capRow = r.rows.find((x) => x.txHash === H("8"));
   assert.equal(capRow.kind, "denied");
   assert.equal(capRow.via, "set_merchant_cap");
-  assert.equal(capRow.to, "G".padEnd(56, "A")); // merchant, as owner rows do
+  assert.equal(capRow.to, M2); // merchant, as owner rows do
   assert.equal(capRow.amount, null); // a refused cap moved no money
   assert.match(capRow.detail,
     /owner set_merchant_cap denied: SELF_DEALING capStroops=15000000/);
-  const pauseRow = r.rows.find((x) => x.txHash === "oo");
+  const pauseRow = r.rows.find((x) => x.txHash === H("9"));
   assert.equal(pauseRow.via, "pause");
   assert.equal(pauseRow.errorCode, null);
   assert.equal(pauseRow.reasonCode, null);

@@ -11,13 +11,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildAuditReport } from "../src/report.js";
 
+const M1 = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
+const CID = "CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG";
+const HASH = "a".repeat(64);
 const V = (over = {}) => ({
-  name: "v1", contractId: "C1", asset: "XLM", agent: "G1",
+  name: "v1", contractId: CID, asset: "XLM", agent: "GDXGSGD7I4OGKKDHO4JVKEFXEHDA2UVDOVBBXDUBBIZSZGTNDOP3L62Q",
   events: [], denials: [], ...over,
 });
 const spend = (over = {}) => ({
-  kind: "spend", ledger: 10, at: null, to: "Gmerch",
-  amount: 5000000n, txHash: "abc", ...over,
+  kind: "spend", ledger: 10, at: null, to: M1,
+  amount: 5000000n, txHash: HASH, ...over,
 });
 const malformed = /audit report input malformed/;
 
@@ -35,7 +38,7 @@ test("report refuses malformed containers and unknown kinds named, never silentl
     /unknown event kind/);
   assert.throws(
     () => buildAuditReport({ vaults: [V({ events: [
-      { kind: "approval", action: "exploded", id: 1, ledger: 1, amount: 5n, txHash: "h" }] })] }),
+      { kind: "approval", action: "exploded", id: 1, ledger: 1, amount: 5n, txHash: HASH }] })] }),
     /unknown approval action/);
 });
 
@@ -46,12 +49,12 @@ test("report refuses negative/junk/missing money amounts named; honest zero and 
       malformed, `spend amount ${String(amount)}`);
   }
   assert.throws(() => buildAuditReport({ vaults: [V({ events: [
-    { kind: "owner", action: "deposit", amount: -9n, ledger: 1, txHash: "h" }] })] }),
+    { kind: "owner", action: "deposit", amount: -9n, ledger: 1, txHash: HASH }] })] }),
     malformed);
   assert.throws(() => buildAuditReport({ vaults: [V({ denials: [
-    { ledger: 1, amount: -1n, errorCode: 5, txHash: "h" }] })] }), malformed);
+    { ledger: 1, amount: -1n, errorCode: 5, txHash: HASH }] })] }), malformed);
   assert.throws(() => buildAuditReport({ vaults: [V({ events: [
-    { kind: "owner", action: "limits", ledger: 1, txHash: "h",
+    { kind: "owner", action: "limits", ledger: 1, txHash: HASH,
       limits: { perTxCap: -1n, windowLimit: 2n, maxTxsPerWindow: 3,
         expiresLedger: 4, approvalThreshold: 5n } }] })] }), malformed);
   // Honest shapes keep working: cleared sub-budget (cap 0), a denial
@@ -59,13 +62,13 @@ test("report refuses negative/junk/missing money amounts named; honest zero and 
   const r = buildAuditReport({ vaults: [V({
     events: [
       spend({ amount: "5000000" }),
-      { kind: "owner", action: "m_cap", merchant: "Gmerch", cap: 0n, ledger: 9, txHash: "m" },
+      { kind: "owner", action: "m_cap", merchant: M1, cap: 0n, ledger: 9, txHash: "b".repeat(64) },
     ],
-    denials: [{ ledger: 11, amount: null, errorCode: 5, txHash: "d" }],
+    denials: [{ ledger: 11, amount: null, errorCode: 5, txHash: "c".repeat(64) }],
   })] });
   assert.equal(r.vaults[0].spentStroops, "5000000");
-  assert.match(r.rows.find((x) => x.txHash === "m").detail, /sub-budget cleared/);
-  assert.equal(r.rows.find((x) => x.txHash === "d").amountStroops, null);
+  assert.match(r.rows.find((x) => x.txHash === "b".repeat(64)).detail, /sub-budget cleared/);
+  assert.equal(r.rows.find((x) => x.txHash === "c".repeat(64)).amountStroops, null);
 });
 
 test("report refuses missing/junk ledger named instead of exporting unordered rows", () => {
@@ -75,16 +78,17 @@ test("report refuses missing/junk ledger named instead of exporting unordered ro
       malformed, `ledger ${String(ledger)}`);
   }
   assert.throws(() => buildAuditReport({ vaults: [V({ denials: [
-    { amount: 1n, errorCode: 5, txHash: "h" }] })] }), malformed);
+    { amount: 1n, errorCode: 5, txHash: HASH }] })] }), malformed);
 });
 
-test("report totals a __proto__ merchant key without crashing or polluting", () => {
-  const r = buildAuditReport({ vaults: [V({ events: [
-    spend({ to: "__proto__" }), spend({ to: "__proto__", ledger: 11, txHash: "def" }),
-  ] })] });
-  assert.equal(r.vaults[0].spentByMerchant["__proto__"].stroops, "10000000");
-  assert.equal(r.vaults[0].spentByMerchant["__proto__"].spends, 2);
+test("report refuses a __proto__ merchant named, totals unpolluted", () => {
+  // Was: totals a __proto__ merchant bucket. Since the structured-
+  // field round a non-StrKey payee refuses named instead of
+  // exporting as merchant of record; prototype safety of the
+  // label-keyed totals is covered via asset "__proto__" in
+  // report-structured-field-trust.
+  assert.throws(() => buildAuditReport({ vaults: [V({ events: [
+    spend({ to: "__proto__" }),
+  ] })] }), malformed);
   assert.equal({}.stroops, undefined);
-  assert.equal(JSON.parse(JSON.stringify(r)).vaults[0]
-    .spentByMerchant["__proto__"].stroops, "10000000");
 });
