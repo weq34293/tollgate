@@ -31,7 +31,7 @@ import {
 } from "./ttl.js";
 import { assertVaultIds, parseVaultList } from "./notify.js";
 import { rpcFromEnv } from "./vault.js";
-import { checkStrKey, echoArg, termSafe } from "./lint.js";
+import { checkStrKey, echoArg, termSafe, sanitizeErrorText } from "./lint.js";
 
 export const HELP = `Tollgate TTL keeper — extend/restore vault storage TTLs before archival.
 
@@ -195,8 +195,9 @@ export async function runKeeper({
       log(JSON.stringify(line));
       results.push({ contractId, healthy, report });
     } catch (e) {
-      log(JSON.stringify({ type: "tollgate.ttl.error", contractId, error: e.message }));
-      results.push({ contractId, healthy: false, error: e.message });
+      const error = sanitizeErrorText(e);
+      log(JSON.stringify({ type: "tollgate.ttl.error", contractId, error }));
+      results.push({ contractId, healthy: false, error });
     }
   }
   return { healthy: results.every((r) => r.healthy), results };
@@ -220,7 +221,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   main().then(
     (code) => { process.exitCode = code; },
     (e) => {
-      console.error(JSON.stringify({ type: "tollgate.ttl.fatal", error: e.message }));
+      console.error(JSON.stringify({ type: "tollgate.ttl.fatal", error: sanitizeErrorText(e) }));
       process.exitCode = 1;
     },
   );

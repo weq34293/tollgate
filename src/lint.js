@@ -140,6 +140,37 @@ export const echoArg = (v) => {
     ? `${chars.slice(0, 200).join("")}…(${chars.length} chars)` : s;
 };
 
+// Error text for visible surfaces that carry a thrown message
+// (transport/RPC failures, CLI stderr, HTTP 500 bodies, MCP tool
+// errors, keeper logs): keep the honest message (rpc down), strip
+// controls/bidi, redact URL/StrKey shapes, bound the length. The
+// one recipe every surface shares — notify's transport sanitizer
+// and indexer's coverage sanitizer alias this; the remaining
+// e.message echo surfaces (vault/ttl last-RPC-error, sim/send
+// error text, keeper, dashboard, report, mcp) joined it after a
+// 2026-12-24 probe rode a seed/ANSI/bidi/credentialed URL verbatim
+// through each of them. Controls first and no \b around the
+// StrKey shape: an ANSI prefix ("\x1b[31mS…") puts a word
+// character right before the seed, so a word-boundary anchor let
+// it through; the URL shape is scheme-case-insensitive and covers
+// schemeless credentialed forms, whose password leaked. A
+// non-Error throw (null, a null-prototype object, a throwing
+// message getter) names "unknown error" instead of crashing the
+// surface it was meant to label — a null-prototype RPC throw used
+// to mask TX_UNCONFIRMED and lose the tx hash.
+export const sanitizeErrorText = (e) => {
+  let text;
+  try { text = String(e?.message ?? e); }
+  catch { return "unknown error"; }
+  if (text === "null" || text === "undefined") return "unknown error";
+  return text
+    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/g, " ")
+    .replace(/https?:\/\/\S+/gi, "[url]")
+    .replace(/\/\/[^\s/@]+:[^\s/@]+@\S+/g, "[url]")
+    .replace(/[SC][A-Z2-7]{55}/g, "[strkey]")
+    .slice(0, 200);
+};
+
 // Stroops -> XLM decimal, through amount.js fromStroops — the one
 // exact conversion. This was a bare BigInt() duplicate: type-
 // confused state (hex string per_tx_cap, bool/vec/""/valueOf

@@ -12,6 +12,7 @@
 // Plus live reads (policy / window / balance / allowlist) via simulation,
 // so the dashboard shows budget remaining as the contract itself sees it.
 import * as StellarSdk from "@stellar/stellar-sdk";
+import { sanitizeErrorText } from "./lint.js";
 import { DENY_REASONS, OWNER_ADMIN_METHODS, SOROBAN_RPC, HORIZON_URL, assertHorizonUrl, extractContractErrorCode, decodePendingQueue, decodeSimAmount, decodePolicyState, decodeWindowState, decodeMerchantWindowState, decodeAllowlist } from "./vault.js";
 
 export { extractContractErrorCode };
@@ -379,7 +380,7 @@ export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000,
             "malformed getEvents response: page limit exceeded");
       }
     } catch (e) {
-      if (!/processing limit/.test(String(e?.message ?? e))
+      if (!/processing limit/.test(sanitizeErrorText(e))
           || segEnd - segStart < 1250) {
         // Salvage the pages already fetched: they are real events,
         // and discarding them would understate spend history even
@@ -426,7 +427,7 @@ export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000,
   if (failures.length) {
     const err = new Error(
       `getEvents failed for ${failures.length} of ${jobs.length} segments: `
-      + `${failures[0]?.message ?? failures[0]}`);
+      + `${sanitizeErrorText(failures[0])}`);
     err.partialEvents = deduped;
     err.failedSegments = failures.length;
     err.totalSegments = jobs.length;
@@ -603,29 +604,8 @@ export async function fetchDenials({ agent, owner, contractId }, checkSpend,
   // discarding the agent's denials.
   const ownerUsable = isAccount(owner);
   // Transport errors keep their message (socket hang up) but not
-  // raw: controls/bidi stripped, URLs and StrKey shapes redacted
-  // (provider keys ride in the Horizon base path), length bounded.
-  // Same hardened recipe as notify's sanitizeTransportError:
-  // controls first and no \b around the StrKey shape — an ANSI
-  // prefix ("\x1b[31mS…") or a word character either side defeated
-  // the word-boundary anchor and the seed rode coverage.error
-  // verbatim (2026-12-24 probe); the URL shape is scheme-case-
-  // insensitive and covers schemeless credentialed forms, whose
-  // password leaked; a non-Error throw (null, a null-prototype
-  // object, a throwing message getter) names "unknown error"
-  // instead of crashing the scan or rejecting with the seed.
-  const sanitize = (e) => {
-    let text;
-    try { text = String(e?.message ?? e); }
-    catch { return "unknown error"; }
-    if (text === "null" || text === "undefined") return "unknown error";
-    return text
-      .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/g, " ")
-      .replace(/https?:\/\/\S+/gi, "[url]")
-      .replace(/\/\/[^\s/@]+:[^\s/@]+@\S+/g, "[url]")
-      .replace(/[SC][A-Z2-7]{55}/g, "[strkey]")
-      .slice(0, 200);
-  };
+  // raw: the shared sanitizeErrorText recipe (lint.js).
+  const sanitize = sanitizeErrorText;
   const isObj = (v) => v !== null && typeof v === "object"
     && !Array.isArray(v);
   // One Horizon record's shape: successful is a real boolean (a
@@ -944,7 +924,7 @@ async function readCall(contractId, method, sourceAccount, args = [], rpcImpl = 
  *  queued spend until it expires — and caps that could not be read
  *  are not "no sub-budgets" in the preview's current policy. */
 const isMissingMethod = (e) =>
-  String(e?.message ?? e).includes("non-existent contract function");
+  sanitizeErrorText(e).includes("non-existent contract function");
 export async function fetchVaultState({ contractId, agent, rpcImpl = rpc }) {
   // Strict struct shapes (vault.js decodePolicyState et al.): a
   // type-confused policy/window/allowlist refuses named here
@@ -974,7 +954,7 @@ export async function fetchVaultState({ contractId, agent, rpcImpl = rpc }) {
     pending = decodePendingQueue(
       await readCall(contractId, "get_pending", agent, [], rpcImpl));
   } catch (e) {
-    if (!isMissingMethod(e)) pendingError = String(e?.message ?? e);
+    if (!isMissingMethod(e)) pendingError = sanitizeErrorText(e);
   }
   await Promise.all((allowlist ?? []).map(async (merchant) => {
     const arg = StellarSdk.Address.fromString(merchant).toScVal();
@@ -989,7 +969,7 @@ export async function fetchVaultState({ contractId, agent, rpcImpl = rpc }) {
         "merchant cap");
     } catch (e) {
       if (!isMissingMethod(e))
-        merchantCapsError ??= String(e?.message ?? e);
+        merchantCapsError ??= sanitizeErrorText(e);
       return;
     }
     if (cap <= 0n) return;
@@ -1001,7 +981,7 @@ export async function fetchVaultState({ contractId, agent, rpcImpl = rpc }) {
         await readCall(contractId, "merchant_window_state", agent, [arg], rpcImpl));
     } catch (e) {
       if (!isMissingMethod(e))
-        merchantCapsError ??= String(e?.message ?? e);
+        merchantCapsError ??= sanitizeErrorText(e);
     }
   }));
   return { policy, window,
@@ -1106,7 +1086,7 @@ export async function indexFleet(registry, {
   const stateResults = await Promise.all(registry.map((entry) =>
     fetchState({ ...entry, rpcImpl }).then(
       (state) => ({ state, stateError: null }),
-      (e) => ({ state: null, stateError: String(e?.message ?? e) }))));
+      (e) => ({ state: null, stateError: sanitizeErrorText(e) }))));
   const tokenContractIds = [...new Set(
     stateResults.map((r) => r.state?.policy?.token).filter(Boolean))];
   let events = [], eventsError = null;
@@ -1115,7 +1095,7 @@ export async function indexFleet(registry, {
       registry.map((v) => v.contractId), { tokenContractIds, rpcImpl });
   } catch (e) {
     events = Array.isArray(e?.partialEvents) ? e.partialEvents : [];
-    eventsError = String(e?.message ?? e);
+    eventsError = sanitizeErrorText(e);
   }
   const vaults = [];
   for (const [i, entry] of registry.entries()) {
@@ -1128,7 +1108,7 @@ export async function indexFleet(registry, {
         checkSpendFor?.(entry), { rpcImpl, horizonUrl }).catch((e) => ({
         denials: [],
         coverage: { complete: false, pagesFetched: 0, truncated: false,
-          error: String(e?.message ?? e), ownerScanned: false },
+          error: sanitizeErrorText(e), ownerScanned: false },
       }));
     vaults.push({
       ...entry, state: stateResults[i].state,

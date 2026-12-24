@@ -15,6 +15,10 @@ export declare const termSafe: (s: unknown) => string;
  *  line: termSafe-escaped and length-capped (200 chars), so a
  *  crafted flag/value cannot forge terminal lines or flood logs. */
 export declare const echoArg: (v: unknown) => string;
+/** Error text for visible surfaces carrying a thrown message:
+ *  controls/bidi stripped, URL/StrKey shapes redacted, length
+ *  bounded; non-Error throws name "unknown error". */
+export declare const sanitizeErrorText: (e: unknown) => string;
 export declare function parseLintArgs(argv: string[]): {
   file: string | null;
   strict: boolean;

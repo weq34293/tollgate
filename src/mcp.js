@@ -50,7 +50,7 @@ import { VaultClient, rpcUrlFromEnv } from "./vault.js";
 import { simulate } from "./simulate.js";
 import { recommendPolicy } from "./recommend.js";
 import { guardNoArgs } from "./no-args.js";
-import { lintPolicy } from "./lint.js";
+import { lintPolicy, sanitizeErrorText } from "./lint.js";
 import { diffPolicies } from "./diff.js";
 import { validateIntentPolicy } from "./intent.js";
 
@@ -492,13 +492,14 @@ export function intentPolicyFromEnv(env = process.env) {
   const raw = env.TOLLGATE_INTENT_POLICY?.trim() || null;
   if (!raw) return undefined;
   let policy;
-  try { policy = JSON.parse(raw); } catch (e) {
+  try { policy = JSON.parse(raw); } catch {
+    // No parse-error detail: V8's message excerpts the input, and
+    // the value may be a pasted secret.
     throw new Error(
-      `TOLLGATE_INTENT_POLICY is not valid JSON: ${e.message} ` +
-      "(value not echoed)");
+      "TOLLGATE_INTENT_POLICY is not valid JSON (value not echoed)");
   }
   try { validateIntentPolicy(policy); } catch (e) {
-    throw new Error(`TOLLGATE_INTENT_POLICY: ${e.message}`);
+    throw new Error(`TOLLGATE_INTENT_POLICY: ${sanitizeErrorText(e)}`);
   }
   return policy;
 }
@@ -683,7 +684,7 @@ export async function callTool(name, args = {}, deps = {}) {
   } catch (e) {
     // Config/validation/network errors are tool errors, not crashes:
     // the calling agent gets the message and can react.
-    return errorText(String(e?.message ?? e));
+    return errorText(sanitizeErrorText(e));
   }
 }
 
@@ -780,7 +781,7 @@ export function serveStdio(deps = {}, input = process.stdin,
       } catch (e) {
         output.write(JSON.stringify(rpcError(
           isValidId(msg?.id) ? msg.id : null, -32603,
-          `internal error: ${String(e?.message ?? e)}`)) + "\n");
+          `internal error: ${sanitizeErrorText(e)}`)) + "\n");
       }
     });
   });

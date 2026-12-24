@@ -26,7 +26,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { indexFleet } from "./indexer.js";
 import { fromStroops, explorerTx, explorerContract, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
-import { lintPolicy, fmtStroops, checkStrKey, echoArg, termSafe } from "./lint.js";
+import { lintPolicy, fmtStroops, checkStrKey, echoArg, termSafe, sanitizeErrorText } from "./lint.js";
 import { diffPolicies, ceilingRatioText } from "./diff.js";
 
 export const DASHBOARD_USAGE =
@@ -783,12 +783,12 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     // Own Horizon provider for denial history, same discipline.
     ({ horizonUrl } = horizonFromEnv(process.env));
   } catch (e) {
-    console.error(e.message);
+    console.error(sanitizeErrorText(e));
     process.exit(2);
   }
   const { fleet } = createFleetCache({
     load: async () => annotateFleet(await indexFleet(registry, { rpcImpl, horizonUrl: horizonUrl ?? undefined })),
-    onError: (e) => console.log("fleet index failed: " + e.message),
+    onError: (e) => console.log("fleet index failed: " + sanitizeErrorText(e)),
   });
   createServer(async (req, res) => {
     try {
@@ -799,7 +799,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     } catch (e) {
       res.writeHead(500, { "content-type": "text/plain; charset=utf-8",
         ...dashboardHeaders() });
-      res.end("indexer error: " + e.message);
+      res.end("indexer error: " + sanitizeErrorText(e));
     }
   }).listen(port, host, () => {
     console.log(`dashboard on http://${echoArg(host)}:${port}`);
@@ -820,6 +820,6 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     console.log("indexing live fleet (first load may take ~20-60 s, then cached 5 min)...");
     fleet().then(
       () => console.log("fleet index ready"),
-      (e) => console.log("fleet index failed (will retry on first load): " + e.message));
+      (e) => console.log("fleet index failed (will retry on first load): " + sanitizeErrorText(e)));
   });
 }

@@ -36,6 +36,7 @@
 // restore is attempted and a simulation failure (never existed /
 // wrong contract id) is reported, never sent.
 import * as StellarSdk from "@stellar/stellar-sdk";
+import { sanitizeErrorText } from "./lint.js";
 
 export const SOROBAN_RPC_URL = "https://soroban-testnet.stellar.org";
 
@@ -326,7 +327,7 @@ export function parseInstanceEntry(entry) {
       // Per-item, not whole-scan: one bad item must not hide the
       // Allowlist/Policy items after it.
       problem("storage",
-        `instance storage item ${i} unparseable (${e?.message ?? e}); ` +
+        `instance storage item ${i} unparseable (${sanitizeErrorText(e)}); ` +
         "discovery may be incomplete");
     }
   });
@@ -520,7 +521,7 @@ async function submitFootprintTx({ rpcImpl, signerKeypair, operation, sorobanDat
   }).addOperation(operation).setTimeout(60).build();
   const sim = await rpcImpl.simulateTransaction(tx);
   if (StellarSdk.rpc.Api.isSimulationError(sim)) {
-    throw new Error(`simulation failed: ${sim.error}`);
+    throw new Error(`simulation failed: ${sanitizeErrorText(sim.error)}`);
   }
   const prepared = StellarSdk.rpc.assembleTransaction(tx, sim).build();
   prepared.sign(signerKeypair);
@@ -539,7 +540,7 @@ async function submitFootprintTx({ rpcImpl, signerKeypair, operation, sorobanDat
       { code: "TRY_AGAIN_LATER", hash, retryable: true });
   }
   if (sent.status === "ERROR") {
-    throw Object.assign(new Error(`send failed: ${JSON.stringify(sent).slice(0, 400)}`),
+    throw Object.assign(new Error(`send failed: ${sanitizeErrorText(JSON.stringify(sent))}`),
       { code: "SEND_FAILED", hash });
   }
   let lastRpcError = sent.sendError ?? null;
@@ -555,7 +556,7 @@ async function submitFootprintTx({ rpcImpl, signerKeypair, operation, sorobanDat
   }
   throw Object.assign(new Error(
     `tx not confirmed in time: ${hash} — check this hash on-chain before retrying`
-    + (lastRpcError ? ` (last RPC error: ${lastRpcError.message ?? lastRpcError})` : "")),
+    + (lastRpcError ? ` (last RPC error: ${sanitizeErrorText(lastRpcError)})` : "")),
     { code: "TX_UNCONFIRMED", hash });
 }
 
@@ -606,7 +607,7 @@ export async function restoreArchivedEntries(report, {
       });
       txs.push({ ...r, entries: chunk.map((e) => e.label) });
     } catch (e) {
-      failures.push({ entries: chunk.map((x) => x.label), error: e.message });
+      failures.push({ entries: chunk.map((x) => x.label), error: sanitizeErrorText(e) });
     }
   }
   return { txs, failures };

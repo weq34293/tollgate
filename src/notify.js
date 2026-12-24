@@ -66,7 +66,7 @@ import { fileURLToPath } from "node:url";
 import { fetchVaultEvents } from "./indexer.js";
 import { getPending, fromStroops, rpcFromEnv } from "./vault.js";
 import { parseDemoJson, validateVaultDeployment } from "./demo-env.js";
-import { checkStrKey, echoArg, termSafe } from "./lint.js";
+import { checkStrKey, echoArg, termSafe, sanitizeErrorText } from "./lint.js";
 
 export const DEFAULT_INTERVAL_SEC = 15;
 /** Re-notify a pending request this many ledgers before it expires
@@ -89,27 +89,8 @@ const isCursorLedger = (v) =>
   Number.isSafeInteger(v) && v >= 0 && v <= U32_MAX;
 // Transport-error text for warnings/errors that carry a fetcher's
 // thrown message (clock, pending queue, event fetch, webhook
-// delivery): keep the honest message (rpc down), strip controls/
-// bidi, redact URL/StrKey shapes, bound the length (same recipe as
-// indexer fetchDenials). A seed/ANSI/URL in a thrown message rode
-// pendingError/vaultErrors and the error log verbatim. A non-Error
-// throw (null, a null-prototype object, a throwing message getter)
-// must still produce a name, never crash the sanitizer itself.
-const sanitizeTransportError = (e) => {
-  let text;
-  try { text = String(e?.message ?? e); }
-  catch { return "unknown error"; }
-  if (text === "null" || text === "undefined") return "unknown error";
-  // Controls first, and no \b around the StrKey shape: an ANSI
-  // prefix ("\x1b[31mS…") puts a word character right before the
-  // seed, so a word-boundary anchor let it through verbatim.
-  return text
-    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/g, " ")
-    .replace(/https?:\/\/\S+/gi, "[url]")
-    .replace(/\/\/[^\s/@]+:[^\s/@]+@\S+/g, "[url]")
-    .replace(/[SC][A-Z2-7]{55}/g, "[strkey]")
-    .slice(0, 200);
-};
+// delivery): the shared sanitizeErrorText recipe (lint.js).
+const sanitizeTransportError = sanitizeErrorText;
 
 export const WEBHOOK_FORMATS = ["slack", "discord", "json"];
 
@@ -626,7 +607,7 @@ export function deploymentDefaults(demoDir = null) {
         : fileURLToPath(new URL(`../demo/${name}`, import.meta.url)), "utf8");
     } catch (e) {
       if (e?.code === "ENOENT") continue; // absent file: try the next
-      throw new Error(`demo/${name} could not be read (${e.message})`);
+      throw new Error(`demo/${name} could not be read (${sanitizeErrorText(e)})`);
     }
     // Present-but-broken refuses named (2026-12-22 probe: a malformed
     // approval-deployment.json silently fell back to watching the

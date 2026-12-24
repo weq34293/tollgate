@@ -6,6 +6,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { checkVaultTtl, maintainVaultTtl, SOROBAN_RPC_URL } from "./ttl.js";
 import { toStroops, fromStroops, I128_MAX } from "./amount.js";
 import { checkIntent, validateIntentPolicy } from "./intent.js";
+import { sanitizeErrorText } from "./lint.js";
 
 export { toStroops, fromStroops } from "./amount.js";
 
@@ -332,7 +333,7 @@ async function invokeContractOnce({ contractId, method, args, signer,
   if (StellarSdk.rpc.Api.isSimulationError(sim)) {
     const denied = parseContractError(sim.error);
     if (denied) return { ok: false, denied };
-    throw new Error(`simulation failed: ${sim.error}`);
+    throw new Error(`simulation failed: ${sanitizeErrorText(sim.error)}`);
   }
   const prepared = StellarSdk.rpc.assembleTransaction(tx, sim).build();
   prepared.sign(signer);
@@ -363,7 +364,7 @@ async function invokeContractOnce({ contractId, method, args, signer,
       ?? parseContractError(JSON.stringify(sent.errorResult ?? sent));
     if (denied) return { ok: false, denied, hash };
     throw submitError("SEND_FAILED", hash,
-      `send failed: ${JSON.stringify(sent).slice(0, 400)}`);
+      `send failed: ${sanitizeErrorText(JSON.stringify(sent))}`);
   }
   // PENDING or DUPLICATE (or send transport error): confirm by hash.
   let lastRpcError = sent.sendError ?? null;
@@ -389,7 +390,7 @@ async function invokeContractOnce({ contractId, method, args, signer,
   throw submitError("TX_UNCONFIRMED", hash,
     `tx not confirmed in time: ${hash} — check this hash on-chain before retrying; `
     + `a blind retry can double-spend if it landed`
-    + (lastRpcError ? ` (last RPC error: ${lastRpcError.message ?? lastRpcError})` : ""));
+    + (lastRpcError ? ` (last RPC error: ${sanitizeErrorText(lastRpcError)})` : ""));
 }
 
 /** Sign (when signer given), submit and confirm an already-built tx
@@ -429,7 +430,7 @@ export async function submitAndConfirmTx(tx, {
   }
   if (sent?.status === "ERROR") {
     throw submitError("SEND_FAILED", hash,
-      `send rejected: ${JSON.stringify(sent.errorResult ?? sent).slice(0, 300)}`);
+      `send rejected: ${sanitizeErrorText(JSON.stringify(sent.errorResult ?? sent))}`);
   }
   let lastRpcError = sent?.sendError ?? null;
   for (let i = 0; i < pollAttempts; i++) {
@@ -451,7 +452,7 @@ export async function submitAndConfirmTx(tx, {
   throw submitError("TX_UNCONFIRMED", hash,
     `tx not confirmed in time: ${hash} — check this hash on-chain before retrying; `
     + `a blind retry can double-spend if it landed`
-    + (lastRpcError ? ` (last RPC error: ${lastRpcError.message ?? lastRpcError})` : ""));
+    + (lastRpcError ? ` (last RPC error: ${sanitizeErrorText(lastRpcError)})` : ""));
 }
 
 const invoke = invokeContract;
@@ -671,7 +672,7 @@ export async function getMerchantCap({ contractId, merchant, sourceAccount,
     .build();
   const sim = await server.simulateTransaction(tx);
   if (StellarSdk.rpc.Api.isSimulationError(sim)) {
-    throw new Error(`simulation failed: ${sim.error}`);
+    throw new Error(`simulation failed: ${sanitizeErrorText(sim.error)}`);
   }
   const capStroops = decodeSimAmount(
     StellarSdk.scValToNative(sim.result.retval), "merchant cap");
@@ -781,7 +782,7 @@ export async function getPending({ contractId, sourceAccount, rpcUrl, rpcImpl })
     .setTimeout(60).build();
   const sim = await server.simulateTransaction(tx);
   if (StellarSdk.rpc.Api.isSimulationError(sim)) {
-    throw new Error(`simulation failed: ${sim.error}`);
+    throw new Error(`simulation failed: ${sanitizeErrorText(sim.error)}`);
   }
   return decodePendingQueue(StellarSdk.scValToNative(sim.result.retval))
     .map((r) => ({ id: r.id, to: r.to, amountStroops: r.amount,
@@ -855,7 +856,7 @@ export class VaultClient {
     if (StellarSdk.rpc.Api.isSimulationError(sim)) {
       const denied = parseContractError(sim.error);
       if (denied) return { ok: false, denied };
-      throw new Error(`simulation failed: ${sim.error}`);
+      throw new Error(`simulation failed: ${sanitizeErrorText(sim.error)}`);
     }
     return { ok: true };
   }

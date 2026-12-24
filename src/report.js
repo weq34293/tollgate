@@ -41,7 +41,7 @@ import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { fromStroops, explorerTx, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
 import { loadRegistry } from "./dashboard.js";
-import { termSafe, echoArg, checkStrKey } from "./lint.js";
+import { termSafe, echoArg, checkStrKey, sanitizeErrorText } from "./lint.js";
 
 const amountFields = (amount) => amount == null
   ? { amountStroops: null, amount: null }
@@ -525,5 +525,5 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  main().catch((e) => { console.error(e.message); process.exit(1); });
+  main().catch((e) => { console.error(sanitizeErrorText(e)); process.exit(1); });
 }
