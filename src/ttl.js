@@ -36,7 +36,7 @@
 // restore is attempted and a simulation failure (never existed /
 // wrong contract id) is reported, never sent.
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { echoArg, sanitizeErrorText } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText } from "./lint.js";
 
 export const SOROBAN_RPC_URL = "https://soroban-testnet.stellar.org";
 
@@ -68,9 +68,120 @@ const hasHole = (arr) => {
 const isU32Ledger = (v) =>
   Number.isInteger(v) && v >= 0 && v <= 0xffffffff;
 
+// Direct-feed bounds (2026-12-25 probe): an explicit merchant list, a
+// hand-built report and a maintain round count are operator inputs,
+// but unbounded each fans out into RPC reads / fee-spending txs far
+// past any real vault (64 merchants = 131 tracked entries). Caps sit
+// far above honest use and refuse named before any RPC or send.
+const MAX_EXPLICIT_MERCHANTS = 1024;
+const MAX_REPORT_ENTRIES = 4096;
+const MAX_MAINTAIN_ROUNDS = 100;
+
+// echoArg over a value whose toString throws would throw that value
+// (a seed) itself; refusals render "[unreadable]" instead.
+const echoSafe = (v) => {
+  try { return echoArg(v); } catch { return "[unreadable]"; }
+};
+
+/** Snapshot known option fields at the boundary: a throwing getter
+ *  threw the seed itself, and a typo'd option (merchantz) was
+ *  silently ignored while the intended merchants went untracked and
+ *  the vault could still read healthy. Unknown keys refuse named
+ *  (echoArg redacts a seed/URL-shaped key name). */
+function snapshotOpts(opts, allowed, name) {
+  if (!opts || typeof opts !== "object" || Array.isArray(opts))
+    throw new Error(`${name} options must be an object`);
+  let keys;
+  try { keys = Object.keys(opts); } catch {
+    throw new Error(`${name} options must be a readable object; value not echoed`);
+  }
+  for (const k of keys) {
+    if (!allowed.includes(k))
+      throw new Error(
+        `unknown ${name} option ${echoArg(k)} (must be one of ` +
+        `${allowed.join("|")}); a typo'd option must not silently ` +
+        `drop the entries it meant to track`);
+  }
+  const out = {};
+  for (const k of allowed) {
+    try { out[k] = opts[k]; } catch {
+      throw new Error(`${name} option ${k} must be readable; value not echoed`);
+    }
+  }
+  return out;
+}
+
+/** Address-kind check through checkStrKey (the shared recipe): the
+ *  SDK's Address.fromString echoed a seed/credentialed-URL/huge id
+ *  whole, and a G.../muxed id in a contract slot (or vice versa)
+ *  silently tracked the wrong ledger entry. */
+function assertAddress(name, v, kinds, label) {
+  const c = checkStrKey(v);
+  if (c.error || !kinds.includes(c.kind))
+    throw new Error(
+      `${name} must be a valid ${label} StrKey (checksum), got ${echoSafe(v)}`);
+  return v;
+}
+
+/** RPC client snapshot: bound methods read once. A null/string/
+ *  methodless rpcImpl crashed unnamed, and a throwing method getter
+ *  threw the seed. */
+function assertRpc(rpcImpl, methods, name, required = methods) {
+  if (!rpcImpl || (typeof rpcImpl !== "object" && typeof rpcImpl !== "function"))
+    throw new Error(
+      `${name} rpcImpl must be an RPC client object with ${methods.join("/")}`);
+  const out = {};
+  for (const m of methods) {
+    let fn;
+    try { fn = rpcImpl[m]; } catch {
+      throw new Error(`${name} rpcImpl.${m} must be readable; value not echoed`);
+    }
+    if (fn === undefined && !required.includes(m)) continue;
+    if (typeof fn !== "function")
+      throw new Error(`${name} rpcImpl.${m} must be a function`);
+    out[m] = fn.bind(rpcImpl);
+  }
+  return out;
+}
+
+/** Fee-payer snapshot: {publicKey:"x"} passed a healthy maintain
+ *  and crashed unnamed only when a tx came due; a publicKey()
+ *  returning a seed reached getAccount. Validate shape + G... kind
+ *  up front, before any RPC, and hand submit a frozen snapshot. */
+function assertSigner(signerKeypair, name) {
+  if (!signerKeypair || typeof signerKeypair !== "object")
+    throw new Error(`${name} needs signerKeypair (fee payer; anyone may pay)`);
+  let publicKey, signDecorated;
+  try { ({ publicKey, signDecorated } = signerKeypair); } catch {
+    throw new Error(`${name} signerKeypair must be readable; value not echoed`);
+  }
+  if (typeof publicKey !== "function" || typeof signDecorated !== "function")
+    throw new Error(
+      `${name} signerKeypair must be a Stellar keypair ` +
+      `(publicKey/signDecorated functions)`);
+  let pub;
+  try { pub = publicKey.call(signerKeypair); } catch {
+    throw new Error(
+      `${name} signerKeypair.publicKey() must return the fee-payer ` +
+      `account; value not echoed`);
+  }
+  assertAddress(`${name} signerKeypair public key`, pub, ["account"],
+    "G... account");
+  return { publicKey: () => pub,
+    signDecorated: signDecorated.bind(signerKeypair) };
+}
+
+function assertSleep(sleepImpl, name) {
+  if (sleepImpl === undefined)
+    return (ms) => new Promise((r) => setTimeout(r, ms));
+  if (typeof sleepImpl !== "function")
+    throw new Error(`${name} sleepImpl must be a function`);
+  return sleepImpl;
+}
+
 function assertLedgerCount(name, v) {
   if (!Number.isInteger(v) || v <= 0) {
-    throw new Error(`${name} must be a positive integer number of ledgers, got ${echoArg(v)}`);
+    throw new Error(`${name} must be a positive integer number of ledgers, got ${echoSafe(v)}`);
   }
   // extendTo lands in the extendFootprintTtl op's u32 field and
   // liveUntilLedgerSeq is a u32 sequence: past u32max the SDK dies
@@ -78,11 +189,22 @@ function assertLedgerCount(name, v) {
   // a threshold past u32max marks every entry due forever. Reject
   // named, up front.
   if (v > 0xffffffff) {
-    throw new Error(`${name} must fit a u32 ledger count (<= 4294967295), got ${echoArg(v)}`);
+    throw new Error(`${name} must fit a u32 ledger count (<= 4294967295), got ${echoSafe(v)}`);
   }
 }
 
-export function validateTtlParams({ thresholdLedgers, extendToLedgers }) {
+export function validateTtlParams(params) {
+  // Extra fields are ignored (the keeper passes its whole parseArgs
+  // result); a null/string container crashed unnamed and a throwing
+  // getter threw the seed.
+  if (!params || typeof params !== "object" || Array.isArray(params))
+    throw new Error(
+      "validateTtlParams argument must be an object with " +
+      "thresholdLedgers/extendToLedgers");
+  let thresholdLedgers, extendToLedgers;
+  try { ({ thresholdLedgers, extendToLedgers } = params); } catch {
+    throw new Error("validateTtlParams fields must be readable; value not echoed");
+  }
   assertLedgerCount("thresholdLedgers", thresholdLedgers);
   assertLedgerCount("extendToLedgers", extendToLedgers);
   if (extendToLedgers <= thresholdLedgers) {
@@ -111,19 +233,35 @@ const merchantDataKey = (variant, merchant) => StellarSdk.xdr.ScVal.scvVec([
 ]);
 
 export function instanceLedgerKey(contractId) {
+  assertAddress("contractId", contractId, ["contract"], "C... contract");
   return persistentKey(contractId, StellarSdk.xdr.ScVal.scvLedgerKeyContractInstance());
 }
 export function merchantCapLedgerKey(contractId, merchant) {
+  assertAddress("contractId", contractId, ["contract"], "C... contract");
+  assertAddress("merchant", merchant, ["account", "contract"],
+    "G.../C... merchant");
   return persistentKey(contractId, merchantDataKey("MerchantCap", merchant));
 }
 export function merchantWindowLedgerKey(contractId, merchant) {
+  assertAddress("contractId", contractId, ["contract"], "C... contract");
+  assertAddress("merchant", merchant, ["account", "contract"],
+    "G.../C... merchant");
   return persistentKey(contractId, merchantDataKey("MerchantWindow", merchant));
 }
 /** SEP-41 token Balance(vault) entry in the token contract. */
 export function tokenBalanceLedgerKey(tokenContractId, contractId) {
+  assertAddress("tokenContractId", tokenContractId, ["contract"],
+    "C... contract");
+  assertAddress("contractId", contractId, ["contract"], "C... contract");
   return persistentKey(tokenContractId, merchantDataKey("Balance", contractId));
 }
 export function codeLedgerKey(wasmHash) {
+  const ok = (typeof wasmHash === "string" && /^[0-9a-fA-F]{64}$/.test(wasmHash))
+    || (wasmHash instanceof Uint8Array && wasmHash.length === 32);
+  if (!ok)
+    throw new Error(
+      "wasmHash must be a 32-byte hash (64 hex chars or 32 bytes); " +
+      "value not echoed");
   const hash = typeof wasmHash === "string"
     ? Buffer.from(wasmHash, "hex") : wasmHash;
   return StellarSdk.xdr.LedgerKey.contractCode(
@@ -398,27 +536,46 @@ async function fetchEntries(rpcImpl, tracked) {
   let latestLedger = null;
   for (let i = 0; i < tracked.length; i += TTL_FOOTPRINT_CHUNK) {
     const chunk = tracked.slice(i, i + TTL_FOOTPRINT_CHUNK);
-    const res = await rpcImpl.getLedgerEntries(...chunk.map((t) => t.ledgerKey));
-    if (!isU32Ledger(res?.latestLedger)) {
+    // A throwing RPC/getter propagated its message whole (seed /
+    // credentialed URL, 2026-12-25 probe); sanitize like every other
+    // error surface, and snapshot response/entry fields once.
+    let res;
+    try {
+      res = await rpcImpl.getLedgerEntries(...chunk.map((t) => t.ledgerKey));
+    } catch (e) {
+      throw new Error(`getLedgerEntries failed: ${sanitizeErrorText(e)}`);
+    }
+    let resLatest, resEntries;
+    try { resLatest = res?.latestLedger; resEntries = res?.entries; }
+    catch {
+      throw new Error(
+        "getLedgerEntries returned a malformed response (unreadable " +
+        "latestLedger/entries); value not echoed");
+    }
+    if (!isU32Ledger(resLatest)) {
       throw new Error(
         "latestLedger from RPC must be a u32 ledger sequence " +
-        `(0..4294967295), got ${typeof res?.latestLedger}`);
+        `(0..4294967295), got ${typeof resLatest}`);
     }
     // Chunks can straddle a ledger close; the largest latest is the
     // conservative reading (smallest remaining) for every entry.
     latestLedger = latestLedger == null
-      ? res.latestLedger : Math.max(latestLedger, res.latestLedger);
-    if (res.entries != null && !Array.isArray(res.entries)) {
+      ? resLatest : Math.max(latestLedger, resLatest);
+    if (resEntries != null && !Array.isArray(resEntries)) {
       problems.push("getLedgerEntries returned a non-array entries " +
         "field; ledger entries in that chunk are unread");
       continue;
     }
-    for (const e of res.entries ?? []) {
-      let id;
+    for (const rawEntry of resEntries ?? []) {
+      let id, entry;
       try {
-        if (!e || typeof e !== "object" || typeof e.key?.toXDR !== "function")
+        if (!rawEntry || typeof rawEntry !== "object")
           throw new Error("no ledger key");
-        id = keyId(e.key);
+        const { key, liveUntilLedgerSeq, val } = rawEntry;
+        if (typeof key?.toXDR !== "function")
+          throw new Error("no ledger key");
+        id = keyId(key);
+        entry = { key, liveUntilLedgerSeq, val };
       } catch {
         problems.push("getLedgerEntries returned a ledger entry " +
           "without a parseable key; that entry is unread");
@@ -432,11 +589,11 @@ async function fetchEntries(rpcImpl, tracked) {
         // Keep the first entry (its val drives discovery) with the
         // most conservative liveUntil: the minimum valid reading, or
         // a malformed reading if either side is malformed.
-        const a = prev.liveUntilLedgerSeq, b = e.liveUntilLedgerSeq;
+        const a = prev.liveUntilLedgerSeq, b = entry.liveUntilLedgerSeq;
         prev.liveUntilLedgerSeq = isU32Ledger(a) && isU32Ledger(b)
           ? Math.min(a, b) : (isU32Ledger(a) ? b : a);
       } else {
-        byKey.set(id, e);
+        byKey.set(id, entry);
       }
     }
   }
@@ -461,17 +618,57 @@ async function fetchEntries(rpcImpl, tracked) {
  *  Each entry: {kind, label, merchant?, liveUntilLedgerSeq,
  *  remainingLedgers, status, ledgerKey} — ledgerKey is the XDR object
  *  maintainVaultTtl puts in footprints; strip it before serializing. */
-export async function checkVaultTtl({
-  contractId,
-  merchants = [],
-  tokenContractId = null,
-  includeTokenBalance = true,
-  thresholdLedgers = DEFAULT_TTL_THRESHOLD_LEDGERS,
-  extendToLedgers = DEFAULT_TTL_EXTEND_TO_LEDGERS,
-  rpcImpl = new StellarSdk.rpc.Server(SOROBAN_RPC_URL),
-} = {}) {
+export async function checkVaultTtl(opts = {}) {
+  // Options snapshot+validated before any RPC (2026-12-25 probe):
+  // seed/URL/huge ids echoed whole by the SDK, G.../muxed ids tracked
+  // the wrong entry, a string merchants list iterated characters,
+  // includeTokenBalance:0 / a seed token beside include:false
+  // suppressed the policy discovery problem into healthy, and a
+  // typo'd option silently dropped its merchants.
+  const o = snapshotOpts(opts,
+    ["contractId", "merchants", "tokenContractId", "includeTokenBalance",
+      "thresholdLedgers", "extendToLedgers", "rpcImpl"], "checkVaultTtl");
+  const contractId = o.contractId;
+  const thresholdLedgers = o.thresholdLedgers === undefined
+    ? DEFAULT_TTL_THRESHOLD_LEDGERS : o.thresholdLedgers;
+  const extendToLedgers = o.extendToLedgers === undefined
+    ? DEFAULT_TTL_EXTEND_TO_LEDGERS : o.extendToLedgers;
+  const tokenContractId = o.tokenContractId === undefined
+    ? null : o.tokenContractId;
+  const includeTokenBalance = o.includeTokenBalance === undefined
+    ? true : o.includeTokenBalance;
   validateTtlParams({ thresholdLedgers, extendToLedgers });
-  StellarSdk.Address.fromString(contractId); // loud on a malformed id
+  assertAddress("contractId", contractId, ["contract"], "C... contract");
+  if (typeof includeTokenBalance !== "boolean")
+    throw new Error("includeTokenBalance must be a boolean");
+  // Validated even beside includeTokenBalance:false — a junk token
+  // still compensated the policy discovery area into healthy.
+  if (tokenContractId !== null)
+    assertAddress("tokenContractId", tokenContractId, ["contract"],
+      "C... contract");
+  const rawMerchants = o.merchants === undefined ? [] : o.merchants;
+  if (!Array.isArray(rawMerchants) || hasHole(rawMerchants))
+    throw new Error("merchants must be an array of merchant addresses");
+  if (rawMerchants.length > MAX_EXPLICIT_MERCHANTS)
+    throw new Error(
+      `merchants must name at most ${MAX_EXPLICIT_MERCHANTS} explicit ` +
+      `merchants (fan-out bound), got ${rawMerchants.length}`);
+  // Index loop, not .map: map reads each element before the callback
+  // runs, so a throwing element getter would throw the seed itself.
+  const merchantList = [];
+  for (let i = 0; i < rawMerchants.length; i++) {
+    let v;
+    try { v = rawMerchants[i]; } catch {
+      throw new Error("merchants entry must be readable; value not echoed");
+    }
+    merchantList.push(assertAddress(`merchants[${i}]`, v,
+      ["account", "contract"], "G.../C... merchant"));
+  }
+  const merchants = [...new Set(merchantList)];
+  const rpcImpl = assertRpc(
+    o.rpcImpl === undefined
+      ? new StellarSdk.rpc.Server(SOROBAN_RPC_URL) : o.rpcImpl,
+    ["getLedgerEntries"], "checkVaultTtl");
 
   const instanceKey = instanceLedgerKey(contractId);
   const first = await fetchEntries(rpcImpl,
@@ -693,47 +890,197 @@ export function ttlReportJson(report, depth = 0) {
 
 // ---- extend / restore transactions -------------------------------------------
 
-async function submitFootprintTx({ rpcImpl, signerKeypair, operation, sorobanData, sleepImpl }) {
-  const account = await rpcImpl.getAccount(signerKeypair.publicKey());
-  const tx = new StellarSdk.TransactionBuilder(account, {
-    fee: StellarSdk.BASE_FEE,
-    networkPassphrase: StellarSdk.Networks.TESTNET,
-    sorobanData,
-  }).addOperation(operation).setTimeout(60).build();
-  const sim = await rpcImpl.simulateTransaction(tx);
-  if (StellarSdk.rpc.Api.isSimulationError(sim)) {
-    throw new Error(`simulation failed: ${sanitizeErrorText(sim.error)}`);
+const SUBMIT_RPC_METHODS =
+  ["getAccount", "simulateTransaction", "sendTransaction", "getTransaction"];
+
+/** Snapshot a hand-built check report before any tx is built
+ *  (2026-12-25 probe): holes and unknown statuses silently dropped
+ *  due entries into an empty success, a seed kind still extended, a
+ *  merchant archived-or-absent / critical absent combo inverted the
+ *  never-restore-merchant rule, duplicate entries double-counted
+ *  one footprint key in a single tx, seed/URL/ANSI/huge labels rode
+ *  tx results raw, and throwing getters threw the seed. Every entry
+ *  validates (a typo anywhere refuses, not just on actionable
+ *  rows); labels render through echoArg, honest labels identical. */
+function snapshotReport(report, name) {
+  if (!report || typeof report !== "object" || Array.isArray(report))
+    throw new Error(`${name} report must be an object with entries`);
+  let entries, extendToLedgers;
+  try { ({ entries, extendToLedgers } = report); } catch {
+    throw new Error(`${name} report must be readable; value not echoed`);
   }
-  const prepared = StellarSdk.rpc.assembleTransaction(tx, sim).build();
-  prepared.sign(signerKeypair);
-  const hash = Buffer.from(prepared.hash()).toString("hex");
-  let sent;
+  if (!Array.isArray(entries) || hasHole(entries))
+    throw new Error(`${name} report entries must be an array of entry objects`);
+  if (entries.length > MAX_REPORT_ENTRIES)
+    throw new Error(
+      `${name} report entries must name at most ${MAX_REPORT_ENTRIES} ` +
+      `entries (fan-out bound), got ${entries.length}`);
+  const seenKeys = new Set();
+  const snapshot = [];
+  for (let i = 0; i < entries.length; i++) {
+    let raw;
+    try { raw = entries[i]; } catch {
+      throw new Error(`${name} report entry must be readable; value not echoed`);
+    }
+    if (!(i in entries) || !raw || typeof raw !== "object" || Array.isArray(raw))
+      throw new Error(`${name} report entries must be an array of entry objects`);
+    let kind, label, merchant, status, ledgerKey;
+    try { ({ kind, label, merchant, status, ledgerKey } = raw); } catch {
+      throw new Error(`${name} report entry must be readable; value not echoed`);
+    }
+    // kind may be omitted in a minimal hand-built report (label/
+    // status/ledgerKey carry the action); a present kind must be
+    // known — a seed/typo kind still extended before.
+    if (kind !== undefined && !KNOWN_KINDS.has(kind))
+      throw new Error(
+        `${name} report entry kind must be one of ` +
+        `instance|code|tokenBalance|merchantCap|merchantWindow; ` +
+        `value not echoed`);
+    if (!KNOWN_STATUSES.has(status))
+      throw new Error(
+        `${name} report entry status must be one of ` +
+        `ok|due|absent|archived-or-absent|malformed: an unrecognized ` +
+        `status must not silently drop a due entry; value not echoed`);
+    // checkVaultTtl's combos: only merchant entries are legitimately
+    // absent, only critical entries are archived-or-absent (restore
+    // never tries a merchant entry — see module header).
+    if (status === "absent" && kind !== undefined && CRITICAL_KINDS.has(kind))
+      throw new Error(
+        `${name} report entry status must not be absent for a ` +
+        `critical kind (instance|code|tokenBalance assess ` +
+        `archived-or-absent when missing)`);
+    if (status === "archived-or-absent" && kind !== undefined
+        && !CRITICAL_KINDS.has(kind))
+      throw new Error(
+        `${name} report entry status must not be archived-or-absent ` +
+        `for a merchant kind (merchant entries assess absent when ` +
+        `missing and are never restored)`);
+    if (typeof label !== "string")
+      throw new Error(`${name} report entry label must be a string`);
+    if (merchant !== undefined)
+      assertAddress(`${name} report entry merchant`, merchant,
+        ["account", "contract"], "G.../C... merchant");
+    if (ledgerKey !== undefined) {
+      if (!(ledgerKey instanceof StellarSdk.xdr.LedgerKey))
+        throw new Error(
+          `${name} report entry ledgerKey must be a Stellar ledger ` +
+          `key (the XDR object checkVaultTtl returns)`);
+      let id;
+      try { id = keyId(ledgerKey); } catch {
+        throw new Error(
+          `${name} report entry ledgerKey must be a readable Stellar ` +
+          `ledger key; value not echoed`);
+      }
+      if (seenKeys.has(id))
+        throw new Error(
+          `duplicate ledger key in ${name} report entries: entries ` +
+          `must name each tracked entry once (a duplicate would ` +
+          `double-count one footprint key)`);
+      seenKeys.add(id);
+    }
+    snapshot.push({ kind, label: echoArg(label), merchant, status, ledgerKey });
+  }
+  return { entries: snapshot, extendToLedgers };
+}
+
+function snapshotSubmitOpts(opts, name) {
+  const o = snapshotOpts(opts, ["signerKeypair", "rpcImpl", "sleepImpl"], name);
+  return {
+    signerKeypair: assertSigner(o.signerKeypair, name),
+    rpcImpl: assertRpc(o.rpcImpl, SUBMIT_RPC_METHODS, name, []),
+    sleepImpl: assertSleep(o.sleepImpl, name),
+  };
+}
+
+async function submitFootprintTx({ rpcImpl, signerKeypair, operation, sorobanData, sleepImpl }) {
+  // Method presence refuses named at the point of use (a partial
+  // rpcImpl whose simulation fails reports that failure first).
+  const needMethod = (m) => {
+    if (typeof rpcImpl[m] !== "function")
+      throw new Error(`rpcImpl.${m} must be a function to submit a footprint tx`);
+  };
+  needMethod("getAccount");
+  // RPC throws propagated whole (seed/credentialed URL); sanitize
+  // like every other error surface. Honest messages keep their text
+  // behind a named prefix.
+  let account;
+  try { account = await rpcImpl.getAccount(signerKeypair.publicKey()); }
+  catch (e) { throw new Error(`getAccount failed: ${sanitizeErrorText(e)}`); }
+  let tx;
+  try {
+    tx = new StellarSdk.TransactionBuilder(account, {
+      fee: StellarSdk.BASE_FEE,
+      networkPassphrase: StellarSdk.Networks.TESTNET,
+      sorobanData,
+    }).addOperation(operation).setTimeout(60).build();
+  } catch (e) {
+    throw new Error(`build footprint tx failed: ${sanitizeErrorText(e)}`);
+  }
+  needMethod("simulateTransaction");
+  let sim;
+  try { sim = await rpcImpl.simulateTransaction(tx); }
+  catch (e) {
+    throw new Error(`simulateTransaction failed: ${sanitizeErrorText(e)}`);
+  }
+  let simError;
+  try {
+    if (StellarSdk.rpc.Api.isSimulationError(sim)) simError = sim.error;
+  } catch {
+    throw new Error(
+      "simulateTransaction returned a malformed response; value not echoed");
+  }
+  if (simError !== undefined) {
+    throw new Error(`simulation failed: ${sanitizeErrorText(simError)}`);
+  }
+  let prepared, hash;
+  try {
+    prepared = StellarSdk.rpc.assembleTransaction(tx, sim).build();
+    prepared.sign(signerKeypair);
+    hash = Buffer.from(prepared.hash()).toString("hex");
+  } catch (e) {
+    throw new Error(`assemble/sign footprint tx failed: ${sanitizeErrorText(e)}`);
+  }
+  needMethod("sendTransaction");
+  needMethod("getTransaction");
+  let sent, sendError = null;
   try {
     sent = await rpcImpl.sendTransaction(prepared);
   } catch (e) {
-    sent = { status: "PENDING", hash, sendError: e }; // may have been ingested
+    sendError = e; // may have been ingested
+    sent = { status: "PENDING" };
   }
-  if (sent.status === "TRY_AGAIN_LATER") {
+  let sentStatus;
+  try { sentStatus = sent?.status; } catch { sentStatus = "PENDING"; }
+  if (sentStatus === "TRY_AGAIN_LATER") {
     // RPC never accepted it: fail fast retryable instead of polling
     // NOT_FOUND for a minute (same contract as vault.invokeContract).
     throw Object.assign(new Error(
       `RPC did not accept the tx (TRY_AGAIN_LATER), nothing was submitted; safe to resubmit: ${hash}`),
       { code: "TRY_AGAIN_LATER", hash, retryable: true });
   }
-  if (sent.status === "ERROR") {
-    throw Object.assign(new Error(`send failed: ${sanitizeErrorText(JSON.stringify(sent))}`),
+  if (sentStatus === "ERROR") {
+    let detail;
+    try { detail = sanitizeErrorText(JSON.stringify(sent)); }
+    catch { detail = "unknown error"; }
+    throw Object.assign(new Error(`send failed: ${detail}`),
       { code: "SEND_FAILED", hash });
   }
-  let lastRpcError = sent.sendError ?? null;
+  let lastRpcError = sendError;
   for (let i = 0; i < 30; i++) {
-    let got;
-    try { got = await rpcImpl.getTransaction(hash); }
-    catch (e) { lastRpcError = e; } // transient: tx may have landed
-    if (got?.status === "SUCCESS") return { hash, ledger: got.ledger };
-    if (got?.status === "FAILED") {
+    let status, ledger;
+    try {
+      const got = await rpcImpl.getTransaction(hash);
+      status = got?.status;
+      ledger = got?.ledger;
+    } catch (e) { lastRpcError = e; } // transient: tx may have landed
+    if (status === "SUCCESS") return { hash, ledger };
+    if (status === "FAILED") {
       throw Object.assign(new Error(`tx failed: ${hash}`), { code: "TX_FAILED", hash });
     }
-    if (i + 1 < 30) await sleepImpl(2000);
+    if (i + 1 < 30) {
+      // A throwing sleep must not mask the submitted tx's hash.
+      try { await sleepImpl(2000); } catch (e) { lastRpcError = e; }
+    }
   }
   throw Object.assign(new Error(
     `tx not confirmed in time: ${hash} — check this hash on-chain before retrying`
@@ -751,16 +1098,24 @@ const chunked = (list) => {
 
 /** Extend every due entry in a check report (read-only footprint).
  *  Returns [{hash, ledger, entries:[labels]}] per chunk tx. */
-export async function extendDueEntries(report, {
-  signerKeypair, rpcImpl, sleepImpl = (ms) => new Promise((r) => setTimeout(r, ms)),
-}) {
-  const due = report.entries.filter((e) => e.status === "due");
+export async function extendDueEntries(report, opts) {
+  const { signerKeypair, rpcImpl, sleepImpl } =
+    snapshotSubmitOpts(opts, "extendDueEntries");
+  const snap = snapshotReport(report, "extendDueEntries");
+  assertLedgerCount("extendToLedgers", snap.extendToLedgers);
+  const due = snap.entries.filter((e) => e.status === "due");
+  for (const e of due) {
+    if (e.ledgerKey === undefined)
+      throw new Error(
+        "extendDueEntries report due entry must carry its ledgerKey " +
+        "(the XDR object checkVaultTtl returns)");
+  }
   const txs = [];
   for (const chunk of chunked(due)) {
     const r = await submitFootprintTx({
       rpcImpl, signerKeypair, sleepImpl,
       operation: StellarSdk.Operation.extendFootprintTtl(
-        { extendTo: report.extendToLedgers }),
+        { extendTo: snap.extendToLedgers }),
       sorobanData: new StellarSdk.SorobanDataBuilder()
         .setReadOnly(chunk.map((e) => e.ledgerKey)).build(),
     });
@@ -773,10 +1128,17 @@ export async function extendDueEntries(report, {
  *  (read-write footprint). A chunk whose simulation fails (entry never
  *  existed / wrong contract id) is reported in failures, not sent,
  *  and does not block other chunks. */
-export async function restoreArchivedEntries(report, {
-  signerKeypair, rpcImpl, sleepImpl = (ms) => new Promise((r) => setTimeout(r, ms)),
-}) {
-  const archived = report.entries.filter((e) => e.status === "archived-or-absent");
+export async function restoreArchivedEntries(report, opts) {
+  const { signerKeypair, rpcImpl, sleepImpl } =
+    snapshotSubmitOpts(opts, "restoreArchivedEntries");
+  const snap = snapshotReport(report, "restoreArchivedEntries");
+  const archived = snap.entries.filter((e) => e.status === "archived-or-absent");
+  for (const e of archived) {
+    if (e.ledgerKey === undefined)
+      throw new Error(
+        "restoreArchivedEntries report archived-or-absent entry must " +
+        "carry its ledgerKey (the XDR object checkVaultTtl returns)");
+  }
   const txs = [], failures = [];
   for (const chunk of chunked(archived)) {
     try {
@@ -803,21 +1165,40 @@ export async function restoreArchivedEntries(report, {
  *  after}. Throws only on RPC/extend failure — an unhealthy-but-
  *  reported vault is a result, not an exception, so cron can alert
  *  on healthy:false. */
-export async function maintainVaultTtl({
-  contractId, signerKeypair, maxRounds = 3,
-  sleepImpl = (ms) => new Promise((r) => setTimeout(r, ms)),
-  ...checkOpts
-} = {}) {
-  if (!signerKeypair?.publicKey) {
-    throw new Error("maintainVaultTtl needs signerKeypair (fee payer; anyone may pay)");
-  }
+export async function maintainVaultTtl(opts = {}) {
+  const o = snapshotOpts(opts,
+    ["contractId", "signerKeypair", "maxRounds", "sleepImpl", "merchants",
+      "tokenContractId", "includeTokenBalance", "thresholdLedgers",
+      "extendToLedgers", "rpcImpl"], "maintainVaultTtl");
+  const signerKeypair = assertSigner(o.signerKeypair, "maintainVaultTtl");
+  const maxRounds = o.maxRounds === undefined ? 3 : o.maxRounds;
   if (!Number.isInteger(maxRounds) || maxRounds < 1) {
-    throw new Error(`maxRounds must be a positive integer, got ${echoArg(maxRounds)}`);
+    throw new Error(`maxRounds must be a positive integer, got ${echoSafe(maxRounds)}`);
   }
-  const rpcImpl = checkOpts.rpcImpl ?? new StellarSdk.rpc.Server(SOROBAN_RPC_URL);
-  const opts = { ...checkOpts, contractId, rpcImpl };
+  if (maxRounds > MAX_MAINTAIN_ROUNDS) {
+    throw new Error(
+      `maxRounds must be at most ${MAX_MAINTAIN_ROUNDS} ` +
+      `(fee-spending round bound), got ${maxRounds}`);
+  }
+  const sleepImpl = assertSleep(o.sleepImpl, "maintainVaultTtl");
+  const rpcImpl = assertRpc(
+    o.rpcImpl === undefined
+      ? new StellarSdk.rpc.Server(SOROBAN_RPC_URL) : o.rpcImpl,
+    ["getLedgerEntries", ...SUBMIT_RPC_METHODS], "maintainVaultTtl",
+    ["getLedgerEntries"]); // submit methods refuse named in
+  // extend/restore when a tx actually comes due
+  // checkVaultTtl re-validates contract/merchants/token/include and
+  // thresholds before its first RPC; signer/sleep/rpc/maxRounds and
+  // unknown options already refused above, also before any RPC.
+  const checkOpts = {
+    contractId: o.contractId, merchants: o.merchants,
+    tokenContractId: o.tokenContractId,
+    includeTokenBalance: o.includeTokenBalance,
+    thresholdLedgers: o.thresholdLedgers,
+    extendToLedgers: o.extendToLedgers, rpcImpl,
+  };
 
-  const before = await checkVaultTtl(opts);
+  const before = await checkVaultTtl(checkOpts);
   let report = before;
   const restored = [], extended = [], restoreFailures = [];
   let rounds = 0;
@@ -831,10 +1212,10 @@ export async function maintainVaultTtl({
     const x = await extendDueEntries(report, { signerKeypair, rpcImpl, sleepImpl });
     extended.push(...x);
     if (r.txs.length === 0 && x.length === 0) break; // no progress possible
-    report = await checkVaultTtl(opts);
+    report = await checkVaultTtl(checkOpts);
   }
   return {
-    contractId, healthy: report.summary.healthy, rounds,
+    contractId: o.contractId, healthy: report.summary.healthy, rounds,
     restored, extended, restoreFailures, before, after: report,
   };
 }
