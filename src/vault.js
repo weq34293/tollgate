@@ -6,7 +6,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { checkVaultTtl, maintainVaultTtl, SOROBAN_RPC_URL } from "./ttl.js";
 import { toStroops, fromStroops, I128_MAX } from "./amount.js";
 import { checkIntent, validateIntentPolicy } from "./intent.js";
-import { sanitizeErrorText } from "./lint.js";
+import { echoArg, sanitizeErrorText } from "./lint.js";
 
 export { toStroops, fromStroops } from "./amount.js";
 
@@ -910,6 +910,54 @@ export const explorerTx = (h) => `https://stellar.expert/explorer/testnet/tx/${h
 export const explorerContract = (id) =>
   `https://stellar.expert/explorer/testnet/contract/${id}`;
 
+/** Snapshot OwnerClient TTL options at the boundary (2026-12-25
+ *  probe): the old trailing {...opts} spread let per-call options
+ *  silently replace the client's identity — checkTtl({contractId})
+ *  reported on a different vault, maintainTtl({contractId,
+ *  signerKeypair}) fee-paid that vault's maintenance with another
+ *  key, rpcImpl:undefined discarded the configured RPC for the
+ *  public default, null/array options silently meant defaults,
+ *  and a throwing option getter threw the seed itself. Identity
+ *  (contractId, signerKeypair) is the constructor's and refuses
+ *  named; unknown keys refuse named (echoArg redacts a seed-shaped
+ *  key name); known fields are read once. An explicit rpcImpl
+ *  override stays — it is the documented delegate seam — but
+ *  undefined means the client's RPC, never the public default. */
+function snapshotTtlOpts(opts, allowed, name) {
+  if (!opts || typeof opts !== "object" || Array.isArray(opts))
+    throw new Error(`${name} options must be an object`);
+  let keys;
+  try { keys = Object.keys(opts); } catch {
+    throw new Error(`${name} options must be a readable object; value not echoed`);
+  }
+  for (const k of keys) {
+    if (k === "contractId")
+      throw new Error(
+        `${name} option contractId is not accepted: the vault is ` +
+        `fixed by the OwnerClient constructor — construct a client ` +
+        `for that vault instead of retargeting this one per call`);
+    if (k === "signerKeypair")
+      throw new Error(name === "maintainTtl"
+        ? `maintainTtl option signerKeypair is not accepted: the ` +
+          `owner keypair from the constructor pays the fee — ` +
+          `construct a client with that keypair instead`
+        : `checkTtl option signerKeypair is not accepted: ` +
+          `checkTtl is read-only and signs nothing`);
+    if (!allowed.includes(k))
+      throw new Error(
+        `unknown ${name} option ${echoArg(k)} (must be one of ` +
+        `${allowed.join("|")}); a typo'd option must not silently ` +
+        `drop the entries it meant to track`);
+  }
+  const out = {};
+  for (const k of allowed) {
+    try { out[k] = opts[k]; } catch {
+      throw new Error(`${name} option ${k} must be readable; value not echoed`);
+    }
+  }
+  return out;
+}
+
 /** Owner-side client: every owner method of the policy vault behind
  *  one object, so owners (and the approval notifier / dashboard) do
  *  not hand-roll invoke() calls. The owner key never spends: it sets
@@ -1034,19 +1082,29 @@ export class OwnerClient {
 
   /** Storage-TTL report (read-only, no signing): instance, contract
    *  code, allowlisted merchants' cap/window entries and the token
-   *  balance, each ok/due/absent/archived-or-absent. See src/ttl.js. */
-  checkTtl(opts = {}) {
-    return checkVaultTtl({ contractId: this.contractId, rpcImpl: this.rpcImpl, ...opts });
+   *  balance, each ok/due/absent/archived-or-absent. See src/ttl.js.
+   *  Options tune the pass only (merchants/token/thresholds, an
+   *  explicit rpcImpl); the vault identity is the constructor's —
+   *  see snapshotTtlOpts. */
+  async checkTtl(opts = {}) {
+    const o = snapshotTtlOpts(opts,
+      ["merchants", "tokenContractId", "includeTokenBalance",
+       "thresholdLedgers", "extendToLedgers", "rpcImpl"], "checkTtl");
+    return checkVaultTtl({ ...o, contractId: this.contractId,
+      rpcImpl: o.rpcImpl === undefined ? this.rpcImpl : o.rpcImpl });
   }
 
   /** Keeper pass: restore archived critical entries, extend entries
    *  at/under the threshold (~7 days) back to ~30 days, re-check.
    *  The owner key only pays fees — TTL extension/restore needs no
    *  contract auth, so this also works while paused/revoked. */
-  maintainTtl(opts = {}) {
-    return maintainVaultTtl({
-      contractId: this.contractId, signerKeypair: this.ownerKeypair,
-      rpcImpl: this.rpcImpl, ...opts,
-    });
+  async maintainTtl(opts = {}) {
+    const o = snapshotTtlOpts(opts,
+      ["merchants", "tokenContractId", "includeTokenBalance",
+       "thresholdLedgers", "extendToLedgers", "rpcImpl",
+       "maxRounds", "sleepImpl"], "maintainTtl");
+    return maintainVaultTtl({ ...o, contractId: this.contractId,
+      signerKeypair: this.ownerKeypair,
+      rpcImpl: o.rpcImpl === undefined ? this.rpcImpl : o.rpcImpl });
   }
 }

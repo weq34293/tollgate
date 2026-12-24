@@ -235,8 +235,28 @@ export declare class OwnerClient {
   approveSpend(id: number | bigint | string): Promise<InvokeResult>;
   rejectSpend(id: number | bigint | string): Promise<InvokeResult>;
   getPending(): Promise<PendingRequest[]>;
-  checkTtl(opts?: Record<string, unknown>): Promise<unknown>;
-  maintainTtl(opts?: Record<string, unknown>): Promise<unknown>;
+  /** Options tune the pass only: contractId/signerKeypair are the
+   *  constructor's identity and refuse named if passed here. An
+   *  explicit rpcImpl overrides the client's RPC for this call;
+   *  rpcImpl:undefined keeps the client's. */
+  checkTtl(opts?: {
+    merchants?: string[];
+    tokenContractId?: string | null;
+    includeTokenBalance?: boolean;
+    thresholdLedgers?: number;
+    extendToLedgers?: number;
+    rpcImpl?: unknown;
+  }): Promise<unknown>;
+  maintainTtl(opts?: {
+    merchants?: string[];
+    tokenContractId?: string | null;
+    includeTokenBalance?: boolean;
+    thresholdLedgers?: number;
+    extendToLedgers?: number;
+    rpcImpl?: unknown;
+    maxRounds?: number;
+    sleepImpl?: (ms: number) => Promise<void>;
+  }): Promise<unknown>;
 }
 
 export declare function rotateAgent(opts: {
