@@ -87,10 +87,13 @@ const isLedgerSequence = (v) =>
   Number.isSafeInteger(v) && v >= 1 && v <= U32_MAX;
 const isCursorLedger = (v) =>
   Number.isSafeInteger(v) && v >= 0 && v <= U32_MAX;
-// Transport-error text for the clock warning: keep the honest
-// message (rpc down), strip controls/bidi, redact URL/StrKey
-// shapes, bound the length (same recipe as indexer fetchDenials).
-const sanitizeClockError = (e) => String(e?.message ?? e)
+// Transport-error text for warnings/errors that carry a fetcher's
+// thrown message (clock, pending queue, event fetch): keep the
+// honest message (rpc down), strip controls/bidi, redact URL/
+// StrKey shapes, bound the length (same recipe as indexer
+// fetchDenials). A seed/ANSI/URL in a thrown message rode
+// pendingError/vaultErrors and the error log verbatim.
+const sanitizeTransportError = (e) => String(e?.message ?? e)
   .replace(/https?:\/\/\S+/g, "[url]")
   .replace(/\b[SC][A-Z2-7]{55}\b/g, "[strkey]")
   .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/g, " ")
@@ -269,6 +272,60 @@ function assertHandBuiltNotification(n) {
     if (n[name] !== undefined && n[name] !== expected[name])
       fieldRefusal(`notification ${name}`,
         "the exact command synthesized for this vault, event and request id");
+}
+
+// The containers carrying those fields get the same discipline
+// (2026-12-24 probe): a string/object/number events or pending
+// container and null/undefined elements crashed planNotifications
+// unnamed, string/number/array event elements were silently
+// dropped, a 200k-element container built 200k notifications, a
+// string vaultState.seen became a char-wise Set (an already-
+// notified request re-notified), numeric/object seen crashed
+// unnamed, junk seen elements (a seed string, BigInt, objects)
+// rode into the persisted state file, seeded:"yes" reseeded and
+// swallowed the backlog, and fetchPending returning null crashed
+// runOnce after delivery (pending.length) so dedupe never saved
+// and the notice re-sent next poll. Honest bounds: the indexer
+// pages at most 500x1000 events and a pending queue is one
+// contract Vec, so 100k each is far past honest; persisted seen
+// is sliced to MAX_SEEN_KEYS on save, so 10k accepted is 10x
+// honest. Refuse named, value never echoed.
+const MAX_EVENTS = 100_000;
+const MAX_PENDING = 100_000;
+const MAX_SEEN_ACCEPTED = 10_000;
+const isObjectElement = (v) =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
+function assertContainer(label, value, max, { allowNull = true } = {}) {
+  if (value == null && allowNull) return [];
+  if (!Array.isArray(value) || value.length > max
+      || value.some((el) => !isObjectElement(el)))
+    fieldRefusal(label,
+      `an array of at most ${max} objects${allowNull ? " or null" : ""}`);
+  return value;
+}
+const SEEN_KEY_RE =
+  /^(requested|expiring|expired|approved|rejected):(0|[1-9]\d*)$/;
+const isSeenKey = (k) => {
+  const m = typeof k === "string" ? SEEN_KEY_RE.exec(k) : null;
+  return m !== null && Number.isSafeInteger(Number(m[2]));
+};
+const isSeenList = (seen) =>
+  Array.isArray(seen) && seen.length <= MAX_SEEN_ACCEPTED
+    && seen.every(isSeenKey);
+/** Direct-feed vaultState (planNotifications): absent means a
+ *  fresh vault; present fields must have the shapes loadState
+ *  already requires of the state file. */
+function assertVaultState(vaultState) {
+  if (vaultState == null) return { seen: [], seeded: false };
+  if (!isObjectElement(vaultState))
+    fieldRefusal("planNotifications vaultState", "a state object or null");
+  if (vaultState.seen !== undefined && !isSeenList(vaultState.seen))
+    fieldRefusal("planNotifications vaultState.seen",
+      `an array of at most ${MAX_SEEN_ACCEPTED} dedupe keys (action:requestId)`);
+  if (vaultState.seeded !== undefined
+      && typeof vaultState.seeded !== "boolean")
+    fieldRefusal("planNotifications vaultState.seeded", "a boolean");
+  return { seen: vaultState.seen ?? [], seeded: vaultState.seeded === true };
 }
 
 // ---- webhook routing --------------------------------------------------
@@ -601,9 +658,11 @@ export function loadState(statePath) {
   }
   for (const state of Object.values(parsed.vaults)) {
     if (!state || typeof state !== "object" || Array.isArray(state)) throw badShape();
-    if (state.seen !== undefined
-        && (!Array.isArray(state.seen)
-            || state.seen.some((k) => typeof k !== "string"))) throw badShape();
+    // Seen keys are dedupe keys this process minted (action:id),
+    // never free text: a seed/junk/oversize key used to load and
+    // re-persist forever. Same shape planNotifications requires.
+    if (state.seen !== undefined && !isSeenList(state.seen))
+      throw badShape();
     if (state.seeded !== undefined && typeof state.seeded !== "boolean")
       throw badShape();
     if (state.cursorLedger !== undefined && !isCursorLedger(state.cursorLedger))
@@ -694,9 +753,10 @@ export function planNotifications({ vault, events, pending, vaultState, notifyHi
     throw new Error("currentLedger must be a ledger sequence (integer 1..4294967295)");
   if (!isCursorLedger(expiryReminderLedgers))
     throw new Error("expiryReminderLedgers must be an integer between 0 and 4294967295");
-  const seen = new Set(vaultState?.seen ?? []);
-  const seeded = vaultState?.seeded === true;
-  const approvalEvents = (events ?? [])
+  const { seen: seenKeys, seeded } = assertVaultState(vaultState);
+  const seen = new Set(seenKeys);
+  const approvalEvents = assertContainer(
+    "planNotifications events", events, MAX_EVENTS)
     .filter((e) => e.kind === "approval")
     .sort((a, b) => (a.ledger - b.ledger) || (a.id - b.id));
   // Event action/id become dedupe keys even while seeding (no
@@ -739,7 +799,8 @@ export function planNotifications({ vault, events, pending, vaultState, notifyHi
   }
   // Live queue: catches a request whose event aged out of RPC
   // retention or landed between event pages. Deduped against events.
-  for (const r of pending ?? []) {
+  for (const r of assertContainer(
+    "planNotifications pending", pending, MAX_PENDING)) {
     const remaining = currentLedger != null && Number.isInteger(r.expiresLedger)
       ? r.expiresLedger - currentLedger : null;
     if (remaining != null && remaining < 0) {
@@ -1017,13 +1078,20 @@ async function pollVault(vaultState, {
   let pendingError = null;
   if (sourceAccount) {
     try {
-      pending = await fetchPending({ contractId: vault, sourceAccount });
+      // A malformed result is an unreadable queue, same as a throw:
+      // null crashed the summary after delivery (dedupe never
+      // saved, notice re-sent), a string/object container crashed
+      // planNotifications unnamed. Events still notify.
+      pending = assertContainer("fetchPending result",
+        await fetchPending({ contractId: vault, sourceAccount }),
+        MAX_PENDING, { allowNull: false });
     } catch (e) {
       // Pre-approval vaults have no get_pending; events still work.
-      pendingError = e.message;
+      pending = [];
+      pendingError = sanitizeTransportError(e);
       errLog(JSON.stringify({
         type: "tollgate.notify.warning", vault,
-        warning: `pending queue unreadable (${e.message}); relying on events only`,
+        warning: `pending queue unreadable (${pendingError}); relying on events only`,
       }));
     }
   }
@@ -1140,7 +1208,7 @@ export async function runOnce({
     } catch (e) {
       errLog(JSON.stringify({
         type: "tollgate.notify.warning",
-        warning: `latest ledger unreadable (${sanitizeClockError(e)}); expiry reminders skipped this poll`,
+        warning: `latest ledger unreadable (${sanitizeTransportError(e)}); expiry reminders skipped this poll`,
       }));
     }
   }
@@ -1172,9 +1240,13 @@ export async function runOnce({
     } else {
       // Isolated: report, leave this vault's state untouched (not
       // seeded, nothing marked seen), the rest already polled.
-      vaultErrors.push({ vault: v, error: result.reason.message });
+      // Sanitized: a fetcher's thrown message may carry a seed,
+      // ANSI or a credentialed URL; our own named refusals pass
+      // through unchanged.
+      const error = sanitizeTransportError(result.reason);
+      vaultErrors.push({ vault: v, error });
       errLog(JSON.stringify({
-        type: "tollgate.notify.error", vault: v, error: result.reason.message,
+        type: "tollgate.notify.error", vault: v, error,
       }));
     }
   });
