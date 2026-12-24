@@ -230,7 +230,7 @@ test("fetchDenials follows Horizon pagination and labels reason source", async (
     created_at: "2026-12-17T00:00:00Z", envelope_xdr: mkTx(), result_xdr: null });
   const pages = [
     { _embedded: { records: [rec("aa".repeat(32), 10)] },
-      _links: { next: { href: "https://horizon.test/page2" } } },
+      _links: { next: { href: "https://horizon.test/page2?cursor=42949672960" } } },
     { _embedded: { records: [rec("bb".repeat(32), 9)] }, _links: {} },
   ];
   let i = 0;
@@ -320,7 +320,7 @@ test("fetchDenials labels Horizon failure and page-cap truncation as incomplete 
     fetchImpl: async () => {
       if (++calls === 1) return { ok: true, json: async () => ({
         _embedded: { records: [{ successful: true }] },
-        _links: { next: { href: "https://horizon.test/p2" } } }) };
+        _links: { next: { href: "https://horizon.test/p2?cursor=42949672960" } } }) };
       throw new Error("socket hang up");
     },
   });
@@ -329,11 +329,13 @@ test("fetchDenials labels Horizon failure and page-cap truncation as incomplete 
   assert.match(flaky.coverage.error, /socket hang up/);
   // Page cap reached with a next link outstanding: older denials may
   // exist beyond the cap — truncated, not complete.
+  let cappedCalls = 0;
   const capped = await fetchDenials({ agent, contractId: CAPPED }, null, {
     maxPages: 2,
     fetchImpl: async () => ({ ok: true, json: async () => ({
       _embedded: { records: [{ successful: true }] },
-      _links: { next: { href: "https://horizon.test/next" } } }) }),
+      _links: { next: { href:
+        `https://horizon.test/next?cursor=${42949672960 - cappedCalls++ * 4294967296}` } } }) }),
   });
   assert.equal(capped.coverage.complete, false);
   assert.equal(capped.coverage.truncated, true);

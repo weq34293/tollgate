@@ -19,6 +19,7 @@ import { main as reportMain } from "../src/report.js";
 
 const VAULT = "CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL";
 const AGENT = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
+const MERCHANT_OWNER = "GAIGUKSPSXUXUCLJRAAH5XRVZAPW6VJF5O5JCQFMIIHVYJDQVJT6VARZ";
 const JUNK = { TOLLGATE_HORIZON_URL: "http://horizon.example.com/SECRETKEY123" };
 const emptyPage = { ok: true, json: async () => ({
   _embedded: { records: [] }, _links: {} }) };
@@ -68,7 +69,7 @@ test("denial history honors TOLLGATE_HORIZON_URL: env routed, junk refused named
   // fetchDenials really scans the own endpoint (agent + owner
   // histories), and the public default when no option is passed.
   const urls = [];
-  await fetchDenials({ agent: AGENT, owner: VAULT, contractId: VAULT },
+  await fetchDenials({ agent: AGENT, owner: MERCHANT_OWNER, contractId: VAULT },
     null, { horizonUrl: "https://horizon.example.com/key/",
       fetchImpl: async (u) => { urls.push(u); return emptyPage; } });
   assert.equal(urls.length, 2);

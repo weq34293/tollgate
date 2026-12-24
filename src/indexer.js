@@ -569,45 +569,239 @@ export async function fetchDenials({ agent, owner, contractId }, checkSpend,
   // named here instead of silently scanning the public endpoint.
   const horizonBase = horizonUrl == null
     ? HORIZON : assertHorizonUrl(horizonUrl);
+  // Entry shapes, before any fetch, value never echoed (a pasted
+  // S… seed must not ride into a URL, a log line or an error):
+  // agent/owner interpolate into the history URL, so anything but
+  // a checksum-valid G… account id is path/query injection or a
+  // silently empty scan; a junk contractId matches no denial and
+  // reads complete; maxPages=Infinity with a self-looping next
+  // link never terminated.
+  const isAccount = (v) => typeof v === "string"
+    && StellarSdk.StrKey.isValidEd25519PublicKey(v);
+  if (!isAccount(agent)) {
+    throw new Error("fetchDenials: agent must be a checksum-valid "
+      + "G… account id (value not echoed)");
+  }
+  if (typeof contractId !== "string"
+      || !StellarSdk.StrKey.isValidContract(contractId)) {
+    throw new Error("fetchDenials: contractId must be a "
+      + "checksum-valid C… contract id (value not echoed)");
+  }
+  if (!Number.isSafeInteger(maxPages) || maxPages < 1
+      || maxPages > 1000) {
+    throw new Error("fetchDenials: maxPages must be an integer "
+      + "between 1 and 1000");
+  }
+  if (typeof fetchImpl !== "function"
+      || (getTransaction != null && typeof getTransaction !== "function")
+      || (checkSpend != null && typeof checkSpend !== "function")) {
+    throw new Error("fetchDenials: fetchImpl/getTransaction/"
+      + "checkSpend must be functions when passed");
+  }
+  // A junk owner is not fatal to the agent scan: salvage it and
+  // label coverage incomplete instead of fetching a junk URL or
+  // discarding the agent's denials.
+  const ownerUsable = isAccount(owner);
+  // Transport errors keep their message (socket hang up) but not
+  // raw: controls/bidi stripped, URLs and StrKey shapes redacted
+  // (provider keys ride in the Horizon base path), length bounded.
+  const sanitize = (e) => String(e?.message ?? e)
+    .replace(/https?:\/\/\S+/g, "[url]")
+    .replace(/\b[SC][A-Z2-7]{55}\b/g, "[strkey]")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/g, " ")
+    .slice(0, 200);
+  const isObj = (v) => v !== null && typeof v === "object"
+    && !Array.isArray(v);
+  // One Horizon record's shape: successful is a real boolean (a
+  // "false" string hid a denial behind complete coverage), the
+  // structured fields are exact when present, a failed tx carries
+  // its envelope XDR string. Returns the bad field or null.
+  const badRecordField = (r) => {
+    if (!isObj(r)) return "record";
+    if (typeof r.successful !== "boolean") return "successful";
+    if (r.hash !== undefined
+        && !(typeof r.hash === "string" && TX_HASH_RE.test(r.hash))) {
+      return "hash";
+    }
+    if (r.ledger !== undefined && !(Number.isSafeInteger(r.ledger)
+        && r.ledger >= 0 && r.ledger <= 4294967295)) return "ledger";
+    if (r.paging_token !== undefined
+        && !(typeof r.paging_token === "string"
+          && /^[0-9]{1,19}$/.test(r.paging_token)
+          && BigInt(r.paging_token) <= 9223372036854775807n)) {
+      return "paging_token";
+    }
+    if (r.created_at !== undefined) {
+      let ok = true;
+      atField(r.created_at, () => { ok = false; });
+      if (!ok) return "created_at";
+    }
+    if (r.envelope_xdr !== undefined
+        && typeof r.envelope_xdr !== "string") return "envelope_xdr";
+    if (!r.successful && !(typeof r.envelope_xdr === "string"
+        && r.envelope_xdr.length > 0)) return "envelope_xdr";
+    if (r.result_xdr !== undefined && r.result_xdr !== null
+        && typeof r.result_xdr !== "string") return "result_xdr";
+    return null;
+  };
+  // The next link is never fetched verbatim: a compromised or
+  // misconfigured Horizon could point it cross-origin (SSRF to a
+  // metadata IP), at another account, or drop include_failed.
+  // Only its cursor is taken — a strict decimal TOID — and the
+  // next URL is rebuilt on our own base with our own parameters.
+  const nextCursor = (href) => {
+    if (typeof href !== "string" || href.length > 2048
+        || /[\u0000-\u0020\u007f-\u009f]/.test(href)) return null;
+    let url;
+    try { url = new URL(href, `${horizonBase}/`); } catch { return null; }
+    const cursors = url.searchParams.getAll("cursor");
+    if (cursors.length !== 1 || !/^[0-9]{1,19}$/.test(cursors[0])) {
+      return null;
+    }
+    const cursor = BigInt(cursors[0]);
+    return cursor > 0n && cursor <= 9223372036854775807n
+      ? cursors[0] : null;
+  };
   const scanAccount = async (account) => {
     const found = { records: [], complete: false, pagesFetched: 0,
-      truncated: false, error: null };
-    let url = `${horizonBase}/accounts/${account}/transactions?include_failed=true&order=desc&limit=200`;
+      truncated: false, error: null, malformedRecords: 0 };
+    const errors = [];
+    let stopped = false;
+    const pageUrl = (cursor) => `${horizonBase}/accounts/${account}`
+      + "/transactions?include_failed=true&order=desc&limit=200"
+      + (cursor ? `&cursor=${cursor}` : "");
+    let url = pageUrl(null);
+    let prevCursor = null;
     for (let page = 0; page < maxPages && url; page++) {
       let res;
       try {
         res = await fetchImpl(url);
       } catch (e) {
-        found.error = `Horizon fetch failed on page ${page + 1}: ${e?.message ?? e}`;
+        errors.push(`Horizon fetch failed on page ${page + 1}: `
+          + sanitize(e));
+        stopped = true;
+        break;
+      }
+      if ((!isObj(res) && typeof res !== "function")
+          || typeof res?.ok !== "boolean"
+          || (res.status !== undefined
+            && !(Number.isSafeInteger(res.status)
+              && res.status >= 100 && res.status <= 599))) {
+        errors.push(`malformed Horizon response on page ${page + 1}: `
+          + "ok/status have the wrong shape");
+        stopped = true;
         break;
       }
       if (!res.ok) {
-        found.error = `Horizon HTTP ${res.status} on page ${page + 1}`;
+        errors.push(res.status === undefined
+          ? `malformed Horizon response on page ${page + 1}: `
+            + "failure without an HTTP status"
+          : `Horizon HTTP ${res.status} on page ${page + 1}`);
+        stopped = true;
         break;
       }
-      const body = await res.json();
-      const batch = body._embedded?.records ?? [];
-      found.records.push(...batch);
+      let body;
+      try {
+        if (typeof res.json !== "function") throw new Error("no json");
+        body = await res.json();
+      } catch {
+        errors.push(`malformed Horizon page ${page + 1}: `
+          + "body is not JSON");
+        stopped = true;
+        break;
+      }
+      if (!isObj(body) || !isObj(body._embedded)
+          || !Array.isArray(body._embedded.records)) {
+        errors.push(`malformed Horizon page ${page + 1}: `
+          + "_embedded.records have the wrong shape");
+        stopped = true;
+        break;
+      }
+      const batch = body._embedded.records;
       found.pagesFetched += 1;
-      url = batch.length ? (body._links?.next?.href ?? null) : null;
-      if (!url) found.complete = true;
+      if (batch.length > 200) {
+        errors.push(`malformed Horizon page ${page + 1}: `
+          + "records exceed the requested limit of 200");
+        stopped = true;
+      }
+      for (const r of batch.slice(0, 200)) {
+        const bad = badRecordField(r);
+        if (bad) {
+          found.malformedRecords += 1;
+          if (found.malformedRecords === 1) {
+            errors.push("malformed Horizon record: "
+              + `${bad} has the wrong shape`);
+          }
+        } else {
+          found.records.push(r);
+        }
+      }
+      if (stopped) break;
+      // Records above are salvaged even when the link envelope
+      // is junk; pagination just cannot continue past it.
+      if (!isObj(body._links)
+          || (body._links.next !== undefined
+            && !isObj(body._links.next))) {
+        errors.push(`malformed Horizon page ${page + 1}: `
+          + "_links have the wrong shape");
+        stopped = true;
+        break;
+      }
+      if (batch.length === 0) { url = null; break; }
+      if (body._links.next === undefined) {
+        if (batch.length === 200) {
+          // A full page with no next link: older history may
+          // exist beyond it — never read that as complete.
+          errors.push(`malformed Horizon page ${page + 1}: `
+            + "full page without a next link");
+          stopped = true;
+        }
+        url = null;
+        break;
+      }
+      const cursor = nextCursor(body._links.next.href);
+      if (cursor === null) {
+        errors.push(`malformed Horizon page ${page + 1}: `
+          + "next link cursor has the wrong shape");
+        stopped = true;
+        break;
+      }
+      // order=desc: cursors strictly decrease. A repeat loops on
+      // the same page, an increase re-scans newer history; both
+      // burn the page cap and mislabel the result.
+      if (prevCursor !== null && BigInt(cursor) >= prevCursor) {
+        errors.push(`malformed Horizon page ${page + 1}: `
+          + "next link cursor does not advance");
+        stopped = true;
+        break;
+      }
+      prevCursor = BigInt(cursor);
+      url = pageUrl(cursor);
     }
-    if (url && !found.error) found.truncated = true;
+    if (url && !stopped) found.truncated = true;
+    found.complete = !url && !stopped && errors.length === 0;
+    found.error = errors.join("; ") || null;
     return found;
   };
   const agentScan = await scanAccount(agent);
   // owner === agent: the one history already covers both roles.
-  const ownerScan = owner && owner !== agent
+  const ownerScan = ownerUsable && owner !== agent
     ? await scanAccount(owner) : null;
+  const malformedRecords = agentScan.malformedRecords
+    + (ownerScan?.malformedRecords ?? 0);
   const coverage = {
     complete: agentScan.complete
-      && Boolean(owner) && (ownerScan?.complete ?? true),
+      && ownerUsable && (ownerScan?.complete ?? true),
     pagesFetched: agentScan.pagesFetched + (ownerScan?.pagesFetched ?? 0),
     truncated: agentScan.truncated || Boolean(ownerScan?.truncated),
     error: [agentScan.error,
       ownerScan?.error ? `owner history: ${ownerScan.error}` : null,
+      owner && !ownerUsable
+        ? "owner history: owner must be a checksum-valid G… "
+          + "account id (value not echoed)" : null,
     ].filter(Boolean).join("; ") || null,
-    ownerScanned: Boolean(owner),
+    ownerScanned: ownerUsable,
+    ...(malformedRecords ? { malformedRecords } : {}),
   };
   // A tx can sit in both histories; one invoke op per Soroban tx,
   // so hash dedupe cannot merge distinct denials.

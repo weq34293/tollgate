@@ -153,7 +153,7 @@ test("fetchDenials refuses malformed hash/ledger/at/errorCode", async () => {
     const { denials, coverage } = await run(over);
     assert.equal(denials.length, 0, JSON.stringify(over));
     assert.equal(coverage.complete, false, JSON.stringify(over));
-    assert.match(coverage.error, /malformed denial/);
+    assert.match(coverage.error, /malformed (denial|Horizon record)/);
   }
   const ok = await run({});
   assert.equal(ok.coverage.complete, true);
