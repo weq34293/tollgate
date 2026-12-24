@@ -12,6 +12,7 @@
 // Sole --help/-h prints usage and exits 0 before any env is read, any
 // secret is touched, or any network call is made. Anything else exits 2.
 // io is injectable so the guard is unit-testable without exiting.
+import { echoArg } from "./lint.js";
 export function guardNoArgs(usage, argv = process.argv.slice(2), io = {}) {
   const log = io.log ?? ((s) => console.log(s));
   const error = io.error ?? ((s) => console.error(s));
@@ -22,7 +23,7 @@ export function guardNoArgs(usage, argv = process.argv.slice(2), io = {}) {
     return;
   }
   if (argv.length > 0) {
-    error(`unknown argument: ${argv[0]} (this entry point takes no ` +
+    error(`unknown argument: ${echoArg(argv[0])} (this entry point takes no ` +
       `arguments; configuration is via environment)\n${usage}`);
     exit(2);
   }

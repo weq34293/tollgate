@@ -41,7 +41,7 @@ import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { fromStroops, explorerTx, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
 import { loadRegistry } from "./dashboard.js";
-import { termSafe, checkStrKey } from "./lint.js";
+import { termSafe, echoArg, checkStrKey } from "./lint.js";
 
 const amountFields = (amount) => amount == null
   ? { amountStroops: null, amount: null }
@@ -471,7 +471,7 @@ export function parseReportArgs(argv) {
     const a = argv[i];
     if (!["--format", "--out", "--registry"].includes(a)) {
       throw new Error(
-        `unknown argument ${a} (expected --format/--out/--registry)\n${USAGE}`);
+        `unknown argument ${echoArg(a)} (expected --format/--out/--registry)\n${USAGE}`);
     }
     // A missing value must fail loudly: silently treating --out
     // with no value as stdout, or eating the next flag as a
@@ -484,7 +484,7 @@ export function parseReportArgs(argv) {
     }
     if (a === "--format") {
       if (!["json", "csv"].includes(value)) {
-        throw new Error(`--format must be json or csv, got ${value}`);
+        throw new Error(`--format must be json or csv, got ${echoArg(value)}`);
       }
       out.format = value;
     } else if (a === "--out") out.out = value;
@@ -519,7 +519,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     ? reportToCsv(report) : JSON.stringify(report, null, 2) + "\n";
   if (args.out) {
     writeFileSync(args.out, text);
-    console.error(`wrote ${report.rows.length} rows to ${args.out}`);
+    console.error(`wrote ${report.rows.length} rows to ${echoArg(args.out)}`);
   } else process.stdout.write(text);
   return report;
 }

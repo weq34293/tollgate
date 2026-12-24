@@ -33,7 +33,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { parseStroops } from "./amount.js";
-import { lintPolicy, checkStrKey } from "./lint.js";
+import { lintPolicy, checkStrKey, echoArg, termSafe } from "./lint.js";
 
 export const DEFAULT_WASM =
   "contracts/policy-vault/target/wasm32v1-none/release/policy_vault.wasm";
@@ -70,9 +70,9 @@ export function buildDeployPlan(policy, opts = {}) {
   if (checkStrKey(source).kind === "secret" || /^S[A-Z2-7]{55}$/.test(source))
     throw new Error("source looks like a secret seed (S...): pass the owner's stellar identity name instead, never a secret on the command line");
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(source))
-    throw new Error(`source ${JSON.stringify(source)} is not a stellar identity name`);
+    throw new Error(`source ${echoArg(JSON.stringify(source))} is not a stellar identity name`);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(network))
-    throw new Error(`network ${JSON.stringify(network)} is not a stellar network name`);
+    throw new Error(`network ${echoArg(JSON.stringify(network))} is not a stellar network name`);
 
   const lint = lintPolicy({ ...policy, token },
     { currentLedger: opts.currentLedger ?? null });
@@ -113,7 +113,7 @@ export function buildDeployPlan(policy, opts = {}) {
         ["--merchant", merchant, "--cap", stroops(cap)]));
   if (fund != null) {
     if (parseStroops(fund) <= 0n)
-      throw new Error(`fund ${JSON.stringify(fund)} must be positive (omit --fund to deploy unfunded)`);
+      throw new Error(`fund ${echoArg(JSON.stringify(fund))} must be positive (omit --fund to deploy unfunded)`);
     commands.push(invoke("deposit", "deposit",
       ["--amount", stroops(fund)]));
   }
@@ -207,9 +207,9 @@ export function parseDeployArgs(argv) {
       if (!/^\d+$/.test(raw))
         throw new Error("--current-ledger needs a ledger number");
       out.currentLedger = Number(raw);
-    } else if (a.startsWith("--")) throw new Error(`unknown argument ${a}\n${USAGE}`);
+    } else if (a.startsWith("--")) throw new Error(`unknown argument ${echoArg(a)}\n${USAGE}`);
     else if (out.file == null) out.file = a;
-    else throw new Error(`unexpected argument ${a}\n${USAGE}`);
+    else throw new Error(`unexpected argument ${echoArg(a)}\n${USAGE}`);
   }
   return out;
 }
@@ -223,7 +223,7 @@ export async function main(argv = process.argv.slice(2)) {
   if (!args.file) throw new Error(`policy file is missing\n${USAGE}`);
   let policy;
   try { policy = JSON.parse(readFileSync(args.file, "utf8")); }
-  catch (e) { throw new Error(`policy JSON does not parse: ${e.message}`); }
+  catch (e) { throw new Error(`policy JSON does not parse: ${termSafe(e.message)}`); }
   const plan = buildDeployPlan(policy, args);
   if (!args.execute) {
     process.stdout.write(renderDeployScript(plan));
@@ -232,7 +232,7 @@ export async function main(argv = process.argv.slice(2)) {
   const wasm = args.wasm ?? DEFAULT_WASM;
   if (!existsSync(wasm))
     throw new Error(
-      `wasm not found at ${wasm}: build it first ` +
+      `wasm not found at ${echoArg(wasm)}: build it first ` +
       `(bash scripts/setup-toolchain.sh, then ` +
       `cd contracts/policy-vault && stellar contract build)`);
   for (const w of plan.warnings)

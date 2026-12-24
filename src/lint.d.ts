@@ -11,6 +11,10 @@ export declare const showValue: (v: unknown) => string;
  *  chars (newline/CR/ANSI ESC) become visible \xNN escapes so a
  *  crafted field name or merchantCaps key cannot forge CLI lines. */
 export declare const termSafe: (s: unknown) => string;
+/** Echo one operator-supplied argument/value into a refusal or log
+ *  line: termSafe-escaped and length-capped (200 chars), so a
+ *  crafted flag/value cannot forge terminal lines or flood logs. */
+export declare const echoArg: (v: unknown) => string;
 export declare function parseLintArgs(argv: string[]): {
   file: string | null;
   strict: boolean;

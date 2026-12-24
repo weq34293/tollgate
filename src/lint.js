@@ -119,10 +119,26 @@ export const showValue = (v) => {
 // and overwrites the real one in the owner's terminal (the
 // dashboard esc()s for HTML; text sinks need the same discipline).
 // Control chars render as visible \xNN escapes; honest names and
-// StrKeys are printable and pass through byte-identical.
+// StrKeys are printable and pass through byte-identical. Bidi and
+// zero-width format chars escape too (same set report.js's CSV
+// renderer uses): they carry no glyph but reorder/hide the line
+// they ride in, which is the same forgery with quieter bytes.
 export const termSafe = (s) => String(s).replace(
-  /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g,
+  /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g,
   (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
+
+// Echo one operator-supplied argument/value (argv flag, illegal
+// flag value, env value, argv-derived path) into a refusal or log
+// line: termSafe, plus a length cap — a multi-KB pasted value
+// echoed whole floods the terminal/log the refusal lands in and
+// buries the actual error. Short printable values (every honest
+// flag typo, format name and ordinary path) pass byte-identical.
+export const echoArg = (v) => {
+  const s = termSafe(v);
+  const chars = [...s];
+  return chars.length > 200
+    ? `${chars.slice(0, 200).join("")}…(${chars.length} chars)` : s;
+};
 
 // Stroops -> XLM decimal, through amount.js fromStroops — the one
 // exact conversion. This was a bare BigInt() duplicate: type-
@@ -486,9 +502,9 @@ export function parseLintArgs(argv) {
       }
       out.currentLedger = Number(raw);
     } else if (a.startsWith("--"))
-      throw new Error(`unknown argument ${a}\n${USAGE}`);
+      throw new Error(`unknown argument ${echoArg(a)}\n${USAGE}`);
     else if (out.file == null) out.file = a;
-    else throw new Error(`unexpected argument ${a}\n${USAGE}`);
+    else throw new Error(`unexpected argument ${echoArg(a)}\n${USAGE}`);
   }
   return out;
 }
@@ -502,12 +518,15 @@ export async function main(argv = process.argv.slice(2)) {
     return null;
   }
   const args = parseLintArgs(argv);
-  const raw = args.file && args.file !== "-"
-    ? readFileSync(args.file, "utf8")
-    : readFileSync(0, "utf8");
+  let raw;
+  try {
+    raw = args.file && args.file !== "-"
+      ? readFileSync(args.file, "utf8")
+      : readFileSync(0, "utf8");
+  } catch (e) { throw new Error(termSafe(e.message)); }
   let policy;
   try { policy = JSON.parse(raw); }
-  catch (e) { throw new Error(`policy JSON does not parse: ${e.message}`); }
+  catch (e) { throw new Error(`policy JSON does not parse: ${termSafe(e.message)}`); }
   const r = lintPolicy(policy, { currentLedger: args.currentLedger });
   if (args.json) {
     console.log(JSON.stringify(r, null, 2));

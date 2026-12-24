@@ -35,7 +35,7 @@
 // instead of throwing or, worse, reporting a clean diff.
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { lintPolicy, parseStroops, fmtStroops, showValue, termSafe }
+import { lintPolicy, parseStroops, fmtStroops, showValue, termSafe, echoArg }
   from "./lint.js";
 
 const KNOWN = new Set(["perTxCap", "windowLimit", "windowLedgers",
@@ -418,10 +418,10 @@ export function parseDiffArgs(argv) {
     if (a === "--json") out.json = true;
     else if (a === "--strict") out.strict = true;
     else if (a.startsWith("--"))
-      throw new Error(`unknown argument ${a}\n${USAGE}`);
+      throw new Error(`unknown argument ${echoArg(a)}\n${USAGE}`);
     else if (out.oldFile == null) out.oldFile = a;
     else if (out.newFile == null) out.newFile = a;
-    else throw new Error(`unexpected argument ${a}\n${USAGE}`);
+    else throw new Error(`unexpected argument ${echoArg(a)}\n${USAGE}`);
   }
   if (!out.oldFile || !out.newFile) throw new Error(USAGE);
   return out;
@@ -435,7 +435,7 @@ export async function main(argv = process.argv.slice(2)) {
   const args = parseDiffArgs(argv);
   const read = (f) => {
     try { return JSON.parse(readFileSync(f, "utf8")); }
-    catch (e) { throw new Error(`${f}: ${e.message}`); }
+    catch (e) { throw new Error(termSafe(`${f}: ${e.message}`)); }
   };
   const r = diffPolicies(read(args.oldFile), read(args.newFile));
   if (args.json) {

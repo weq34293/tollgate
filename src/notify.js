@@ -66,6 +66,7 @@ import { fileURLToPath } from "node:url";
 import { fetchVaultEvents } from "./indexer.js";
 import { getPending, fromStroops, rpcFromEnv } from "./vault.js";
 import { parseDemoJson, validateVaultDeployment } from "./demo-env.js";
+import { echoArg, termSafe } from "./lint.js";
 
 export const DEFAULT_INTERVAL_SEC = 15;
 /** Re-notify a pending request this many ledgers before it expires
@@ -148,7 +149,7 @@ export function normalizeWebhookByVault(webhookByVault, vaults = null) {
   const map = {};
   for (const [vault, url] of entries) {
     if (!VAULT_ID_RE.test(vault)) {
-      throw new Error(`dedicated webhook key is not a C… contract id: ${vault}`);
+      throw new Error(`dedicated webhook key is not a C… contract id: ${echoArg(vault)}`);
     }
     map[vault] = assertWebhookUrl(url, `dedicated webhook for vault ${vault}`);
   }
@@ -158,7 +159,7 @@ export function normalizeWebhookByVault(webhookByVault, vaults = null) {
     if (unknown.length) {
       throw new Error(
         `dedicated webhook configured for vault(s) not being watched: ` +
-        `${unknown.join(", ")} — add them with --vault or remove the route`);
+        `${unknown.map(echoArg).join(", ")} — add them with --vault or remove the route`);
     }
   }
   return map;
@@ -178,7 +179,7 @@ export function resolveWebhook(vault, { webhookUrl = null, webhookByVault = {} }
 function positiveIntArg(name, value, max = Number.MAX_SAFE_INTEGER) {
   if (!/^\d+$/.test(String(value)) || Number(value) <= 0
       || Number(value) > max) {
-    throw new Error(`${name} must be a positive integer, got ${value}`);
+    throw new Error(`${name} must be a positive integer, got ${echoArg(value)}`);
   }
   return Number(value);
 }
@@ -264,7 +265,7 @@ export function parseArgs(argv, env = process.env) {
       const ids = parseVaultList(raw);
       if (!ids.length) {
         throw new Error(
-          `--vault needs at least one vault contract id, got ${JSON.stringify(raw)}`);
+          `--vault needs at least one vault contract id, got ${echoArg(JSON.stringify(raw))}`);
       }
       opts.vaults = vaultFlagSeen ? [...opts.vaults, ...ids] : ids;
       vaultFlagSeen = true;
@@ -288,7 +289,7 @@ export function parseArgs(argv, env = process.env) {
       // in fetchVaultEvents just clamps to genesis.
       opts.lookbackLedgers = positiveIntArg("--lookback-ledgers", next(), 0xffffffff);
     }
-    else throw new Error(`unknown argument: ${a} (try --help)`);
+    else throw new Error(`unknown argument: ${echoArg(a)} (try --help)`);
   }
   opts.vaults = [...new Set(opts.vaults)]; // dedupe, keep order
   opts.vault = opts.vaults[0] ?? null;
@@ -301,7 +302,7 @@ export function parseArgs(argv, env = process.env) {
   }
   if (opts.webhookFormat !== null && !WEBHOOK_FORMATS.includes(opts.webhookFormat)) {
     throw new Error(
-      `--webhook-format / TOLLGATE_NOTIFY_FORMAT must be one of ${WEBHOOK_FORMATS.join("|")}, got ${opts.webhookFormat}`);
+      `--webhook-format / TOLLGATE_NOTIFY_FORMAT must be one of ${WEBHOOK_FORMATS.join("|")}, got ${echoArg(opts.webhookFormat)}`);
   }
   if (!(opts.intervalSec > 0)) throw new Error("--interval must be a positive number of seconds");
   if (!(opts.lookbackLedgers > 0)) throw new Error("--lookback-ledgers must be positive");
@@ -379,10 +380,10 @@ export function loadState(statePath) {
     parsed = JSON.parse(readFileSync(statePath, "utf8"));
   } catch (e) {
     // Never silently reset: that would re-notify the whole backlog.
-    throw new Error(`notify state file ${statePath} is unreadable (${e.message}); fix or delete it explicitly`);
+    throw new Error(`notify state file ${echoArg(statePath)} is unreadable (${termSafe(e.message)}); fix or delete it explicitly`);
   }
   const badShape = () => new Error(
-    `notify state file ${statePath} has an unknown format; fix or delete it explicitly`);
+    `notify state file ${echoArg(statePath)} has an unknown format; fix or delete it explicitly`);
   if (parsed?.version !== 1 || typeof parsed.vaults !== "object"
       || parsed.vaults === null || Array.isArray(parsed.vaults)) {
     throw badShape();
@@ -565,7 +566,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export function detectWebhookFormat(url, override = null) {
   if (override !== null && override !== undefined) {
     if (!WEBHOOK_FORMATS.includes(override)) {
-      throw new Error(`webhook format must be one of ${WEBHOOK_FORMATS.join("|")}, got ${override}`);
+      throw new Error(`webhook format must be one of ${WEBHOOK_FORMATS.join("|")}, got ${echoArg(override)}`);
     }
     return override;
   }
@@ -661,7 +662,7 @@ export function formatWebhookPayload(notification, format = "json") {
       }],
     };
   }
-  throw new Error(`webhook format must be one of ${WEBHOOK_FORMATS.join("|")}, got ${format}`);
+  throw new Error(`webhook format must be one of ${WEBHOOK_FORMATS.join("|")}, got ${echoArg(format)}`);
 }
 
 /** Stable dedupe identity for one approval event, or null for a

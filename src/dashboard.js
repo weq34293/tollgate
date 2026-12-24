@@ -26,7 +26,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { indexFleet } from "./indexer.js";
 import { fromStroops, explorerTx, explorerContract, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
-import { lintPolicy, fmtStroops, checkStrKey } from "./lint.js";
+import { lintPolicy, fmtStroops, checkStrKey, echoArg, termSafe } from "./lint.js";
 import { diffPolicies, ceilingRatioText } from "./diff.js";
 
 export const DASHBOARD_USAGE =
@@ -56,7 +56,7 @@ export function parseDashboardArgs(argv, env = {}) {
         throw new Error(`--registry requires a value\n${DASHBOARD_USAGE}`);
       registryPath = value;
     } else {
-      throw new Error(`unknown argument: ${a}\n${DASHBOARD_USAGE}`);
+      throw new Error(`unknown argument: ${echoArg(a)}\n${DASHBOARD_USAGE}`);
     }
   }
   return { registryPath, help: false };
@@ -76,26 +76,27 @@ export function loadRegistry(registryPath, {
     new URL("../demo/vaults.json", import.meta.url)),
 } = {}) {
   const path = registryPath ?? defaultRegistryPath;
+  const shown = echoArg(path); // argv/env path: never echo raw
   if (!existsSync(path)) {
     throw new Error(registryPath
-      ? `registry not found: ${path}`
+      ? `registry not found: ${shown}`
       : `no fleet registry: pass --registry <vaults.json> or set ` +
         `TOLLGATE_REGISTRY to your own vaults ` +
         `([{contractId, agent, name?, asset?}]); the demo registry ` +
-        `(${path}) is not present in this install`);
+        `(${shown}) is not present in this install`);
   }
   let parsed;
   try { parsed = JSON.parse(readFileSync(path, "utf8")); } catch (e) {
-    throw new Error(`registry ${path} is not valid JSON: ${e.message}`);
+    throw new Error(`registry ${shown} is not valid JSON: ${termSafe(e.message)}`);
   }
   if (!Array.isArray(parsed))
-    throw new Error(`registry ${path} must be a JSON array of vault entries`);
+    throw new Error(`registry ${shown} must be a JSON array of vault entries`);
   if (!parsed.length)
-    throw new Error(`registry ${path} names no vaults (empty array)`);
+    throw new Error(`registry ${shown} names no vaults (empty array)`);
   const seen = new Set();
   const seenNames = new Set();
   return parsed.map((entry, i) => {
-    const where = `registry entry ${i + 1} in ${path}`;
+    const where = `registry entry ${i + 1} in ${shown}`;
     if (!entry || typeof entry !== "object" || Array.isArray(entry))
       throw new Error(`${where} must be an object {contractId, agent, name?, asset?}`);
     for (const [field, kind] of [["contractId", "contract"],
@@ -105,10 +106,10 @@ export function loadRegistry(registryPath, {
         throw new Error(
           `${where}: ${field} must be a valid ` +
           `${kind === "contract" ? "C…" : "G…"} StrKey` +
-          (entry[field] ? ` (got ${JSON.stringify(entry[field])})` : " (missing)"));
+          (entry[field] ? ` (got ${echoArg(JSON.stringify(entry[field]))})` : " (missing)"));
     }
     if (seen.has(entry.contractId))
-      throw new Error(`registry ${path} has a duplicate contractId ${entry.contractId}`);
+      throw new Error(`registry ${shown} has a duplicate contractId ${entry.contractId}`);
     seen.add(entry.contractId);
     for (const field of ["name", "asset"])
       if (entry[field] != null
@@ -124,15 +125,15 @@ export function loadRegistry(registryPath, {
         if (check.error || check.kind !== "account")
           throw new Error(
             `${where}: ${field} must be a valid G… StrKey ` +
-            `(got ${JSON.stringify(entry[field])})`);
+            `(got ${echoArg(JSON.stringify(entry[field]))})`);
       }
     if (entry.network != null && entry.network !== "testnet")
       throw new Error(
         `${where}: network must be "testnet" (this console reads ` +
-        `testnet only), got ${JSON.stringify(entry.network)}`);
+        `testnet only), got ${echoArg(JSON.stringify(entry.network))}`);
     const name = entry.name?.trim() ?? `vault-${entry.contractId.slice(1, 7)}`;
     if (seenNames.has(name))
-      throw new Error(`registry ${path} has a duplicate entry name ${JSON.stringify(name)}`);
+      throw new Error(`registry ${shown} has a duplicate entry name ${echoArg(JSON.stringify(name))}`);
     seenNames.add(name);
     return {
       ...entry,
@@ -764,7 +765,7 @@ export function listenConfig(env = process.env) {
     throw new Error("HOST must be a non-empty bind address (default 127.0.0.1)");
   const raw = env.PORT ?? "4020";
   if (!/^\d+$/.test(String(raw)) || Number(raw) < 1 || Number(raw) > 65535)
-    throw new Error(`PORT must be an integer in [1, 65535], got ${raw}`);
+    throw new Error(`PORT must be an integer in [1, 65535], got ${echoArg(raw)}`);
   return { host: host.trim(), port: Number(raw) };
 }
 
@@ -801,10 +802,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       res.end("indexer error: " + e.message);
     }
   }).listen(port, host, () => {
-    console.log(`dashboard on http://${host}:${port}`);
+    console.log(`dashboard on http://${echoArg(host)}:${port}`);
     // Name the fleet being served: demo vs the owner's own registry
     // must never be a guess from the page contents.
-    console.log(`registry: ${args.registryPath ?? "demo/vaults.json (demo fleet)"} ` +
+    console.log(`registry: ${args.registryPath ? echoArg(args.registryPath) : "demo/vaults.json (demo fleet)"} ` +
       `(${registry.length} vault${registry.length === 1 ? "" : "s"})`);
     // Which endpoint indexing reads through; never the URL itself
     // (provider keys ride in its path/query).

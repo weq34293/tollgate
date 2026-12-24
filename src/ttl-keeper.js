@@ -31,7 +31,7 @@ import {
 } from "./ttl.js";
 import { parseVaultList } from "./notify.js";
 import { rpcFromEnv } from "./vault.js";
-import { checkStrKey } from "./lint.js";
+import { checkStrKey, echoArg, termSafe } from "./lint.js";
 
 export const HELP = `Tollgate TTL keeper — extend/restore vault storage TTLs before archival.
 
@@ -59,7 +59,7 @@ function ledgerArg(name, value) {
   // Strict decimal only: Number() would also accept 1e5, 0x10 and
   // +5.0, none of which an operator typing a ledger count means.
   if (!/^\d+$/.test(String(value)) || Number(value) <= 0) {
-    throw new Error(`${name} must be a positive integer, got ${value}`);
+    throw new Error(`${name} must be a positive integer, got ${echoArg(value)}`);
   }
   return Number(value);
 }
@@ -104,7 +104,7 @@ export function parseArgs(argv, env = {}) {
       const ids = parseVaultList(raw);
       if (!ids.length) {
         throw new Error(
-          `--vault needs at least one vault contract id, got ${JSON.stringify(raw)}`);
+          `--vault needs at least one vault contract id, got ${echoArg(JSON.stringify(raw))}`);
       }
       opts.vaults.push(...ids);
     };
@@ -116,7 +116,7 @@ export function parseArgs(argv, env = {}) {
       opts.thresholdLedgers = ledgerArg("--threshold-ledgers", next());
     } else if (a === "--extend-to-ledgers") {
       opts.extendToLedgers = ledgerArg("--extend-to-ledgers", next());
-    } else throw new Error(`unknown argument: ${a} (see --help)`);
+    } else throw new Error(`unknown argument: ${echoArg(a)} (see --help)`);
   }
   validateTtlParams(opts);
   return opts;
@@ -135,24 +135,24 @@ export function fleetVaults(
     text = readFileSync(registryPath, "utf8");
   } catch (e) {
     if (e?.code === "ENOENT") return [];
-    throw new Error(`fleet registry ${registryPath} could not be read (${e.message})`);
+    throw new Error(`fleet registry ${echoArg(registryPath)} could not be read (${termSafe(e.message)})`);
   }
   let fleet;
   try { fleet = JSON.parse(text); } catch (e) {
-    throw new Error(`fleet registry ${registryPath} is not valid JSON: ${e.message}`);
+    throw new Error(`fleet registry ${echoArg(registryPath)} is not valid JSON: ${termSafe(e.message)}`);
   }
   if (!Array.isArray(fleet))
-    throw new Error(`fleet registry ${registryPath} must be a JSON array of vault entries`);
+    throw new Error(`fleet registry ${echoArg(registryPath)} must be a JSON array of vault entries`);
   if (!fleet.length)
-    throw new Error(`fleet registry ${registryPath} names no vaults (empty array)`);
+    throw new Error(`fleet registry ${echoArg(registryPath)} names no vaults (empty array)`);
   const ids = fleet.map((entry, i) => {
     const check = checkStrKey(entry?.contractId);
     if (!entry || typeof entry !== "object" || Array.isArray(entry)
         || check.error || check.kind !== "contract")
       throw new Error(
-        `fleet registry entry ${i + 1} in ${registryPath}: contractId ` +
+        `fleet registry entry ${i + 1} in ${echoArg(registryPath)}: contractId ` +
         `must be a valid C… StrKey` +
-        (entry?.contractId ? ` (got ${JSON.stringify(entry.contractId)})` : " (missing)"));
+        (entry?.contractId ? ` (got ${echoArg(JSON.stringify(entry.contractId))})` : " (missing)"));
     return entry.contractId;
   });
   return [...new Set(ids)];

@@ -21,7 +21,7 @@
 //   malformed value names its variable and never echoes the value.
 import { readFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { checkStrKey } from "./lint.js";
+import { checkStrKey, echoArg } from "./lint.js";
 
 const I128_MAX = 2n ** 127n - 1n;
 // Node timers overflow above 2^31-1 ms (warning + clamped to 1 ms),
@@ -50,7 +50,7 @@ function strictDecimal(name, raw, expectation) {
   if (!/^\d+$/.test(raw)) {
     throw new Error(
       `${name} must be a decimal integer ${expectation}, ` +
-      `got ${JSON.stringify(raw)}; unset it to use the default`);
+      `got ${echoArg(JSON.stringify(raw))}; unset it to use the default`);
   }
   return raw;
 }
@@ -66,7 +66,7 @@ export function envBigInt(name, defaultValue, { env = process.env, min = 1n, max
   if (value < min || value > max) {
     throw new Error(
       `${name} must be a decimal integer between ${min} and ${max}, ` +
-      `got ${JSON.stringify(raw)}; unset it to use the default`);
+      `got ${echoArg(JSON.stringify(raw))}; unset it to use the default`);
   }
   return value;
 }
@@ -82,7 +82,7 @@ export function envInt(name, defaultValue, { env = process.env, min = 1, max = M
   if (!Number.isSafeInteger(value) || value < min || value > max) {
     throw new Error(
       `${name} must be a decimal integer between ${min} and ${max}, ` +
-      `got ${JSON.stringify(raw)}; unset it to use the default`);
+      `got ${echoArg(JSON.stringify(raw))}; unset it to use the default`);
   }
   return value;
 }
