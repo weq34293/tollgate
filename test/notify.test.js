@@ -52,8 +52,8 @@ test("parseArgs: --once, env defaults, flags override, junk rejected", () => {
   assert.equal(o.vault, VAULT);
   assert.equal(o.webhookUrl, "https://example.test/hook");
   assert.match(o.statePath, /\.tollgate/); // default lives outside the repo
-  const o2 = parseArgs(["--vault", "CX", "--state", "/tmp/s.json", "--notify-history"], env);
-  assert.equal(o2.vault, "CX");
+  const o2 = parseArgs(["--vault", VAULT_B, "--state", "/tmp/s.json", "--notify-history"], env);
+  assert.equal(o2.vault, VAULT_B);
   assert.equal(o2.statePath, "/tmp/s.json");
   assert.equal(o2.notifyHistory, true);
   assert.equal(o2.once, false);

@@ -29,7 +29,7 @@ import {
   checkVaultTtl, maintainVaultTtl, ttlReportJson, validateTtlParams,
   DEFAULT_TTL_THRESHOLD_LEDGERS, DEFAULT_TTL_EXTEND_TO_LEDGERS,
 } from "./ttl.js";
-import { parseVaultList } from "./notify.js";
+import { assertVaultIds, parseVaultList } from "./notify.js";
 import { rpcFromEnv } from "./vault.js";
 import { checkStrKey, echoArg, termSafe } from "./lint.js";
 
@@ -42,7 +42,9 @@ Usage:
   node src/ttl-keeper.js                        keep the demo fleet
 
 Options:
-  --vault C…                  vault contract id (repeatable, comma-separable)
+  --vault C…                  vault contract id, checksum C… StrKey
+                              (repeatable, comma-separable; junk or a
+                              pasted secret seed refuses, never echoed)
   --check                     report only; no secret needed, nothing sent
   --threshold-ledgers N       extend when remaining TTL <= N (default ${DEFAULT_TTL_THRESHOLD_LEDGERS}, ~7 days)
   --extend-to-ledgers N       extend to at least N ledgers (default ${DEFAULT_TTL_EXTEND_TO_LEDGERS}, ~30 days)
@@ -118,6 +120,9 @@ export function parseArgs(argv, env = {}) {
       opts.extendToLedgers = ledgerArg("--extend-to-ledgers", next());
     } else throw new Error(`unknown argument: ${echoArg(a)} (see --help)`);
   }
+  // argv appends to the env list, so the final list is the whole
+  // config: a junk env id refuses even beside a good --vault.
+  assertVaultIds(opts.vaults, "--vault / TOLLGATE_VAULT entry");
   validateTtlParams(opts);
   return opts;
 }
@@ -169,6 +174,7 @@ export async function runKeeper({
   if (!vaults.length) {
     throw new Error("no vault: pass --vault <contractId> or set TOLLGATE_VAULT");
   }
+  assertVaultIds(vaults); // before any check/maintain or JSON line
   if (!check && !signerKeypair) {
     throw new Error(
       "maintain mode needs TOLLGATE_OWNER_SECRET (fee payer for " +

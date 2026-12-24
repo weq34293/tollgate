@@ -296,9 +296,9 @@ test("OwnerClient checkTtl/maintainTtl delegate with owner as fee payer", async 
 });
 
 test("ttl-keeper parseArgs: vaults, check, thresholds, loud errors", () => {
-  const o = parseArgs(["--check", "--vault", "CA,CB", "--vault=CC",
+  const o = parseArgs(["--check", "--vault", "CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG,CBGOAOMEJTL3VTGIY7QHDHHNH3JWLEQVWW4X5ZOIWVUVRYAVDQZCWPZ4", "--vault=CBBFWADGPG76PT6NTWJJ5ZRZK5Z2Q3DHQIASX6NAGBBK7FWBCPH2C7QT",
     "--threshold-ledgers", "100", "--extend-to-ledgers", "200"], {});
-  assert.deepEqual(o.vaults, ["CA", "CB", "CC"]);
+  assert.deepEqual(o.vaults, ["CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG", "CBGOAOMEJTL3VTGIY7QHDHHNH3JWLEQVWW4X5ZOIWVUVRYAVDQZCWPZ4", "CBBFWADGPG76PT6NTWJJ5ZRZK5Z2Q3DHQIASX6NAGBBK7FWBCPH2C7QT"]);
   assert.equal(o.check, true);
   assert.equal(o.thresholdLedgers, 100);
   assert.throws(() => parseArgs(["--bogus"], {}), /unknown argument/);
@@ -337,10 +337,10 @@ test("ttl-keeper parseArgs fails closed on missing/empty vault values", () => {
 test("ttl-keeper runKeeper isolates per-vault failures", async () => {
   const lines = [];
   const { healthy, results } = await runKeeper({
-    vaults: ["CA", "CB"], check: true,
+    vaults: ["CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG", "CBGOAOMEJTL3VTGIY7QHDHHNH3JWLEQVWW4X5ZOIWVUVRYAVDQZCWPZ4"], check: true,
     thresholdLedgers: 100, extendToLedgers: 200,
     checkImpl: async ({ contractId }) => {
-      if (contractId === "CA") throw new Error("rpc down");
+      if (contractId === "CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG") throw new Error("rpc down");
       return { contractId, entries: [], summary: { healthy: true } };
     },
     log: (l) => lines.push(JSON.parse(l)),
@@ -349,7 +349,7 @@ test("ttl-keeper runKeeper isolates per-vault failures", async () => {
   assert.deepEqual(results.map((r) => r.healthy), [false, true]);
   assert.equal(lines[0].type, "tollgate.ttl.error");
   await assert.rejects(() => runKeeper({
-    vaults: ["CA"], check: false, signerKeypair: null,
+    vaults: ["CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG"], check: false, signerKeypair: null,
     thresholdLedgers: 100, extendToLedgers: 200, log: () => {},
   }), /TOLLGATE_OWNER_SECRET/);
 });

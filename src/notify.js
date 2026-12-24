@@ -66,7 +66,7 @@ import { fileURLToPath } from "node:url";
 import { fetchVaultEvents } from "./indexer.js";
 import { getPending, fromStroops, rpcFromEnv } from "./vault.js";
 import { parseDemoJson, validateVaultDeployment } from "./demo-env.js";
-import { echoArg, termSafe } from "./lint.js";
+import { checkStrKey, echoArg, termSafe } from "./lint.js";
 
 export const DEFAULT_INTERVAL_SEC = 15;
 /** Re-notify a pending request this many ledgers before it expires
@@ -81,6 +81,30 @@ export const WEBHOOK_FORMATS = ["slack", "discord", "json"];
 export function parseVaultList(value) {
   if (!value) return [];
   return String(value).split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+/** Every named vault must be a checksum C… contract StrKey — the
+ *  same shape the fleet registry already requires. Anything else
+ *  used to be accepted as an id (2026-12-24 probe): an S… secret
+ *  seed pasted as --vault was persisted as the notify state-file
+ *  key and rode log lines, the notification message, the
+ *  copy-paste approve command and the webhook payload; a
+ *  checksum-typo id silently watched an empty event filter and
+ *  seeded healthy while the real vault went unannounced;
+ *  "__proto__" never persisted dedupe state; control/bidi and
+ *  multi-KB ids rode JSON lines/state keys and shell metacharacters
+ *  landed in the approve hint. Refuse named at the boundary, and
+ *  never echo the value — it may be the secret seed itself. */
+export function assertVaultIds(ids, label = "vault id") {
+  for (const id of ids) {
+    const check = checkStrKey(id);
+    if (check.error || check.kind !== "contract") {
+      throw new Error(
+        `${label} must be a valid C… contract id (checksum StrKey); ` +
+        `value not echoed in case a secret seed was pasted`);
+    }
+  }
+  return ids;
 }
 
 // ---- webhook routing --------------------------------------------------
@@ -292,6 +316,9 @@ export function parseArgs(argv, env = process.env) {
     else throw new Error(`unknown argument: ${echoArg(a)} (try --help)`);
   }
   opts.vaults = [...new Set(opts.vaults)]; // dedupe, keep order
+  // Final list only: a first --vault replaces the env list wholesale,
+  // so an explicitly overridden junk env value is not consulted.
+  assertVaultIds(opts.vaults, "--vault / TOLLGATE_VAULT entry");
   opts.vault = opts.vaults[0] ?? null;
   // A dedicated route for a vault that is not being watched is a
   // config error, never a silent no-op. When no vault is named here
@@ -327,7 +354,10 @@ Env: TOLLGATE_VAULT (comma-separated for several vaults),
      TOLLGATE_RPC_URL (own Soroban RPC provider, https; http only
      loopback — unset reads the public testnet endpoint; junk
      refuses startup named, value never echoed). Without --vault,
-     the vault in demo/approval-deployment.json is watched. Several
+     the vault in demo/approval-deployment.json is watched. Vault
+     ids must be checksum C… contract ids; anything else (a typo, an
+     account id, a pasted secret seed) refuses at startup, value
+     never echoed. Several
      vaults are polled concurrently in one process, each with its own
      dedupe state; one vault's RPC failure does not block or delay
      the others. A vault with a dedicated webhook posts there; the
@@ -868,6 +898,7 @@ export async function runOnce({
   if (list.length === 0) {
     throw new Error("no vault: pass --vault <contractId> or set TOLLGATE_VAULT");
   }
+  assertVaultIds(list); // before any fetch or state write
   if (!statePath) throw new Error("no state path");
   if (webhookUrl) assertWebhookUrl(webhookUrl, "webhookUrl");
   const routes = normalizeWebhookByVault(webhookByVault, list);
