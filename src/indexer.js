@@ -990,45 +990,204 @@ export async function fetchVaultState({ contractId, agent, rpcImpl = rpc }) {
     pending, pendingError };
 }
 
-/** Pure aggregation: one screen of fleet truth from indexed records. */
+/** Pure aggregation: one screen of fleet truth from indexed records.
+ *
+ *  Direct-feed boundary, same discipline as indexFleet's registry:
+ *  the fields read here are snapshotted + validated before any
+ *  vault is mutated, because hand-built vaults used to ride on
+ *  faith — a seed/credentialed-URL/ANSI/bidi/huge asset minted
+ *  that spentByAsset bucket, a string spend amount concatenated
+ *  into the totals (a seed amount rode whole), negative/past-i128
+ *  amounts summed, unknown event kinds vanished, a string pending
+ *  queue counted its characters, revoked:"false" counted revoked,
+ *  coverage complete:"yes" (or missing coverage) read complete,
+ *  duplicate contractId/name double-counted, malformed containers
+ *  crashed unnamed and throwing getters threw the seed itself
+ *  (2026-12-25 probe). Asset labels ride echoArg, spend amounts
+ *  the decoded-event amount shape, identity checkStrKey when
+ *  present; refusals name the vault without echoing values, and
+ *  honest vaults aggregate byte-identical. */
 export function summarizeFleet(vaults) {
+  if (!Array.isArray(vaults))
+    throw new Error("summarizeFleet: vaults must be an array");
+  const seenVaults = new Set(), seenIds = new Set(), seenNames = new Set();
+  const snapshot = (v, i) => {
+    const where = `summarizeFleet: vault ${i + 1}`;
+    try {
+      if (!v || typeof v !== "object" || Array.isArray(v))
+        throw new Error(
+          `${where} must be an object {events, denials, state, asset?}`);
+      if (seenVaults.has(v))
+        throw new Error(`${where} is a duplicate vault object`);
+      seenVaults.add(v);
+      // Derived fields are written back onto the vault; a frozen
+      // vault (or read-only derived field) refuses here, before
+      // any vault is mutated, not unnamed mid-aggregation.
+      for (const f of ["spentTotal", "spendCount", "denialCount",
+          "ownerActionCount", "approvalCounts", "pendingCount",
+          "budgetRemaining"]) {
+        const d = Object.getOwnPropertyDescriptor(v, f);
+        if (d ? (!d.writable && !d.set) : !Object.isExtensible(v))
+          throw new Error(
+            `${where} is not extensible for derived field ${f}`);
+      }
+      // Identity is optional in hand-built records (indexFleet
+      // always sets both) but validated + deduplicated when
+      // present, same shapes as the registry boundary.
+      const { name, contractId } = v;
+      if (name != null) {
+        if (typeof name !== "string" || !name.trim())
+          throw new Error(`${where}: name must be a non-empty string`);
+        const key = echoArg(name.trim());
+        if (seenNames.has(key))
+          throw new Error("summarizeFleet: duplicate vault name "
+            + echoArg(JSON.stringify(key)));
+        seenNames.add(key);
+      }
+      if (contractId != null) {
+        const check = checkStrKey(contractId);
+        if (check.error || check.kind !== "contract")
+          throw new Error(`${where}: contractId must be a valid C… `
+            + "StrKey (value not echoed)");
+        if (seenIds.has(contractId))
+          throw new Error(
+            `summarizeFleet: duplicate contractId ${contractId}`);
+        seenIds.add(contractId);
+      }
+      // Asset is an operator label: only a non-blank string names
+      // a bucket (anything else is unlabeled = "unknown"), through
+      // echoArg so a seed/URL/ANSI label never mints its own
+      // bucket; honest short labels byte-identical.
+      const asset = echoArg(typeof v.asset === "string" && v.asset.trim()
+        ? v.asset.trim() : "unknown");
+      if (!Array.isArray(v.events))
+        throw new Error(`${where}: events must be an array`);
+      const events = Array.from(v.events, (e, j) => {
+        if (!e || typeof e !== "object" || Array.isArray(e))
+          throw new Error(`${where}: event ${j + 1} must be an object`);
+        const { kind, action, amount } = e;
+        if (!["spend", "revoked", "owner", "approval"].includes(kind))
+          throw new Error(
+            `${where}: event ${j + 1} kind is not a decoded event kind`);
+        if (kind === "approval" && !APPROVAL_EVENTS.has(action))
+          throw new Error(
+            `${where}: event ${j + 1} approval action is unknown`);
+        if (kind === "owner" && action != null
+            && !OWNER_EVENTS.has(action))
+          throw new Error(
+            `${where}: event ${j + 1} owner action is unknown`);
+        if (kind === "spend" || (kind === "approval" && amount !== undefined)) {
+          try { amountField(amount, "spend amount"); } catch {
+            throw new Error(`${where}: event ${j + 1} amount must be `
+              + "a non-negative i128 bigint (value not echoed)");
+          }
+        }
+        return { kind, action, amount };
+      });
+      if (!Array.isArray(v.denials))
+        throw new Error(`${where}: denials must be an array`);
+      const denials = Array.from(v.denials, (d, j) => {
+        if (!d || typeof d !== "object" || Array.isArray(d))
+          throw new Error(`${where}: denial ${j + 1} must be an object`);
+        const { via } = d;
+        if (via != null && (typeof via !== "string" || !via))
+          throw new Error(
+            `${where}: denial ${j + 1} via must be a method name`);
+        return { via };
+      });
+      // Missing coverage is unknown completeness, never complete;
+      // present coverage must carry a boolean verdict.
+      const coverage = v.denialsCoverage;
+      let denialsIncomplete;
+      if (coverage == null) denialsIncomplete = true;
+      else if (typeof coverage !== "object" || Array.isArray(coverage)
+          || typeof coverage.complete !== "boolean")
+        throw new Error(
+          `${where}: denialsCoverage.complete must be a boolean`);
+      else denialsIncomplete = !coverage.complete;
+      const state = v.state;
+      let stateRec = null;
+      if (state != null) {
+        if (typeof state !== "object" || Array.isArray(state))
+          throw new Error(`${where}: state must be an object or null`);
+        const { policy, window, pending, pendingError,
+          merchantCapsError } = state;
+        if (!policy || typeof policy !== "object" || Array.isArray(policy)
+            || !window || typeof window !== "object"
+            || Array.isArray(window))
+          throw new Error(
+            `${where}: state.policy and state.window must be objects`);
+        const { revoked } = policy;
+        if (revoked !== undefined && typeof revoked !== "boolean")
+          throw new Error(`${where}: state.policy.revoked must be a boolean`);
+        let pendingCount = 0;
+        if (pending !== undefined) {
+          if (!Array.isArray(pending))
+            throw new Error(`${where}: state.pending must be an array`);
+          pendingCount = Array.from(pending, (entry, j) => {
+            if (!entry || typeof entry !== "object" || Array.isArray(entry))
+              throw new Error(
+                `${where}: state.pending ${j + 1} must be an object`);
+            return entry;
+          }).length;
+        }
+        for (const [field, value] of [["pendingError", pendingError],
+            ["merchantCapsError", merchantCapsError]])
+          if (value != null
+              && (typeof value !== "string" || !value))
+            throw new Error(
+              `${where}: state.${field} must be null or an error string`);
+        // Strict amounts even for hand-built state: a hex/bool
+        // limit or spent is budget-unknown (null, dashboard
+        // malformed), never minted by bare BigInt() reinterpretation.
+        let budgetRemaining = null;
+        try {
+          budgetRemaining =
+            decodeSimAmount(policy.window_limit, "window limit")
+            - decodeSimAmount(
+              window.effective_spent ?? window.spent, "effective spent");
+        } catch { budgetRemaining = null; }
+        stateRec = { pendingCount, budgetRemaining,
+          revoked: revoked === true,
+          pendingUnavailable: pendingError != null,
+          merchantCapsUnavailable: merchantCapsError != null };
+      }
+      return { v, asset, events, denials, denialsIncomplete, stateRec };
+    } catch (e) {
+      if (e.message?.startsWith("summarizeFleet")) throw e;
+      throw new Error(
+        `${where} could not be read (${sanitizeErrorText(e)})`);
+    }
+  };
+  let records;
+  try {
+    records = Array.from(vaults, snapshot);
+  } catch (e) {
+    if (e.message?.startsWith("summarizeFleet")) throw e;
+    throw new Error(
+      `summarizeFleet: vaults could not be read (${sanitizeErrorText(e)})`);
+  }
   // Spent is per-asset, never one cross-asset sum: XLM stroops +
   // USDC stroops is a number in no currency (report.js states the
-  // same principle for the audit export). Unlabeled vaults bucket
-  // under "unknown", never merged into a named asset.
+  // same principle for the audit export). The bucket map is
+  // prototype-safe — a plain object swallowed the total for asset
+  // "__proto__" entirely.
   const spentByAsset = new Map();
-  const totals = { agents: vaults.length, spentByAsset: {}, spends: 0, denials: 0, adminDenials: 0, revoked: 0, ownerActions: 0, approvalsRequested: 0, approvalsApproved: 0, approvalsRejected: 0, pending: 0, stateUnavailable: 0, denialsIncomplete: 0, pendingUnavailable: 0, merchantCapsUnavailable: 0 };
-  for (const v of vaults) {
-    v.spentTotal = v.events.filter((e) => e.kind === "spend")
+  const totals = { agents: records.length, spentByAsset: {}, spends: 0, denials: 0, adminDenials: 0, revoked: 0, ownerActions: 0, approvalsRequested: 0, approvalsApproved: 0, approvalsRejected: 0, pending: 0, stateUnavailable: 0, denialsIncomplete: 0, pendingUnavailable: 0, merchantCapsUnavailable: 0 };
+  for (const { v, asset, events, denials, denialsIncomplete, stateRec }
+      of records) {
+    v.spentTotal = events.filter((e) => e.kind === "spend")
       .reduce((s, e) => s + e.amount, 0n);
-    v.spendCount = v.events.filter((e) => e.kind === "spend").length;
-    v.denialCount = v.denials.length;
-    v.ownerActionCount = v.events.filter((e) => e.kind === "owner").length;
+    v.spendCount = events.filter((e) => e.kind === "spend").length;
+    v.denialCount = denials.length;
+    v.ownerActionCount = events.filter((e) => e.kind === "owner").length;
     v.approvalCounts = {
-      requested: v.events.filter((e) => e.kind === "approval" && e.action === "requested").length,
-      approved: v.events.filter((e) => e.kind === "approval" && e.action === "approved").length,
-      rejected: v.events.filter((e) => e.kind === "approval" && e.action === "rejected").length,
+      requested: events.filter((e) => e.kind === "approval" && e.action === "requested").length,
+      approved: events.filter((e) => e.kind === "approval" && e.action === "approved").length,
+      rejected: events.filter((e) => e.kind === "approval" && e.action === "rejected").length,
     };
-    v.pendingCount = v.state?.pending?.length ?? 0;
-    // Strict amounts even for hand-built state: a hex/bool limit
-    // or spent is budget-unknown (null, dashboard malformed),
-    // never a budget minted by bare BigInt() reinterpretation.
-    v.budgetRemaining = null;
-    if (v.state) {
-      try {
-        v.budgetRemaining =
-          decodeSimAmount(v.state.policy.window_limit, "window limit")
-          - decodeSimAmount(
-            v.state.window.effective_spent ?? v.state.window.spent,
-            "effective spent");
-      } catch { v.budgetRemaining = null; }
-    }
-    // Asset is an operator label: only a non-blank string names a
-    // bucket (anything else is unlabeled = "unknown"), and the
-    // bucket map is prototype-safe — a plain object swallowed the
-    // total for asset "__proto__" entirely.
-    const asset = typeof v.asset === "string" && v.asset.trim()
-      ? v.asset.trim() : "unknown";
+    v.pendingCount = stateRec?.pendingCount ?? 0;
+    v.budgetRemaining = stateRec?.budgetRemaining ?? null;
     spentByAsset.set(asset, (spentByAsset.get(asset) ?? 0n) + v.spentTotal);
     totals.spends += v.spendCount;
     totals.denials += v.denialCount;
@@ -1036,7 +1195,7 @@ export function summarizeFleet(vaults) {
     // path) but are not agent spends stopped by the brakes;
     // count them apart so the fleet header cannot inflate the
     // brake metric with the owner's own failed pause.
-    totals.adminDenials += v.denials
+    totals.adminDenials += denials
       .filter((d) => OWNER_ADMIN_METHODS.has(d.via)).length;
     totals.ownerActions += v.ownerActionCount;
     totals.approvalsRequested += v.approvalCounts.requested;
@@ -1046,14 +1205,15 @@ export function summarizeFleet(vaults) {
     // Partial-failure accounting: a vault whose state or denial
     // history could not be fully read makes the fleet totals lower
     // bounds, and the totals must say so (see indexFleet coverage).
-    if (!v.state) totals.stateUnavailable += 1;
+    if (!stateRec) totals.stateUnavailable += 1;
     // Optional-read gaps inside an otherwise-live state (approval
     // queue / merchant caps unreadable, not legacy-absent) make the
     // pending and sub-budget totals lower bounds the same way.
-    if (v.state?.pendingError) totals.pendingUnavailable += 1;
-    if (v.state?.merchantCapsError) totals.merchantCapsUnavailable += 1;
-    if (v.denialsCoverage && !v.denialsCoverage.complete) totals.denialsIncomplete += 1;
-    if (v.state?.policy.revoked) totals.revoked += 1;
+    if (stateRec?.pendingUnavailable) totals.pendingUnavailable += 1;
+    if (stateRec?.merchantCapsUnavailable)
+      totals.merchantCapsUnavailable += 1;
+    if (denialsIncomplete) totals.denialsIncomplete += 1;
+    if (stateRec?.revoked) totals.revoked += 1;
   }
   totals.spentByAsset = Object.fromEntries(spentByAsset);
   return totals;

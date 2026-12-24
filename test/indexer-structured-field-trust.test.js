@@ -169,8 +169,11 @@ test("fetchDenials refuses malformed hash/ledger/at/errorCode", async () => {
 // and a non-string asset bucketed under its toString. Totals must
 // survive any label; unlabelled/non-string buckets as "unknown".
 test("summarizeFleet asset buckets survive hostile labels", () => {
+  // Unique names, no contractId: duplicate identity now refuses
+  // at the summarizeFleet boundary (identity is not this test's
+  // subject — the asset bucket is).
   const vault = (asset, amount) => ({
-    name: "v", contractId: VAULT, asset, state: null, denials: [],
+    name: `v-${amount}`, asset, state: null, denials: [],
     events: [{ kind: "spend", amount }],
   });
   const t = summarizeFleet([vault("__proto__", 5n), vault("constructor", 7n),

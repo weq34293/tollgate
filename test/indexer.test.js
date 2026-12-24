@@ -646,8 +646,10 @@ test("summarizeFleet never sums spent across assets", () => {
   // into one number"); the indexer totals violated it: a mixed
   // fleet's totals.spent added XLM stroops to USDC stroops, a
   // number in no currency, exported via indexFleet and /api/fleet.
+  // Unique vault names (duplicate identity refuses at the
+  // summarizeFleet boundary); the asset label is the subject.
   const mk = (asset, amounts) => ({
-    name: asset ?? "unlabeled", asset,
+    name: `${asset ?? "unlabeled"}-${amounts[0]}`, asset,
     events: amounts.map((amount) => ({ kind: "spend", amount })),
     denials: [], state: null,
   });
