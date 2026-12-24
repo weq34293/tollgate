@@ -28,7 +28,7 @@ test("verify-live native: only NOT_FOUND SKIPs as beyond RPC retention", () => {
 test("verify-live native: getTransaction failure FAILs named, later checks still run", () => {
   assert.match(src, /catch \(e\) \{[^}]*expect\(`native x402 \$\{step\.label\} code re-decode runnable`, false/s);
   // The FAIL names the underlying error, not a bare label.
-  assert.match(src, /code re-decode runnable`, false,\s*\n?\s*e\?\.message \?\? String\(e\)\)/);
+  assert.match(src, /code re-decode runnable`, false,\s*\n?\s*sanitizeErrorText\(e\)\)/);
 });
 
 test("verify-live native: unknown getTransaction status FAILs, never PASSes on diagnostics", () => {

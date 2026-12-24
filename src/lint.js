@@ -108,8 +108,10 @@ export function checkStrKey(value) {
 // turn a fail-closed lint error into an uncaught exception for
 // JS-API callers (JSON inputs cannot carry those, direct calls can).
 export const showValue = (v) => {
-  try { return JSON.stringify(v) ?? String(v); }
-  catch { return String(v); }
+  // sanitizeErrorText (below): a seed pasted as a numeric/bool field
+  // value rode this echo whole into findings/diff errors.
+  try { return sanitizeErrorText(termSafe(JSON.stringify(v) ?? String(v))); }
+  catch { return sanitizeErrorText(termSafe(String(v))); }
 };
 
 // Render a policy-derived string (unknown field name, merchantCaps
@@ -157,7 +159,12 @@ export const echoArg = (v) => {
 // non-Error throw (null, a null-prototype object, a throwing
 // message getter) names "unknown error" instead of crashing the
 // surface it was meant to label — a null-prototype RPC throw used
-// to mask TX_UNCONFIRMED and lose the tx hash.
+// to mask TX_UNCONFIRMED and lose the tx hash. The StrKey shape
+// also covers an exactly-32-char token: amount.js showAmount
+// truncates a seed pasted as an amount to its first 32 chars, and
+// that prefix rode every simulate/intent/lint/diff wrapper
+// (2026-12-24 probe). Bounded both sides so an honest G... address
+// (an S/C inside its 56 chars) is never half-redacted.
 export const sanitizeErrorText = (e) => {
   let text;
   try { text = String(e?.message ?? e); }
@@ -167,7 +174,7 @@ export const sanitizeErrorText = (e) => {
     .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/g, " ")
     .replace(/https?:\/\/\S+/gi, "[url]")
     .replace(/\/\/[^\s/@]+:[^\s/@]+@\S+/g, "[url]")
-    .replace(/[SC][A-Z2-7]{55}/g, "[strkey]")
+    .replace(/[SC][A-Z2-7]{55}|(?<![A-Z2-7])[SC][A-Z2-7]{31}(?![A-Z2-7])/g, "[strkey]")
     .slice(0, 200);
 };
 
@@ -259,7 +266,7 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
       return v;
     } catch (e) {
       add("error", "AMOUNT_NOT_IN_STROOPS", field,
-        `${field}: ${e.message}`, `set ${field} to an XLM decimal (max 7 decimals)`, 10);
+        `${field}: ${sanitizeErrorText(e)}`, `set ${field} to an XLM decimal (max 7 decimals)`, 10);
       return null;
     }
   };
@@ -347,7 +354,7 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
     for (const a of unique)
       if (selfDealing.has(a))
         add("error", "ALLOWLIST_SELF_DEALING", "allowlist",
-          `allowlist contains ${a}, which is the owner/agent/vault/token; set_allowlist rejects the whole list`,
+          `allowlist contains ${sanitizeErrorText(termSafe(a))}, which is the owner/agent/vault/token; set_allowlist rejects the whole list`,
           "remove self-dealing entries from the allowlist", 13);
     if (unique.length === 0)
       add("warning", "ALLOWLIST_EMPTY", "allowlist",
@@ -366,13 +373,13 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
       "pass merchantCaps as an object {address: capXlm}", 10);
   } else {
     for (const [merchant, capXlm] of Object.entries(caps)) {
-      checkAddress(`merchantCaps.${merchant}`, merchant,
+      checkAddress(`merchantCaps.${sanitizeErrorText(termSafe(merchant))}`, merchant,
         ["account", "contract"], "account (G...) or contract (C...) merchant");
       let v;
       try { v = parseStroops(capXlm); }
       catch (e) {
-        add("error", "AMOUNT_NOT_IN_STROOPS", `merchantCaps.${merchant}`,
-          `merchantCaps.${merchant}: ${e.message}`,
+        add("error", "AMOUNT_NOT_IN_STROOPS", `merchantCaps.${sanitizeErrorText(termSafe(merchant))}`,
+          `merchantCaps.${sanitizeErrorText(termSafe(merchant))}: ${sanitizeErrorText(e)}`,
           "set the merchant cap to an XLM decimal (max 7 decimals)", 10);
         continue;
       }
@@ -380,27 +387,27 @@ export function lintPolicy(policy, { currentLedger = null } = {}) {
       // on the scalar fields: past it the cap can never be deployed,
       // so it is an error, not a dead-cap warning.
       if (v > I128_MAX) {
-        add("error", "AMOUNT_NOT_IN_STROOPS", `merchantCaps.${merchant}`,
-          `merchantCaps.${merchant}: outside i128 range`,
+        add("error", "AMOUNT_NOT_IN_STROOPS", `merchantCaps.${sanitizeErrorText(termSafe(merchant))}`,
+          `merchantCaps.${sanitizeErrorText(termSafe(merchant))}: outside i128 range`,
           "set the merchant cap to an XLM decimal (max 7 decimals)", 10);
         continue;
       }
       if (v > 0n) parsedCaps.set(merchant, v);
       if (selfDealing.has(merchant))
-        add("error", "MERCHANT_CAP_SELF_DEALING", `merchantCaps.${merchant}`,
-          `cap set on ${merchant}, which is the owner/agent/vault/token; set_merchant_cap rejects it`,
+        add("error", "MERCHANT_CAP_SELF_DEALING", `merchantCaps.${sanitizeErrorText(termSafe(merchant))}`,
+          `cap set on ${sanitizeErrorText(termSafe(merchant))}, which is the owner/agent/vault/token; set_merchant_cap rejects it`,
           "only cap independent merchants", 13);
       else if (v < 0n)
-        add("error", "MERCHANT_CAP_NEGATIVE", `merchantCaps.${merchant}`,
+        add("error", "MERCHANT_CAP_NEGATIVE", `merchantCaps.${sanitizeErrorText(termSafe(merchant))}`,
           `merchant cap is ${fmtStroops(v)} XLM; negative caps are rejected (0 clears the cap)`,
           "set the merchant cap >= 0 (0 = no sub-budget)", 10);
       else if (v > 0n && limit != null && v >= limit)
-        add("warning", "MERCHANT_CAP_DEAD", `merchantCaps.${merchant}`,
+        add("warning", "MERCHANT_CAP_DEAD", `merchantCaps.${sanitizeErrorText(termSafe(merchant))}`,
           `merchant cap ${fmtStroops(v)} >= windowLimit ${fmtStroops(limit)} XLM: the global window check (#7) always fires before the sub-budget (#14), so this cap never binds`,
           "lower the merchant cap below windowLimit for it to bind");
       else if (v > 0n && !allowlist.includes(merchant))
-        add("warning", "MERCHANT_CAP_NOT_ALLOWLISTED", `merchantCaps.${merchant}`,
-          `cap pre-configured for ${merchant}, which is not allowlisted: legal, but dormant — and a set_allowlist replacement that drops a merchant clears its cap`,
+        add("warning", "MERCHANT_CAP_NOT_ALLOWLISTED", `merchantCaps.${sanitizeErrorText(termSafe(merchant))}`,
+          `cap pre-configured for ${sanitizeErrorText(termSafe(merchant))}, which is not allowlisted: legal, but dormant — and a set_allowlist replacement that drops a merchant clears its cap`,
           "allowlist the merchant, or expect the cap to sit unused");
     }
   }
@@ -554,10 +561,12 @@ export async function main(argv = process.argv.slice(2)) {
     raw = args.file && args.file !== "-"
       ? readFileSync(args.file, "utf8")
       : readFileSync(0, "utf8");
-  } catch (e) { throw new Error(termSafe(e.message)); }
+  } catch (e) { throw new Error(sanitizeErrorText(termSafe(e.message))); }
   let policy;
   try { policy = JSON.parse(raw); }
-  catch (e) { throw new Error(`policy JSON does not parse: ${termSafe(e.message)}`); }
+  // No V8 detail: its excerpt echoes the file's first bytes (a seed
+  // prefix rode it); named refusal only, as mcp intent policy.
+  catch { throw new Error("policy JSON does not parse"); }
   const r = lintPolicy(policy, { currentLedger: args.currentLedger });
   if (args.json) {
     console.log(JSON.stringify(r, null, 2));
@@ -575,4 +584,4 @@ export async function main(argv = process.argv.slice(2)) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href)
-  main().catch((e) => { console.error(e.message); process.exit(2); });
+  main().catch((e) => { console.error(sanitizeErrorText(e)); process.exit(2); });

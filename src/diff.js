@@ -35,7 +35,8 @@
 // instead of throwing or, worse, reporting a clean diff.
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { lintPolicy, parseStroops, fmtStroops, showValue, termSafe, echoArg }
+import { lintPolicy, parseStroops, fmtStroops, showValue, termSafe, echoArg,
+  sanitizeErrorText }
   from "./lint.js";
 
 const KNOWN = new Set(["perTxCap", "windowLimit", "windowLedgers",
@@ -60,7 +61,7 @@ function normalize(policy, side, errors) {
       return required ? null : 0n;
     }
     try { return parseStroops(policy[field]); }
-    catch (e) { errors.push(`${side}.${field}: ${e.message}`); return null; }
+    catch (e) { errors.push(`${side}.${field}: ${sanitizeErrorText(e)}`); return null; }
   };
   const u32 = (field, required) => {
     const v = policy[field];
@@ -85,7 +86,7 @@ function normalize(policy, side, errors) {
   if (typeof caps === "object" && !Array.isArray(caps))
     for (const [addr, v] of Object.entries(caps)) {
       try { merchantCaps.set(addr, parseStroops(v)); }
-      catch (e) { errors.push(`${side}.merchantCaps.${addr}: ${e.message}`); }
+      catch (e) { errors.push(`${side}.merchantCaps.${sanitizeErrorText(termSafe(addr))}: ${sanitizeErrorText(e)}`); }
     }
   // Kill-switch state: absent means false (simulate semantics), but a
   // present non-boolean ("false" is truthy) must fail closed, never
@@ -166,8 +167,10 @@ export function diffPolicies(oldPolicy, newPolicy) {
   // so CLI lines and the verdict summary (which embeds the worst
   // detail) cannot carry forged lines or ANSI/CR overwrites.
   const add = (field, direction, detail, score = 0, extra = {}) =>
-    changes.push({ field: termSafe(field), direction,
-      detail: termSafe(detail),
+    // termSafe first (visible escapes), then the shared redaction:
+      // a seed owner/merchant/unknown-field name rode detail whole.
+    changes.push({ field: sanitizeErrorText(termSafe(field)), direction,
+      detail: sanitizeErrorText(termSafe(detail)),
       ...(direction === "weakening" ? { score: Math.round(score) } : {}),
       ...extra });
 
@@ -434,8 +437,12 @@ export async function main(argv = process.argv.slice(2)) {
   }
   const args = parseDiffArgs(argv);
   const read = (f) => {
-    try { return JSON.parse(readFileSync(f, "utf8")); }
-    catch (e) { throw new Error(termSafe(`${f}: ${e.message}`)); }
+    let raw;
+    try { raw = readFileSync(f, "utf8"); }
+    catch (e) { throw new Error(sanitizeErrorText(termSafe(`${f}: ${e.message}`))); }
+    // No V8 detail: its excerpt echoes the file's first bytes.
+    try { return JSON.parse(raw); }
+    catch { throw new Error(`${sanitizeErrorText(f)}: policy JSON does not parse`); }
   };
   const r = diffPolicies(read(args.oldFile), read(args.newFile));
   if (args.json) {
@@ -456,4 +463,4 @@ export async function main(argv = process.argv.slice(2)) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href)
-  main().catch((e) => { console.error(e.message); process.exit(2); });
+  main().catch((e) => { console.error(sanitizeErrorText(e)); process.exit(2); });

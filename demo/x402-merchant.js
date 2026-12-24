@@ -22,6 +22,7 @@ import { VaultClient, rpcFromEnv, explorerTx, horizonFromEnv } from "../src/vaul
 import { selectQuote } from "../examples/buyer-quickstart.js";
 import { guardNoArgs } from "../src/no-args.js";
 import { needSecret, parseDemoJson, validateVaultDeployment } from "../src/demo-env.js";
+import { sanitizeErrorText } from "../src/lint.js";
 
 guardNoArgs("usage: node demo/x402-merchant.js  (no arguments; env: TOLLGATE_AGENT_SECRET, optional TOLLGATE_RPC_URL/TOLLGATE_HORIZON_URL own RPC/Horizon providers — running it pays 0.25 XLM testnet from the vault)");
 
@@ -108,7 +109,7 @@ const server = createServer(async (req, res) => {
   redeemedTx.add(txHash);
   quoteBalance = null; // quote consumed; next purchase needs a fresh 402
   return send(200, { data: "premium agent dataset", paidTx: txHash, explorer: explorerTx(txHash) });
-  } catch (e) { return send(502, { error: `merchant verification failed: ${e.message}` }); }
+  } catch (e) { return send(502, { error: `merchant verification failed: ${sanitizeErrorText(e)}` }); }
 });
 // Loopback only (as buyer-quickstart): listen(0) alone binds
 // every interface, exposing the payment endpoint to the LAN
@@ -153,7 +154,7 @@ try {
   if (res.status !== 200 || body?.paidTx !== pay.hash)
     deliveryError = `merchant answered ${res.status} ${JSON.stringify(body)}`;
   else delivered = body;
-} catch (e) { deliveryError = `retry fetch failed: ${e.cause?.message ?? e.message}`; }
+} catch (e) { deliveryError = `retry fetch failed: ${sanitizeErrorText(e.cause ?? e)}`; }
 if (!delivered) {
   console.log(`   PAID_UNDELIVERED: paid ${quote.amount} ${quote.asset} ` +
     `tx ${pay.hash} (${explorerTx(pay.hash)}) but delivery unconfirmed: ` +

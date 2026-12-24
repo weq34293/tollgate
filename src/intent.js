@@ -40,6 +40,7 @@
 // instead of being silently ignored.
 
 import { parseStroops } from "./amount.js";
+import { sanitizeErrorText, termSafe } from "./lint.js";
 
 const POLICY_FIELDS = new Set(["merchants", "requireIntent"]);
 const MERCHANT_FIELDS = new Set(["category", "maxAmount", "hosts"]);
@@ -50,7 +51,7 @@ function rejectUnknown(obj, allowed, path) {
   for (const key of Object.keys(obj))
     if (!allowed.has(key))
       throw new Error(
-        `${path}.${key} is not a known field (known: ` +
+        `${path}.${sanitizeErrorText(termSafe(key))} is not a known field (known: ` +
         `${[...allowed].join(", ")}) — refusing to ignore it`);
 }
 
@@ -80,7 +81,7 @@ function normDeclaredHost(h, path) {
   const hostname = url?.hostname.replace(/\.$/, "") ?? "";
   if (!url || url.username || url.password ||
       !HOST_LABELS.test(hostname))
-    throw new Error(`${path} entry ${JSON.stringify(h)} ` +
+    throw new Error(`${path} entry ${sanitizeErrorText(termSafe(JSON.stringify(h)))} ` +
       "is not a bare hostname (no scheme, path, or credentials; " +
       "an explicit :port is allowed and binds exactly)");
   return url.port ? `${hostname}:${url.port}` : hostname;
@@ -108,10 +109,10 @@ function normalizePolicy(policy) {
     // that denies every payment as undeclared.
     if (addr === "" || addr !== addr.trim())
       throw new Error(
-        `intentPolicy.merchants key ${JSON.stringify(addr)} is ` +
+        `intentPolicy.merchants key ${sanitizeErrorText(termSafe(JSON.stringify(addr)))} is ` +
         "empty or whitespace-padded and can never match a " +
         "payment merchant — refusing a dead guard");
-    const path = `intentPolicy.merchants.${addr}`;
+    const path = `intentPolicy.merchants.${sanitizeErrorText(termSafe(addr))}`;
     if (!decl || typeof decl !== "object" || Array.isArray(decl))
       throw new Error(`${path} must be an object {category, ...}`);
     rejectUnknown(decl, MERCHANT_FIELDS, path);
@@ -120,7 +121,7 @@ function normalizePolicy(policy) {
     if (decl.maxAmount != null) {
       try { maxStroops = parseStroops(decl.maxAmount); }
       catch (e) {
-        throw new Error(`${path}.maxAmount: ${e.message}`);
+        throw new Error(`${path}.maxAmount: ${sanitizeErrorText(e)}`);
       }
       if (maxStroops <= 0n)
         throw new Error(`${path}.maxAmount must be positive`);
@@ -187,7 +188,7 @@ export function checkIntent(intentPolicy, payment) {
   }
   if (stroops === null || stroops <= 0n)
     return deny("INTENT_AMOUNT_INVALID",
-      `amount ${JSON.stringify(amount ?? String(amountStroops))} ` +
+      `amount ${sanitizeErrorText(termSafe(JSON.stringify(amount ?? String(amountStroops))))} ` +
       "is not a positive stroop-exact amount",
       "declare the exact positive amount from the merchant quote");
 
@@ -195,16 +196,16 @@ export function checkIntent(intentPolicy, payment) {
   if (!decl) {
     if (!policy.requireIntent) return { ok: true };
     return deny("INTENT_UNDECLARED_MERCHANT",
-      `no purpose declared for merchant ${to}`,
+      `no purpose declared for merchant ${sanitizeErrorText(termSafe(to))}`,
       "ask the owner to declare what this merchant is for " +
       "(category, hosts, ceiling) before paying it");
   }
   if (intent == null) {
     if (!policy.requireIntent) return { ok: true };
     return deny("INTENT_MISSING",
-      `payment to ${to} declares no intent; the owner funded it ` +
+      `payment to ${sanitizeErrorText(termSafe(to))} declares no intent; the owner funded it ` +
       `for "${decl.category}"`,
-      `declare intent {category: "${decl.category}", resourceUrl} ` +
+      `declare intent {category: "${sanitizeErrorText(termSafe(decl.category))}", resourceUrl} ` +
       "so the payment can be bound to its declared purpose");
   }
   if (typeof intent !== "object" || Array.isArray(intent))
@@ -223,15 +224,15 @@ export function checkIntent(intentPolicy, payment) {
   }
   if (category !== decl.category)
     return deny("INTENT_CATEGORY_MISMATCH",
-      `intent category "${category}" does not match the purpose ` +
-      `the owner declared for ${to}: "${decl.category}"`,
-      `only pay ${to} for "${decl.category}"; a different purpose ` +
+      `intent category "${sanitizeErrorText(termSafe(category))}" does not match the purpose ` +
+      `the owner declared for ${sanitizeErrorText(termSafe(to))}: "${sanitizeErrorText(termSafe(decl.category))}"`,
+      `only pay ${sanitizeErrorText(termSafe(to))} for "${sanitizeErrorText(termSafe(decl.category))}"; a different purpose ` +
       "needs the owner to declare it first");
 
   if (decl.maxStroops !== null && stroops > decl.maxStroops)
     return deny("INTENT_AMOUNT_ABOVE_DECLARED",
       `amount exceeds the owner's per-intent ceiling for ` +
-      `"${decl.category}" payments to ${to}`,
+      `"${sanitizeErrorText(termSafe(decl.category))}" payments to ${sanitizeErrorText(termSafe(to))}`,
       "buy a smaller unit, or ask the owner to raise the " +
       "declared per-intent ceiling");
 
@@ -253,8 +254,8 @@ export function checkIntent(intentPolicy, payment) {
     } catch { host = null; }
     if (host === null || !decl.hosts.includes(host))
       return deny("INTENT_HOST_MISMATCH",
-        `resource ${JSON.stringify(intent.resourceUrl ?? null)} ` +
-        `is not on a host the owner declared for "${decl.category}" ` +
+        `resource ${sanitizeErrorText(termSafe(JSON.stringify(intent.resourceUrl ?? null)))} ` +
+        `is not on a host the owner declared for "${sanitizeErrorText(termSafe(decl.category))}" ` +
         `(${decl.hosts.join(", ")})`,
         "fetch the resource from a declared https host; a " +
         "lookalike host in a 402 quote is a substitution attempt");

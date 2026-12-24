@@ -30,6 +30,7 @@ import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { buildFacilitatorPayment, facilitatorPost, facilitatorVerifyAccepted, facilitatorSettleVerdict } from "../src/facilitator.js";
 import { extractContractErrorCode } from "../src/indexer.js";
 import { guardNoArgs } from "../src/no-args.js";
+import { sanitizeErrorText } from "../src/lint.js";
 import { envBigInt, envInt, needSecret, parseDemoJson, validateFleetRegistry, validateVaultDeployment } from "../src/demo-env.js";
 
 guardNoArgs("usage: node demo/fleet-native-demo.js  (no arguments; env: TOLLGATE_AGENT_SECRET, optional TOLLGATE_RPC_URL own RPC provider — running it settles a real testnet payment from a fleet vault)");
@@ -256,7 +257,7 @@ let facilitatorUnknown = false;
     }
   } catch (e) {
     if (attempt.settleAttempted) facilitatorUnknown = true;
-    attempt.transportError = `${e.name}: ${e.message}`;
+    attempt.transportError = sanitizeErrorText(e);
     save();
     console.log(`facilitator transport error: ${attempt.transportError} (recorded)`);
   }

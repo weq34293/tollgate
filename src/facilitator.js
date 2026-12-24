@@ -17,6 +17,7 @@
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { buildNativeX402AuthEntry } from "./x402-auth.js";
 import { checkIntent, validateIntentPolicy } from "./intent.js";
+import { sanitizeErrorText } from "./lint.js";
 
 const { xdr } = StellarSdk;
 
@@ -70,7 +71,7 @@ export function buildFacilitatorPayment({
   // would silently produce testnet-signed bytes labelled as that
   // network in the requirements — reject instead of mislabelling.
   if (network !== "stellar:testnet") {
-    throw new Error(`network ${network} not supported: testnet only (stellar:testnet)`);
+    throw new Error(`network ${sanitizeErrorText(network)} not supported: testnet only (stellar:testnet)`);
   }
   if (typeof amountStroops === "bigint" && amountStroops > (1n << 127n) - 1n) {
     throw new Error("amountStroops exceeds i128 range");
@@ -187,7 +188,7 @@ export async function facilitatorPost({
   fetchImpl = fetch,
 }) {
   if (route !== "/verify" && route !== "/settle" && route !== "/supported") {
-    throw new Error(`unknown facilitator route ${route}`);
+    throw new Error(`unknown facilitator route ${sanitizeErrorText(route)}`);
   }
   const base = validateFacilitatorUrl(facilitatorUrl);
   const headers = { "Content-Type": "application/json", Accept: "application/json" };
@@ -352,7 +353,7 @@ export async function payViaFacilitator({
     throw new Error("payment.amountStroops must be a positive BigInt within i128 range");
   }
   if (payment.network !== undefined && payment.network !== "stellar:testnet") {
-    throw new Error(`network ${payment.network} not supported: testnet only (stellar:testnet)`);
+    throw new Error(`network ${sanitizeErrorText(payment.network)} not supported: testnet only (stellar:testnet)`);
   }
 
   const gate = async () => {
@@ -378,7 +379,11 @@ export async function payViaFacilitator({
   const reasonOf = (...candidates) => {
     for (const c of candidates) {
       if (typeof c === "string" && c.length > 0) {
-        return apiKey ? c.split(apiKey).join("[redacted]") : c;
+        // Facilitator-supplied reason text is untrusted: shared
+        // redaction after the apiKey split (seed/ANSI/credentialed
+        // URL rode reason verbatim, 2026-12-24 probe).
+        return sanitizeErrorText(
+          apiKey ? c.split(apiKey).join("[redacted]") : c);
       }
     }
     return null;

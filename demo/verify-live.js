@@ -32,6 +32,7 @@ import {
   fleetNativeSettleStep, facilitatorSettleAttempts,
   nativeX402EvidenceSteps,
 } from "../src/demo-env.js";
+import { sanitizeErrorText } from "../src/lint.js";
 
 guardNoArgs("usage: npm run verify-live  (no arguments; no keys, read-only live testnet checks, nothing is signed; env: TOLLGATE_RPC_URL/TOLLGATE_HORIZON_URL own RPC/Horizon providers, https, http only loopback, junk refuses startup)");
 // Own Horizon provider for the tx checks, resolved eagerly: junk
@@ -41,14 +42,14 @@ let horizonBase, horizonUrl, rpc, rpcUrl;
 try {
   ({ horizonBase, horizonUrl } = horizonFromEnv(process.env));
   ({ rpcImpl: rpc, rpcUrl } = rpcFromEnv(process.env));
-} catch (e) { console.error(e.message); process.exit(2); }
+} catch (e) { console.error(sanitizeErrorText(e)); process.exit(2); }
 console.log(`rpc: ${rpcUrl ? "own endpoint (TOLLGATE_RPC_URL)" : "public testnet endpoint"}`);
 console.log(`horizon: ${horizonUrl ? "own endpoint (TOLLGATE_HORIZON_URL)" : "public testnet endpoint"}`);
 
 // Friendly failure: network/RPC problems should read as "cannot reach
 // testnet, run the offline suite", not a stack trace.
 process.on("unhandledRejection", (e) => {
-  console.error(`\nverify-live could not reach Stellar testnet RPC: ${e?.message ?? e}`);
+  console.error(`\nverify-live could not reach Stellar testnet RPC: ${sanitizeErrorText(e)}`);
   console.error(`Check network access to ${rpcUrl ? "your TOLLGATE_RPC_URL endpoint" : "soroban-testnet.stellar.org"}, or run the offline suite: npm test && npm run scenarios`);
   process.exit(1);
 });
@@ -63,7 +64,7 @@ try {
   fleet = validateFleetRegistry(parseDemoJson(
     readFileSync(new URL("./vaults.json", import.meta.url), "utf8"),
     "demo/vaults.json"));
-} catch (e) { console.error(e.message); process.exit(2); }
+} catch (e) { console.error(sanitizeErrorText(e)); process.exit(2); }
 const MERCHANT = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
 let failures = 0;
 function expect(label, cond, detail) {
@@ -85,7 +86,7 @@ async function horizonTxRecord(txHash, label) {
   try {
     res = await fetch(`${horizonBase}/transactions/${txHash}`);
   } catch (e) {
-    console.log(`SKIP  Horizon unreachable for ${label} (${e?.message ?? e})`);
+    console.log(`SKIP  Horizon unreachable for ${label} (${sanitizeErrorText(e)})`);
     return null;
   }
   if (res.status === 404) {
@@ -132,7 +133,7 @@ async function horizonTxRecord(txHash, label) {
         { require: ["contractId", "agent", "merchant"] });
     }
   } catch (e) {
-    expect("latest deployment record usable", false, e.message);
+    expect("latest deployment record usable", false, sanitizeErrorText(e));
     dep = null;
     depPresent = true;
   }
@@ -178,7 +179,7 @@ async function readCall(contractId, method, sourceAccount, args = []) {
 // malformed retvals and exited 0 all-PASS (probe: transport fault
 // and genuine legacy vault were indistinguishable).
 function isMissingMethod(e) {
-  return /non-existent contract function/.test(e?.message ?? String(e));
+  return /non-existent contract function/.test(sanitizeErrorText(e));
 }
 // Fleet checkSpend dry-runs: a transport failure or non-denial
 // simulation error (wasm trap) is a named FAIL, not a raw stack
@@ -187,7 +188,7 @@ function isMissingMethod(e) {
 // unrun. Returns null after logging the FAIL.
 async function spendCheck(label, fn) {
   try { return await fn(); } catch (e) {
-    expect(`${label} runnable`, false, e?.message ?? String(e));
+    expect(`${label} runnable`, false, sanitizeErrorText(e));
     return null;
   }
 }
@@ -302,7 +303,7 @@ for (const v of xlmFleet) {
       if (isMissingMethod(e)) {
         console.log("SKIP  vault predates merchant caps (no get_merchant_cap)");
       } else {
-        expect("merchant sub-budget check runnable", false, e?.message ?? String(e));
+        expect("merchant sub-budget check runnable", false, sanitizeErrorText(e));
       }
     }
   }
@@ -372,7 +373,7 @@ for (const v of xlmFleet) {
       if (isMissingMethod(e)) {
         console.log("SKIP  vault predates approvals (no approval_threshold/get_pending)");
       } else {
-        expect("approval check runnable", false, e?.message ?? String(e));
+        expect("approval check runnable", false, sanitizeErrorText(e));
       }
     }
   }
@@ -404,7 +405,7 @@ for (const v of xlmFleet) {
       "demo/native-x402-deployment.json");
     if (ev) validateNativeX402Evidence(ev);
   } catch (e) {
-    expect("native x402 evidence file usable", false, e.message);
+    expect("native x402 evidence file usable", false, sanitizeErrorText(e));
     ev = null;
   }
   if (!ev?.contractId) {
@@ -464,7 +465,7 @@ for (const v of xlmFleet) {
           }
         } catch (e) {
           expect(`native x402 ${step.label} code re-decode runnable`, false,
-            e?.message ?? String(e));
+            sanitizeErrorText(e));
         }
       }
     }
@@ -489,7 +490,7 @@ for (const v of xlmFleet) {
         validateFacilitatorEvidence(fev, null);
       }
     } catch (e) {
-      expect("facilitator evidence file usable", false, e.message);
+      expect("facilitator evidence file usable", false, sanitizeErrorText(e));
       fev = null;
       fevPresent = true;
     }
@@ -559,7 +560,7 @@ for (const v of xlmFleet) {
       // section never ran); a probe that cannot run is a named
       // FAIL and the remaining checks still report.
       expect("bogus-signer native x402 probe runnable", false,
-        `RPC probe failed: ${e?.message ?? e}`);
+        `RPC probe failed: ${sanitizeErrorText(e)}`);
     }
   }
 }
@@ -589,7 +590,7 @@ for (const v of xlmFleet) {
       validateFleetNativeEvidence(fev);
     }
   } catch (e) {
-    expect("fleet native x402 evidence file usable", false, e.message);
+    expect("fleet native x402 evidence file usable", false, sanitizeErrorText(e));
     fev = null;
     fevPresent = true;
   }

@@ -33,7 +33,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { parseStroops } from "./amount.js";
-import { lintPolicy, checkStrKey, echoArg, termSafe } from "./lint.js";
+import { lintPolicy, checkStrKey, echoArg, termSafe, sanitizeErrorText } from "./lint.js";
 
 export const DEFAULT_WASM =
   "contracts/policy-vault/target/wasm32v1-none/release/policy_vault.wasm";
@@ -70,9 +70,9 @@ export function buildDeployPlan(policy, opts = {}) {
   if (checkStrKey(source).kind === "secret" || /^S[A-Z2-7]{55}$/.test(source))
     throw new Error("source looks like a secret seed (S...): pass the owner's stellar identity name instead, never a secret on the command line");
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(source))
-    throw new Error(`source ${echoArg(JSON.stringify(source))} is not a stellar identity name`);
+    throw new Error(`source ${sanitizeErrorText(echoArg(JSON.stringify(source)))} is not a stellar identity name`);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(network))
-    throw new Error(`network ${echoArg(JSON.stringify(network))} is not a stellar network name`);
+    throw new Error(`network ${sanitizeErrorText(echoArg(JSON.stringify(network)))} is not a stellar network name`);
 
   const lint = lintPolicy({ ...policy, token },
     { currentLedger: opts.currentLedger ?? null });
@@ -113,7 +113,7 @@ export function buildDeployPlan(policy, opts = {}) {
         ["--merchant", merchant, "--cap", stroops(cap)]));
   if (fund != null) {
     if (parseStroops(fund) <= 0n)
-      throw new Error(`fund ${echoArg(JSON.stringify(fund))} must be positive (omit --fund to deploy unfunded)`);
+      throw new Error(`fund ${sanitizeErrorText(echoArg(JSON.stringify(fund)))} must be positive (omit --fund to deploy unfunded)`);
     commands.push(invoke("deposit", "deposit",
       ["--amount", stroops(fund)]));
   }
@@ -161,15 +161,15 @@ export async function runDeployPlan(plan, runner) {
       throw new Error(vaultId
         ? `deploy step ${label} failed for vault ${vaultId} ` +
           `(vault exists but is NOT fully configured; fix and run ` +
-          `the remaining steps from the dry-run script): ${e.message}`
+          `the remaining steps from the dry-run script): ${sanitizeErrorText(e)}`
         : `deploy step ${label} failed before a vault id was ` +
-          `returned: ${e.message}`);
+          `returned: ${sanitizeErrorText(e)}`);
     }
     if (label === "deploy") {
       vaultId = String(out).match(/\bC[A-Z2-7]{55}\b/)?.[0] ?? null;
       if (!vaultId || checkStrKey(vaultId).kind !== "contract")
         throw new Error(
-          `deploy step returned no contract id in its output: ${String(out).slice(0, 200)}`);
+          `deploy step returned no contract id in its output: ${sanitizeErrorText(String(out))}`);
     }
   }
   return { vaultId };
@@ -221,9 +221,13 @@ export async function main(argv = process.argv.slice(2)) {
   }
   const args = parseDeployArgs(argv);
   if (!args.file) throw new Error(`policy file is missing\n${USAGE}`);
+  let raw;
+  try { raw = readFileSync(args.file, "utf8"); }
+  catch (e) { throw new Error(sanitizeErrorText(termSafe(e.message))); }
   let policy;
-  try { policy = JSON.parse(readFileSync(args.file, "utf8")); }
-  catch (e) { throw new Error(`policy JSON does not parse: ${termSafe(e.message)}`); }
+  // No V8 detail: its excerpt echoes the file's first bytes.
+  try { policy = JSON.parse(raw); }
+  catch { throw new Error("policy JSON does not parse"); }
   const plan = buildDeployPlan(policy, args);
   if (!args.execute) {
     process.stdout.write(renderDeployScript(plan));
@@ -249,4 +253,4 @@ export async function main(argv = process.argv.slice(2)) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href)
-  main().catch((e) => { console.error(e.message); process.exit(2); });
+  main().catch((e) => { console.error(sanitizeErrorText(e)); process.exit(2); });

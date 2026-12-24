@@ -21,7 +21,7 @@
 //   malformed value names its variable and never echoes the value.
 import { readFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { checkStrKey, echoArg } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, termSafe } from "./lint.js";
 
 const I128_MAX = 2n ** 127n - 1n;
 // Node timers overflow above 2^31-1 ms (warning + clamped to 1 ms),
@@ -50,7 +50,7 @@ function strictDecimal(name, raw, expectation) {
   if (!/^\d+$/.test(raw)) {
     throw new Error(
       `${name} must be a decimal integer ${expectation}, ` +
-      `got ${echoArg(JSON.stringify(raw))}; unset it to use the default`);
+      `got ${sanitizeErrorText(echoArg(JSON.stringify(raw)))}; unset it to use the default`);
   }
   return raw;
 }
@@ -66,7 +66,7 @@ export function envBigInt(name, defaultValue, { env = process.env, min = 1n, max
   if (value < min || value > max) {
     throw new Error(
       `${name} must be a decimal integer between ${min} and ${max}, ` +
-      `got ${echoArg(JSON.stringify(raw))}; unset it to use the default`);
+      `got ${sanitizeErrorText(echoArg(JSON.stringify(raw)))}; unset it to use the default`);
   }
   return value;
 }
@@ -82,7 +82,7 @@ export function envInt(name, defaultValue, { env = process.env, min = 1, max = M
   if (!Number.isSafeInteger(value) || value < min || value > max) {
     throw new Error(
       `${name} must be a decimal integer between ${min} and ${max}, ` +
-      `got ${echoArg(JSON.stringify(raw))}; unset it to use the default`);
+      `got ${sanitizeErrorText(echoArg(JSON.stringify(raw)))}; unset it to use the default`);
   }
   return value;
 }
@@ -119,11 +119,18 @@ export function optionalSecret(name, env = process.env) {
 // TypeError, and attempts for a new vault were appended to an
 // evidence file still labelled with the previous vault. Validate
 // shape/kinds up front, named, before any secret/network/spend.
+// "got" echo for a deployment/evidence field value: shared
+// redaction — a seed pasted as merchant/network/name rode whole
+// (2026-12-24 probe); honest short values pass byte-identical.
+const got = (v) => sanitizeErrorText(termSafe(JSON.stringify(v ?? null)));
+
 export function parseDemoJson(text, label) {
   try {
     return JSON.parse(text);
-  } catch (e) {
-    throw new Error(`${label} is not valid JSON (${e.message}); fix or regenerate it before running the demo`);
+  } catch {
+    // No V8 detail: its excerpt echoes the file's first bytes (a
+    // seed prefix rode it), as mcp intent policy already learned.
+    throw new Error(`${label} is not valid JSON; fix or regenerate it before running the demo`);
   }
 }
 
@@ -139,11 +146,11 @@ export function validateFacilitatorDeployment(dep, label = "demo/native-x402-dep
     throw new Error(`${label} must contain a deployment object with contractId/token/merchant/agent; regenerate it with demo/native-x402-demo.js`);
   const problems = [];
   if (dep.network !== undefined && dep.network !== "testnet")
-    problems.push(`network must be "testnet" (this demo settles testnet only), got ${JSON.stringify(dep.network)}`);
+    problems.push(`network must be "testnet" (this demo settles testnet only), got ${got(dep.network)}`);
   for (const [field, kind, labelKind] of DEPLOYMENT_FIELDS) {
     const r = checkStrKey(dep[field]);
     if (r.kind !== kind || r.error)
-      problems.push(`${field} must be a valid ${labelKind} StrKey, got ${JSON.stringify(dep[field] ?? null)}`);
+      problems.push(`${field} must be a valid ${labelKind} StrKey, got ${got(dep[field])}`);
   }
   if (problems.length)
     throw new Error(`${label} is not a usable facilitator deployment: ${problems.join("; ")}; fix or regenerate it before running the demo (nothing was signed or settled)`);
@@ -157,7 +164,7 @@ export function validateFacilitatorEvidence(evidence, dep, label = "demo/facilit
   // dep null = shape only (verify-live filters attempts by payer,
   // so a historical vault label is evidence, not an error there).
   if (dep && evidence.vault !== undefined && evidence.vault !== dep.contractId)
-    throw new Error(`${label} is labelled for vault ${evidence.vault}, but the deployment vault is ${dep.contractId}; archive or rename the old evidence file instead of appending this vault's attempts under another vault's label (nothing was signed or settled)`);
+    throw new Error(`${label} is labelled for vault ${sanitizeErrorText(termSafe(evidence.vault))}, but the deployment vault is ${sanitizeErrorText(termSafe(dep.contractId))}; archive or rename the old evidence file instead of appending this vault's attempts under another vault's label (nothing was signed or settled)`);
   return evidence;
 }
 
@@ -187,7 +194,7 @@ export function readOptionalDemoJson(url, label) {
     text = readFileSync(url, "utf8");
   } catch (e) {
     if (e?.code === "ENOENT") return null;
-    throw new Error(`${label} could not be read (${e?.message ?? e})`);
+    throw new Error(`${label} could not be read (${sanitizeErrorText(termSafe(e.message))})`);
   }
   return parseDemoJson(text, label);
 }
@@ -208,7 +215,7 @@ function fieldProblems(obj, fields, require) {
     const [kind, labelKind] = fields[field];
     const r = checkStrKey(obj[field]);
     if (r.kind !== kind || r.error)
-      problems.push(`${field} must be a valid ${labelKind} StrKey, got ${JSON.stringify(obj[field] ?? null)}`);
+      problems.push(`${field} must be a valid ${labelKind} StrKey, got ${got(obj[field])}`);
   }
   return problems;
 }
@@ -219,7 +226,7 @@ export function validateVaultDeployment(dep, label = "demo/vault-deployment.json
     throw new Error(`${label} must contain a deployment object with contractId/merchant; regenerate it with scripts/deploy-testnet.sh`);
   const problems = [];
   if (dep.network !== undefined && dep.network !== "testnet")
-    problems.push(`network must be "testnet" (this demo settles testnet only), got ${JSON.stringify(dep.network)}`);
+    problems.push(`network must be "testnet" (this demo settles testnet only), got ${got(dep.network)}`);
   problems.push(...fieldProblems(dep, VAULT_DEPLOYMENT_FIELDS, require));
   if (problems.length)
     throw new Error(`${label} is not a usable vault deployment: ${problems.join("; ")}; fix or regenerate it before running the demo (nothing was signed or settled)`);
@@ -240,16 +247,16 @@ export function validateFleetRegistry(fleet, label = "demo/vaults.json") {
     // lookup (fleet-native) and the dashboard label; a missing or
     // duplicated name silently skipped/misrouted entries before.
     if (typeof entry.name !== "string" || !entry.name)
-      problems.push(`entry ${i}: name must be a non-empty string, got ${JSON.stringify(entry.name ?? null)}`);
+      problems.push(`entry ${i}: name must be a non-empty string, got ${got(entry.name)}`);
     else if (seenNames.has(entry.name))
-      problems.push(`entry ${i}: duplicate fleet entry name ${JSON.stringify(entry.name)}`);
+      problems.push(`entry ${i}: duplicate fleet entry name ${got(entry.name)}`);
     else seenNames.add(entry.name);
     for (const p of fieldProblems(entry, {
       contractId: VAULT_DEPLOYMENT_FIELDS.contractId,
       agent: VAULT_DEPLOYMENT_FIELDS.agent,
       merchant: VAULT_DEPLOYMENT_FIELDS.merchant,
     }, ["contractId", "agent"]))
-      problems.push(`entry ${i} (${entry.name ?? "unnamed"}): ${p}`);
+      problems.push(`entry ${i} (${sanitizeErrorText(termSafe(entry.name ?? "unnamed"))}): ${p}`);
   });
   if (problems.length)
     throw new Error(`${label} is not a usable fleet registry: ${problems.join("; ")}; fix or regenerate it before running the demo`);
@@ -266,7 +273,7 @@ export function validateNativeX402Evidence(ev, label = "demo/native-x402-deploym
     agent: VAULT_DEPLOYMENT_FIELDS.agent,
   }, ["contractId", "token", "merchant"]);
   if (!Array.isArray(ev.steps))
-    problems.push(`steps must be an array of evidence steps, got ${JSON.stringify(ev.steps ?? null)}`);
+    problems.push(`steps must be an array of evidence steps, got ${got(ev.steps)}`);
   if (problems.length)
     throw new Error(`${label} is not usable native x402 evidence: ${problems.join("; ")}; fix or regenerate it (no evidence was verified from it)`);
   return ev;
@@ -281,7 +288,7 @@ export function validateFleetNativeEvidence(fev, label = "demo/fleet-native-evid
     agent: VAULT_DEPLOYMENT_FIELDS.agent,
   }, ["vault"]);
   if (!Array.isArray(fev.steps))
-    problems.push(`steps must be an array of evidence steps, got ${JSON.stringify(fev.steps ?? null)}`);
+    problems.push(`steps must be an array of evidence steps, got ${got(fev.steps)}`);
   if (problems.length)
     throw new Error(`${label} is not usable fleet native x402 evidence: ${problems.join("; ")}; fix or regenerate it (no evidence was verified from it)`);
   return fev;
@@ -403,7 +410,7 @@ export function forceDenialPlan(fleet, attemptsFor) {
   for (const entry of fleet) {
     if (!known.includes(entry.name)) continue;
     if (!entry.merchant) {
-      problems.push(`${entry.name} has no merchant in demo/vaults.json, so its denied spends cannot be planned`);
+      problems.push(`${sanitizeErrorText(termSafe(entry.name))} has no merchant in demo/vaults.json, so its denied spends cannot be planned`);
       continue;
     }
     planned.push({ entry, attempts: attemptsFor(entry.merchant)[entry.name] });

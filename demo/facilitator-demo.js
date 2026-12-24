@@ -35,6 +35,7 @@ import {
   facilitatorVerifyAccepted, facilitatorSettleVerdict,
 } from "../src/facilitator.js";
 import { guardNoArgs } from "../src/no-args.js";
+import { sanitizeErrorText } from "../src/lint.js";
 import {
   envBigInt, envInt, needEnv, needSecret,
   parseDemoJson, validateFacilitatorDeployment, validateFacilitatorEvidence,
@@ -131,7 +132,7 @@ try {
     timeoutMs,
   });
 } catch (e) {
-  attempt.verifyError = `${e.name}: ${e.message}`;
+  attempt.verifyError = sanitizeErrorText(e);
   save();
   checkpoint(`VERIFY-ERROR ${attempt.verifyError}`);
   console.log(`verify transport error: ${attempt.verifyError} (recorded)`);
@@ -157,7 +158,7 @@ if (facilitatorVerifyAccepted(verify)) {
       timeoutMs,
     });
   } catch (e) {
-    attempt.settleError = `${e.name}: ${e.message}`;
+    attempt.settleError = sanitizeErrorText(e);
     save();
     checkpoint(`SETTLE-ERROR ${attempt.settleError}`);
     console.log(`settle transport error: ${attempt.settleError} (recorded)`);

@@ -5,6 +5,7 @@
 // Secrets arrive via env (stellar keys secret ...), never written to disk.
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { guardNoArgs } from "../src/no-args.js";
+import { sanitizeErrorText } from "../src/lint.js";
 import { assertEnvPresent, needSecret, optionalSecret } from "../src/demo-env.js";
 import { horizonFromEnv } from "../src/vault.js";
 
@@ -44,7 +45,8 @@ async function trustline(kp) {
       StellarSdk.Operation.changeTrust({ asset: usdcAsset })));
     console.log(`trustline ${kp.publicKey().slice(0, 8)}… tx ${r.hash}`);
   } catch (e) {
-    console.log(`trustline ${kp.publicKey().slice(0, 8)}… already set or failed: ${e?.response?.data?.extras?.result_codes ?? e.message}`);
+    const codes = e?.response?.data?.extras?.result_codes;
+    console.log(`trustline ${kp.publicKey().slice(0, 8)}… already set or failed: ${codes ? sanitizeErrorText(JSON.stringify(codes)) : sanitizeErrorText(e)}`);
   }
 }
 
