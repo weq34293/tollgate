@@ -213,11 +213,77 @@ export const OWNER_ADMIN_METHODS = new Set([
   "pause", "unpause", "set_merchant_cap",
 ]);
 
-function parseContractError(text) {
-  const m = String(text).match(/Error\(Contract, #(\d+)\)/);
-  if (!m) return null;
-  const n = Number(m[1]);
-  return DENY_REASONS[n] ? { errorCode: n, ...DENY_REASONS[n] } : { errorCode: n, code: "UNKNOWN", message: text };
+/** Typed denial from RPC error text ("Error(Contract, #n)"), or
+ *  null. Internal: the text is untrusted RPC data (sim.error, or
+ *  JSON.stringify of the send/get response), so garbage degrades
+ *  to null — the caller's sanitized simulation-failed or
+ *  hash-carrying SEND_FAILED/TX_FAILED — never a minted denial
+ *  or a raw echo. Argument trust (2026-12-25 probe): String(text)
+ *  called an arbitrary toString/valueOf (its throw rode a seed
+ *  out of the spend path; a Symbol description, an array and a
+ *  toString result each minted a typed denial from a non-string;
+ *  a null-prototype object threw unnamed), the UNKNOWN branch
+ *  echoed the text whole into denied.message (seed/ANSI/bidi/
+ *  credentialed URL, 100k chars, even the non-string object
+ *  itself as message), and a past-u32 digit string exported as
+ *  the errorCode (1e+23; Infinity at 400 digits) shadowing a
+ *  later valid code — decodeFailedSpend/extractContractErrorCode
+ *  already refuse/skip that shape, since a contract error code
+ *  is a u32. Only a string is read, the scan is bounded like
+ *  the diagnostics decoder's single-event cap, the first
+ *  u32-valid match wins (past-u32 matches are skipped, leading
+ *  zeros keep decoding), and the UNKNOWN message goes through
+ *  sanitizeErrorText like every other sim/send error surface:
+ *  an honest short message is byte-identical, controls/bidi are
+ *  stripped, seed/URL shapes redacted, length bounded. */
+function parseContractError(text, ...rest) {
+  if (rest.length)
+    throw new Error(
+      "parseContractError takes one argument (the RPC error text); "
+      + "extra arguments are not accepted");
+  if (typeof text !== "string") return null;
+  const scanned = text.length > 262144 ? text.slice(0, 262144) : text;
+  for (const m of scanned.matchAll(/Error\(Contract, #(\d+)\)/g)) {
+    const digits = m[1].replace(/^0+/, "") || "0";
+    if (digits.length > 10) continue;
+    const n = Number(digits);
+    if (n > 4294967295) continue;
+    return DENY_REASONS[n] ? { errorCode: n, ...DENY_REASONS[n] }
+      : { errorCode: n, code: "UNKNOWN",
+          message: sanitizeErrorText(scanned) };
+  }
+  return null;
+}
+
+/** sim.error read once for the decode + the fallback throw: a
+ *  throwing getter degrades to the sanitized unknown error and
+ *  a stateful one cannot show the decoder one text and the
+ *  throw another (the seed). Returns {denied, text}. */
+function simErrorDenied(sim) {
+  let text;
+  try { text = sim.error; } catch { return { denied: null, text: undefined }; }
+  return { denied: parseContractError(text), text };
+}
+
+/** Best-effort denial decode on the submission path: the field
+ *  getters and JSON.stringify behind each decode are untrusted
+ *  RPC shapes (circular/BigInt/toJSON-throwing/getter-throwing
+ *  sent/got threw unnamed with the tx hash lost, 2026-12-25
+ *  probe), so each decode degrades to null on its own and the
+ *  caller reaches the next fallback or the named hash-carrying
+ *  throw — same discipline as deniedFromDiagnostics. */
+function bestEffortDenied(decode) {
+  try { return decode(); } catch { return null; }
+}
+
+/** JSON text of an untrusted RPC shape, or undefined when the
+ *  pick/serialize throws (circular/BigInt/toJSON/getter): the
+ *  parse decode reads undefined as no denial and
+ *  sanitizeErrorText names it "unknown error", so the
+ *  SEND_FAILED fallback behind the decode cannot re-throw the
+ *  same shape unnamed with the hash lost. */
+function jsonTextOrUndefined(pick) {
+  try { return JSON.stringify(pick()); } catch { return undefined; }
 }
 
 /** Exact contract error code from a failed tx's diagnostic events.
@@ -336,9 +402,14 @@ function deniedFromDiagnostics(events, contractId) {
  *  the RPC/SDK handed it back (parsed errorResult XDR object, its
  *  JSON form, or a plain string). */
 function isTxBadSeq(sent) {
-  if (sent?.errorResult?.result?.type === "txBadSeq") return true;
-  return /tx_bad_seq|txBadSeq/.test(
-    JSON.stringify(sent?.errorResult ?? sent?.errorResultXdr ?? ""));
+  // Untrusted shape: a throwing getter / circular / BigInt
+  // errorResult must not throw unnamed (hash lost) ahead of the
+  // denial decode behind it — it is simply not tx_bad_seq.
+  try {
+    if (sent?.errorResult?.result?.type === "txBadSeq") return true;
+    return /tx_bad_seq|txBadSeq/.test(
+      JSON.stringify(sent?.errorResult ?? sent?.errorResultXdr ?? ""));
+  } catch { return false; }
 }
 
 function submitError(code, hash, message, extra = {}) {
@@ -449,9 +520,9 @@ async function invokeContractOnce({ contractId, method, args, signer,
     .build();
   const sim = await rpcImpl.simulateTransaction(tx);
   if (StellarSdk.rpc.Api.isSimulationError(sim)) {
-    const denied = parseContractError(sim.error);
+    const { denied, text } = simErrorDenied(sim);
     if (denied) return { ok: false, denied };
-    throw new Error(`simulation failed: ${sanitizeErrorText(sim.error)}`);
+    throw new Error(`simulation failed: ${sanitizeErrorText(text)}`);
   }
   const prepared = StellarSdk.rpc.assembleTransaction(tx, sim).build();
   prepared.sign(signer);
@@ -477,12 +548,14 @@ async function invokeContractOnce({ contractId, method, args, signer,
         + `will not land; safe to resubmit a fresh tx: ${hash}`,
         { retryable: true });
     }
-    const denied = deniedFromDiagnostics(
-        sent.diagnosticEvents ?? sent.diagnosticEventsXdr, contractId)
-      ?? parseContractError(JSON.stringify(sent.errorResult ?? sent));
+    const denied = bestEffortDenied(() => deniedFromDiagnostics(
+        sent.diagnosticEvents ?? sent.diagnosticEventsXdr, contractId))
+      ?? parseContractError(
+        jsonTextOrUndefined(() => sent.errorResult ?? sent));
     if (denied) return { ok: false, denied, hash };
     throw submitError("SEND_FAILED", hash,
-      `send failed: ${sanitizeErrorText(JSON.stringify(sent))}`);
+      `send failed: ${sanitizeErrorText(
+        jsonTextOrUndefined(() => sent))}`);
   }
   // PENDING or DUPLICATE (or send transport error): confirm by hash.
   let lastRpcError = sent.sendError ?? null;
@@ -497,9 +570,10 @@ async function invokeContractOnce({ contractId, method, args, signer,
       return { ok: true, hash, ledger: got.ledger, returnValue: got.returnValue };
     }
     if (got?.status === "FAILED") {
-      const denied = deniedFromDiagnostics(
-          got.diagnosticEventsXdr ?? got.diagnosticEvents, contractId)
-        ?? parseContractError(JSON.stringify(got.resultXdr ?? got));
+      const denied = bestEffortDenied(() => deniedFromDiagnostics(
+          got.diagnosticEventsXdr ?? got.diagnosticEvents, contractId))
+        ?? parseContractError(
+          jsonTextOrUndefined(() => got.resultXdr ?? got));
       if (denied) return { ok: false, denied, hash };
       throw submitError("TX_FAILED", hash, `tx failed: ${hash}`);
     }
@@ -1370,9 +1444,9 @@ export class VaultClient {
       .build();
     const sim = await this.rpcImpl.simulateTransaction(tx);
     if (StellarSdk.rpc.Api.isSimulationError(sim)) {
-      const denied = parseContractError(sim.error);
+      const { denied, text } = simErrorDenied(sim);
       if (denied) return { ok: false, denied };
-      throw new Error(`simulation failed: ${sanitizeErrorText(sim.error)}`);
+      throw new Error(`simulation failed: ${sanitizeErrorText(text)}`);
     }
     return { ok: true };
   }
