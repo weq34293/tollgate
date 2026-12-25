@@ -472,7 +472,11 @@ export declare function payViaFacilitator(opts: {
 
 /** Policy JSON -> exact stellar CLI deploy sequence (lint-gated,
  *  fail-closed on missing owner/agent/token/source and on
- *  simulate-only fields). Dry-run rendering + injectable runner. */
+ *  simulate-only fields). Unknown/typo/identity keys in policy or
+ *  opts, extra arguments, non-object shapes and throwing getters
+ *  refuse named (values never echoed) before any plan exists;
+ *  render/run likewise validate the whole plan before rendering
+ *  or running any step. Dry-run rendering + injectable runner. */
 export declare function buildDeployPlan(
   policy: Policy,
   opts: {
