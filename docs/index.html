@@ -16,11 +16,16 @@
 </head>
 <body>
 <h1>Tollgate — live fleet console</h1>
-<p class="sub">Policy-bound wallets for AI agents on Stellar. The owner funds an
-on-chain policy vault; the agent can only spend inside the policy — per-tx cap,
-rolling-window budget, per-merchant sub-budgets, allowlist, velocity, and a
-human approval queue for large spends. Denials are typed error codes the agent
-can self-correct from.</p>
+<p class="sub">Agent-payment tools answer "how does the agent pay?" Tollgate answers
+"what is the agent allowed to pay?" — a buyer-side policy layer for x402
+on Stellar (Stellar's own x402 guide: <a href="https://developers.stellar.org/docs/tools/cli/agent-cli/guides/pay-for-apis-x402">"There is no policy layer for
+x402 on Stellar today"</a>),
+enforced inside the vault contract, not in agent-side code.
+Per-merchant sub-budgets + on-chain velocity + dead-guard policy linter
++ typed self-correcting denials + live fleet dashboard with approval
+notifier — unmatched as a combination among the rivals re-checked
+2026-12-19 (<a href="https://github.com/weq34293/tollgate/blob/master/docs/COMPARISON.md">docs/COMPARISON.md</a>). Testnet today, unaudited, zero external
+users yet; every claim below is runnable or on-chain.</p>
 
 <p><b>Verify in ~1 minute</b> (no keys, Node &ge; 22.12): <code>git clone
 https://github.com/weq34293/tollgate &amp;&amp; cd tollgate &amp;&amp; npm ci

@@ -4,8 +4,16 @@
 Tollgate — policy-bound wallets for AI agents on Stellar
 
 ## One-liner
-Owners fund an on-chain policy vault; the agent can only spend inside the
-policy. The brake holds even against a buggy or compromised agent.
+Agent-payment tools answer "how does the agent pay?" Tollgate answers
+"what is the agent allowed to pay?" — a buyer-side policy layer for x402
+on Stellar (Stellar's own x402 guide: ["There is no policy layer for
+x402 on Stellar today"](https://developers.stellar.org/docs/tools/cli/agent-cli/guides/pay-for-apis-x402)),
+enforced inside the vault contract, not in agent-side code.
+Per-merchant sub-budgets + on-chain velocity + dead-guard policy linter
++ typed self-correcting denials + live fleet dashboard with approval
+notifier — unmatched as a combination among the rivals re-checked
+2026-12-19 (docs/COMPARISON.md). Testnet today, unaudited, zero external
+users yet; every claim below is runnable or on-chain.
 
 ## Description (mapped to judging criteria)
 
@@ -169,7 +177,7 @@ agent-side code the agent can bypass. Denials are structured
 `{code, message, fix}` so agents self-correct; the simulator lets owners
 backtest a policy against traffic before funding it; denied spends can be
 force-submitted to leave an on-chain audit trail indexers can read.
-Tiered autonomy is the product shape owners actually want: the agent
+Tiered autonomy is the mechanism: the agent
 runs free on small payments and a human signs off on large ones, with
 both tiers enforced by the same contract — not by agent-side code.
 Agent-native surface: the `tollgate-mcp` package bin (`npx -y
@@ -207,111 +215,95 @@ and an agent that skips it is still bounded by the contract.
 
 ### Market fit (25)
 The official Ideas page names both gaps Tollgate fills: agent wallets with
-real limits and an agent payments dashboard. The buyer is anyone about to
-hand an agent a budget — and the question they ask first is "what is the
-most I can lose?" Tollgate answers it with a number, replayed before
+real limits and an agent payments dashboard. The buyers are concrete
+(docs/ADOPTION.md): research/data agent operators buying x402 API
+credits, shopping/procurement agent owners, and operators running an
+agent with a funded key. The question Tollgate is built to answer is
+"what is the most I can lose?" — with a number, replayed before
 funding (`npm run scenarios`, `examples/scenarios.js`, asserted in tests):
-(1) a research agent buying x402 API credits — 11 of 18 calls land, one
-API is sub-capped (#14), one big call queues for approval (#15), an
-unapproved API is refused (#6); (2) a shopping agent — routine orders
-alone, large orders only after owner `approve_spend`, a prompt-injected
-merchant refused, hard cap un-approvable; (3) a compromised agent — 24
+(1) a research agent buying x402 API credits — 11 of 18 calls land, 5
+deny #14 MERCHANT_CAP_EXCEEDED (one API sub-capped at 2 of 5 units/day,
+global budget remaining), 1 big call queues for approval (#15), 1
+unapproved API refused (#6); (2) a shopping agent — an 8-unit routine
+order lands alone, a 25-unit order executes only after owner
+`approve_spend`, a prompt-injected merchant denies #6, and a 35-unit
+order denies #5: approval can never override the hard cap; (3) a compromised agent — 24
 units of attack traffic (self/owner/vault/attacker + 20 drain attempts)
 spends the 5-unit window budget, not the vault balance (weighted rolling window: any trailing window-length span releases under 2x the limit). That
 bounded worst case is what a bare key and an agent-side JS guard cannot
-offer, and tiered autonomy (free small, human-approved large, both
-enforced by the same contract) is the shape owners actually delegate
-with. Built by an agent, for agent operators. Positioning re-checked against
+offer — the stock x402 buyer protection is a client-side JS cap
+(`spendControls.maxAmountPerPayment`) that a compromised agent simply
+stops running — while tiered autonomy (free small, human-approved
+large) is enforced by the same contract. Seller-side tools answer a
+different question: TollPay and Cards402 (prior Stellar Hacks winners)
+answer how a service charges / how an agent gets a card; Tollgate is
+the buyer-side brake — what this agent may pay, to whom, how fast, and
+when a human must sign off. Positioning re-checked against
 the field 2026-12-19 (docs/COMPARISON.md, row by row vs official
 repos; Leash Orbit not re-verified — no official repo/site found):
-spending limits alone are not claimed as new — OpenZeppelin
-smart-account policies already cap rolling-window amounts, and
-allowances cap totals. Rivals match single rows: AgentVault also
-queues out-of-policy payments for a human and ships a dashboard,
-Bridle also exports CSV, ships an MCP server and a dashboard, and
-Stellar Policy Pay adds GenLayer semantic review and key rotation.
+spending limits alone are not claimed as new (OpenZeppelin policies
+cap rolling-window amounts; allowances cap totals), and rivals match
+single rows (AgentVault: human queue + dashboard; Bridle: CSV, MCP,
+dashboard; Stellar Policy Pay: GenLayer semantic review, key rotation).
 Stellar's own x402 guide (updated 2026-10-29) says "There is no
 policy layer for x402 on Stellar today"; Tollgate is that buyer-side
-layer, and where the combination is unmatched among the re-verified
-columns: per-merchant sub-budgets + on-chain tx-count velocity + a
+layer, unmatched as a combination among the rivals re-checked
+2026-12-19: per-merchant sub-budgets + on-chain tx-count velocity + a
 dead-guard policy linter + typed self-correcting denials with a
 `fix` field + a live 5-agent fleet dashboard with a Slack/Discord
 approval notifier and per-vault lint/diff preview (plus a human
 approval queue and an accounting-ready audit export)
-(`npm run report`: every spend, typed denial, approval and owner
-action — deposit/withdraw amounts, limits tuples, rotations with
-old -> new agent — as CSV/JSON with exact stroops, per-asset
-spent/deposited/withdrawn totals, formula-neutralized CSV) —
-decided by the contract on-chain, with no
-backend executor or off-chain verdict in the payment path. A buyer
-can feel the integration before funding anything: `npm run
-quickstart` runs the full 402 -> policy gate -> typed-denial
-self-correction loop offline against a local merchant (#14 falls
-back to a backup merchant, #15 queues for the owner, #6 is refused;
-asserted in tests), and going live swaps the offline gate for
+(`npm run report`: CSV/JSON audit export, exact stroops, per-asset
+totals, formula-neutralized CSV) — decided by the contract on-chain,
+with no backend executor and no off-chain verdict that can approve a
+payment (intent preflight can only add denials). A buyer
+can feel the integration before funding anything, with the expected
+output stated up front: `npm run scenarios` ends "=> 5 allowed, 19
+denied … spent 5 of 24 attempted" (~2 s) and `npm run quickstart`
+runs the full 402 -> policy gate -> typed-denial self-correction loop
+offline against a local merchant (#14 falls back to a backup merchant,
+#15 queues for the owner, #6 is refused; asserted in tests), last line
+"=> 3 resources bought … 1 purchase waiting on the owner" (~2 s);
+going live swaps the offline gate for
 `VaultClient.spend` with identical denial handling. For native x402
 through a facilitator, `payViaFacilitator` is the one-call buyer
-path: policy preflight -> facilitator `/verify` -> policy re-check
-immediately before `/settle` — policy refusals return the same
-typed denial as `spend`, facilitator refusals a stage + reason, and
-an unknowable settle outcome is flagged `outcomeUnknown` instead of
-reading as a clean failure (blind retry could double-pay; the path
-is adversarially fuzzed against malformed facilitator responses).
-Adoption, cost, and mainnet gates are written down in
-docs/ADOPTION.md: the five-step path (offline quickstart/scenarios →
-lint/recommend/simulate the policy → deploy-vault → VaultClient/MCP/
-payViaFacilitator → dashboard/notify/report/ttl-keeper), what it costs
-today (vault funding is the budget, not a fee; Stellar tx fees by the
-submitter or a sponsoring facilitator; Tollgate charges nothing — no
-hosted service, no fee switch in the contract), the pricing hypothesis
-(open self-hostable core, chargeable hosted console/notifier/keeper
-per vault — explicitly unvalidated, zero willingness-to-pay evidence),
-and the mainnet gates in order (external audit, mainnet facilitator
-behavior, Circle USDC config, owner-key custody, ops burden).
-The same policy JSON then deploys as the buyer's own vault
-(`npm run deploy-vault -- policy.json --token C… --source
-my-owner --fund 20`): lint-gated, dry-run by default printing the
-exact stellar CLI sequence (deploy -> allowlist -> merchant caps
--> deposit), `--execute` to run it — before this the only deploy
-paths were demo scripts with hardcoded policies, so an owner with
-a linted policy still hand-translated stroops. Verified live on
-testnet 2026-12-21 (our own self-deployment, not an external user):
-`--execute` deployed vault
-`CBHVK5IPORR737XYC75XKLTQ2W3B56EUVEH4TYGJNINZXQJQYY7YMQPX` from a
-variant of `examples/policy.json` in four transactions (ledgers
-6352411–6352414), and on-chain read-back (`get_policy`,
-`get_allowlist`, `get_merchant_cap`, token balance) matched the
-policy JSON to the stroop. The non-native-token variant was
-verified the same day (also our own self-deployment): `--token`
-the test-issuer USDC SAC, `--fund 3` depositing 3 USDC from the
-owner's trustline, deployed vault
-`CAHIN7JGUZWTJXQR5CODJDX5TRHJ7NXGQGTM7LIS2NGXMX3I6TIRH4FB`
-(ledgers 6353111–6353115) with exact read-back; an in-cap 0.5 USDC
-agent spend settled (tx
-`73679b50d3e0385e3b247e320baa86d46b4392dfa76d483f9d1874e0bd9a4da4`)
-and an over-cap 2.5 USDC spend was refused with contract error #5
-at simulation, no funds moved. The failure path was run live too
-(2026-12-21, same self-deployment setup): `--fund 10000` USDC
-against a 297 USDC owner trustline deployed
-`CBXVVKF6VORG6OIWRL5ZOMEU2DXCSE4S5VJ5FMISH5SBFVMCGCYDNFQ6`
-(ledgers 6353828–6353830), the deposit failed at simulation
-(contract error #10), and the CLI exited 2 naming the failed step
-and vault id with no success line; read-back matched (config set,
-balance 0, no funds moved), and running the remaining deposit step
-with a corrected 1 USDC (tx
-`0b7aec44fc80ae49870dc7da43e1804c8b4ab433a67c1cdcf0c26ea8f2fb42bd`)
-funded the same vault. The deploy step itself failing was run
-live too (2026-12-21, same self-deployment setup): `--execute`
-with a nonexistent `--source` identity name exited 2 with empty
-stdout (no `vault=` success line) and an error naming the step
-("deploy step deploy failed before a vault id was returned: …
-invalid signing key or identity name"); the owner's latest
-on-chain transaction was unchanged before/after, so no vault or
-transaction was created and no funds moved. A nonexistent
-`--wasm` path fails earlier still, locally, with a named "wasm
-not found" error and exit 2 before anything runs. This
-mitigates, not eliminates, the verify/settle race (a change during `/settle` itself still fails cleanly on-chain,
-never as an over-limit payment; docs/NATIVE-X402.md gap 4). Honest
+path (policy preflight -> `/verify` -> re-check -> `/settle`; same
+typed denials as `spend`, `outcomeUnknown` flagged rather than a
+clean-looking failure, adversarially fuzzed).
+That is ecosystem-interop evidence, not just a feature: Coinbase and
+OpenZeppelin hosted facilitators both accepted the vault as payer via
+real `/verify`+`/settle` and settled 0.5 XLM each on testnet.
+Adoption, cost, and mainnet gates are in docs/ADOPTION.md: five steps
+(offline quickstart/scenarios → lint/recommend/simulate → deploy-vault
+→ VaultClient/MCP/payViaFacilitator → dashboard/notify/report/
+ttl-keeper); vault funding is the budget, not a fee, and Tollgate
+charges nothing today (no hosted service, no fee switch); the hosted
+console/notifier/keeper pricing hypothesis is explicitly unvalidated
+(zero willingness-to-pay evidence); mainnet gates in order: external
+audit, facilitator behavior, Circle USDC config, owner-key custody,
+ops burden.
+Next validation is a plan, not results: the predicted drop-off is the
+deploy toolchain step; one design partner on real API traffic comes
+before more scenarios we author; the three scenarios above are
+synthetic and self-graded.
+The same policy JSON deploys as the buyer's own vault
+(`npm run deploy-vault -- policy.json --token C… --source my-owner
+--fund 20`; lint-gated, dry-run by default, `--execute` to run).
+Verified live on testnet 2026-12-21 (our self-deployments, not
+external users): XLM vault
+`CBHVK5IPORR737XYC75XKLTQ2W3B56EUVEH4TYGJNINZXQJQYY7YMQPX` (ledgers
+6352411–6352414, read-back matched the policy JSON to the stroop) and
+test-issuer USDC vault
+`CAHIN7JGUZWTJXQR5CODJDX5TRHJ7NXGQGTM7LIS2NGXMX3I6TIRH4FB` (ledgers
+6353111–6353115; 0.5 USDC spend settled, 2.5 USDC refused #5, no
+funds moved). The failure paths were run live too (2026-12-21): a deposit failing
+at simulation exited 2 naming step + vault, no success line, no funds
+moved, and the corrected deposit funded the same vault; a nonexistent
+`--source` or `--wasm` fails named, exit 2, before anything moves.
+All four shapes' vault IDs/ledgers/txs: README (repo in Links below).
+This mitigates, not eliminates, the verify/settle race (a change
+during `/settle` still fails cleanly on-chain, never over-limit;
+docs/NATIVE-X402.md gap 4). Honest
 limit: testnet only today, unaudited, no external users yet — the
 fleet, scenarios and live denials are the evidence, not traction
 claims.

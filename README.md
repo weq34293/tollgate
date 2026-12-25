@@ -14,6 +14,17 @@ Soroban contract checks every spend before any token moves, and every
 denial is a typed, machine-readable error code so the agent can
 self-correct instead of guessing.
 
+Agent-payment tools answer "how does the agent pay?" Tollgate answers
+"what is the agent allowed to pay?" — a buyer-side policy layer for x402
+on Stellar (Stellar's own x402 guide: ["There is no policy layer for
+x402 on Stellar today"](https://developers.stellar.org/docs/tools/cli/agent-cli/guides/pay-for-apis-x402)),
+enforced inside the vault contract, not in agent-side code.
+Per-merchant sub-budgets + on-chain velocity + dead-guard policy linter
++ typed self-correcting denials + live fleet dashboard with approval
+notifier — unmatched as a combination among the rivals re-checked
+2026-12-19 ([docs/COMPARISON.md](docs/COMPARISON.md)). Testnet today, unaudited, zero external
+users yet; every claim below is runnable or on-chain.
+
 **Live fleet console:** https://weq34293.github.io/tollgate/ (5 vaults, live stats, evidence links)
 
 Built for **Stellar Hacks: Full Orbit** (agent payments × smart-account
@@ -381,7 +392,8 @@ Trust model, stated plainly: the agent key can only call `spend` /
 `request_spend` on its vault — worst case is window-budget scale — under 2x the limit in any trailing window-length span (scenario 3 above), and the owner can pause, rotate the agent key,
 or revoke one-way and withdraw. The owner key is the root of trust
 (it sets policy and approves large spends); there is no backend
-executor and no off-chain verdict in the payment path — the contract
+executor and no off-chain verdict that can approve a payment
+(intent preflight can only add denials) — the contract
 decides, on-chain, in a fixed check order. The contract is
 unaudited and testnet-only today; small caps are the intended
 starting point, not a mainnet treasury (full model in
