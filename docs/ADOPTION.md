@@ -33,7 +33,7 @@ skipping a wrapper, and parallel spends cannot race a stale counter.
 1. **Evaluate offline, no keys, no chain.** `npm run quickstart` runs the
    402 → policy gate → typed-denial self-correction loop against a local
    merchant; `npm run scenarios` replays the three buyers above;
-   `npm test` runs the 687 JS tests. The npm tarball is self-contained (docs/demo/examples/scripts/tests/contract source included), so the offline proof and operate commands below also run from the unpacked package, not only from a clone. Spend paths can point at your own
+   `npm test` runs the 690 JS tests. The npm tarball is self-contained (docs/demo/examples/scripts/tests/contract source included), so the offline proof and operate commands below also run from the unpacked package, not only from a clone. Spend paths can point at your own
    RPC provider (`rpcUrl` on the clients, `TOLLGATE_RPC_URL` for MCP,
    the operate tools dashboard/report/notify/ttl-keeper and every
    RPC-touching demo incl. verify-live, and
