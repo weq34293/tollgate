@@ -579,7 +579,7 @@ const ownerAddr = (name, field, value) =>
  *  everything validates before any RPC. Honest zero cap-clear,
  *  digit-string/zero ids, C-address newAgent/merchant and the
  *  request-id refusal bytes are unchanged. */
-function standaloneOpts(name, opts, fields, rest) {
+function standaloneOpts(name, opts, fields, rest, identity = null) {
   if (rest.length)
     throw new Error(
       `${name} takes one argument (the options object ` +
@@ -593,8 +593,11 @@ function standaloneOpts(name, opts, fields, rest) {
       `${name} arguments must be a readable object; value not echoed`);
   }
   for (const k of keys) {
-    if (k === "agentKeypair" || k === "signerKeypair"
-        || (k === "ownerKeypair" && !fields.includes(k)))
+    if (identity?.[k] && !fields.includes(k))
+      throw new Error(
+        `${name} argument ${k} is not accepted: ${identity[k]}`);
+    if ((k === "agentKeypair" || k === "signerKeypair"
+        || k === "ownerKeypair") && !fields.includes(k))
       throw new Error(
         `${name} argument ${k} is not accepted: ` +
         (fields.includes("ownerKeypair")
@@ -647,7 +650,7 @@ const sourceAccountArg = (name, v) =>
  *  seed-string, missing, or seed-returning/throwing keypair
  *  refuses named before RPC instead of unnamed mid-invoke (or
  *  the seed reaching getAccount). Value never echoed. */
-function ownerKeypairArg(name, value) {
+function ownerKeypairArg(name, value, field = "ownerKeypair") {
   let pub;
   try {
     if (!value || typeof value !== "object"
@@ -657,13 +660,13 @@ function ownerKeypairArg(name, value) {
     pub = value.publicKey();
   } catch {
     throw new Error(
-      `${name} argument ownerKeypair must be a Stellar keypair ` +
+      `${name} argument ${field} must be a Stellar keypair ` +
       `(publicKey()/sign()); value not echoed`);
   }
   const checked = typeof pub === "string" ? checkStrKey(pub) : {};
   if (checked.error || checked.kind !== "account")
     throw new Error(
-      `${name} argument ownerKeypair must be a Stellar keypair ` +
+      `${name} argument ${field} must be a Stellar keypair ` +
       `(publicKey() a G... account); value not echoed`);
   return value;
 }
@@ -674,8 +677,7 @@ function ownerKeypairArg(name, value) {
  *  refuses named instead of throwing its seed. */
 function rpcArg(name, snap) {
   try {
-    return resolveRpc({ rpcUrl: snap.rpcUrl, rpcImpl: snap.rpcImpl })
-      .rpcImpl;
+    return resolveRpc({ rpcUrl: snap.rpcUrl, rpcImpl: snap.rpcImpl });
   } catch (e) {
     if (/^(pass rpcUrl or rpcImpl|rpcImpl must be|rpcUrl must)/
         .test(e?.message ?? ""))
@@ -699,7 +701,7 @@ export async function rotateAgent(opts, ...rest) {
     method: "rotate_agent",
     args: [ownerAddr("rotateAgent", "newAgent", snap.newAgent)],
     signer: ownerKeypairArg("rotateAgent", snap.ownerKeypair),
-    rpcImpl: rpcArg("rotateAgent", snap),
+    rpcImpl: rpcArg("rotateAgent", snap).rpcImpl,
   });
 }
 
@@ -718,7 +720,7 @@ export async function setMerchantCap(opts, ...rest) {
     args: [ownerAddr("setMerchantCap", "merchant", snap.merchant),
            i128(ownerAmount("setMerchantCap", "capXlm", snap.capXlm))],
     signer: ownerKeypairArg("setMerchantCap", snap.ownerKeypair),
-    rpcImpl: rpcArg("setMerchantCap", snap),
+    rpcImpl: rpcArg("setMerchantCap", snap).rpcImpl,
   });
 }
 
@@ -864,7 +866,7 @@ export async function getMerchantCap(opts, ...rest) {
   const merchant = ownerAddr("getMerchantCap", "merchant", snap.merchant);
   const sourceAccount =
     sourceAccountArg("getMerchantCap", snap.sourceAccount);
-  const server = rpcArg("getMerchantCap", snap);
+  const server = rpcArg("getMerchantCap", snap).rpcImpl;
   const account = await server.getAccount(sourceAccount);
   const contract = new StellarSdk.Contract(contractId);
   const tx = new StellarSdk.TransactionBuilder(account, {
@@ -896,7 +898,7 @@ export async function approveSpend(opts, ...rest) {
     method: "approve_spend",
     args: [requestIdArg(snap.id)],
     signer: ownerKeypairArg("approveSpend", snap.ownerKeypair),
-    rpcImpl: rpcArg("approveSpend", snap),
+    rpcImpl: rpcArg("approveSpend", snap).rpcImpl,
   });
 }
 
@@ -910,7 +912,7 @@ export async function rejectSpend(opts, ...rest) {
     method: "reject_spend",
     args: [requestIdArg(snap.id)],
     signer: ownerKeypairArg("rejectSpend", snap.ownerKeypair),
-    rpcImpl: rpcArg("rejectSpend", snap),
+    rpcImpl: rpcArg("rejectSpend", snap).rpcImpl,
   });
 }
 
@@ -986,7 +988,7 @@ export async function getPending(opts, ...rest) {
     ["contractId", "sourceAccount", "rpcUrl", "rpcImpl"], rest);
   const contractId = contractIdArg("getPending", snap.contractId);
   const sourceAccount = sourceAccountArg("getPending", snap.sourceAccount);
-  const server = rpcArg("getPending", snap);
+  const server = rpcArg("getPending", snap).rpcImpl;
   const account = await server.getAccount(sourceAccount);
   const tx = new StellarSdk.TransactionBuilder(account, {
     fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET,
@@ -1010,16 +1012,51 @@ export class VaultClient {
    *  {ok:false, denied:{code:"INTENT_*",message,fix}} on mismatch.
    *  Malformed policy throws named here, at wiring time. Omit for
    *  the old behavior exactly. */
-  constructor({ contractId, agentKeypair, intentPolicy, rpcUrl, rpcImpl }) {
-    this.contractId = contractId;
-    this.agentKeypair = agentKeypair;
-    if (intentPolicy !== undefined) validateIntentPolicy(intentPolicy);
-    this.intentPolicy = intentPolicy;
+  constructor(opts, ...rest) {
+    // Constructor argument discipline (2026-12-25 probe): bare
+    // destructuring silently ignored unknown keys (a typo'd
+    // rpcURL believed to route to the operator's RPC while the
+    // public default served, a contractID typo constructing a
+    // client with no vault, a keypair/ownerKeypair believed to
+    // sign) and extra arguments, array/string options built a
+    // junk client, a throwing getter threw the seed itself, and
+    // contractId/agentKeypair accepted seed/G/missing/junk shapes
+    // that only failed later unnamed. Same standaloneOpts
+    // snapshot + contractIdArg/ownerKeypairArg/rpcArg recipes as
+    // the standalone functions; honest wiring (explicit rpcImpl,
+    // rpcUrl, public-only agent, undefined optionals) unchanged.
+    const snap = standaloneOpts("VaultClient constructor", opts,
+      ["contractId", "agentKeypair", "intentPolicy", "rpcUrl",
+       "rpcImpl"], rest, {
+        keypair: "the agent key is agentKeypair",
+        signerKeypair: "the agent key is agentKeypair",
+        ownerKeypair: "the agent key is agentKeypair — an owner " +
+          "key here would sign spends as the owner",
+      });
+    this.contractId =
+      contractIdArg("VaultClient constructor", snap.contractId);
+    this.agentKeypair = ownerKeypairArg("VaultClient constructor",
+      snap.agentKeypair, "agentKeypair");
+    if (snap.intentPolicy !== undefined) {
+      try {
+        validateIntentPolicy(snap.intentPolicy);
+      } catch (e) {
+        // Honest malformed-policy refusals keep their named
+        // bytes; a throwing policy getter must not throw its
+        // seed through validation.
+        if (/^(intent policy|intentPolicy)/.test(e?.message ?? ""))
+          throw e;
+        throw new Error(
+          "VaultClient constructor argument intentPolicy must be " +
+          "readable; value not echoed");
+      }
+    }
+    this.intentPolicy = snap.intentPolicy;
     // rpcUrl/rpcImpl: bring your own RPC (see resolveRpc); neither
     // keeps the public testnet default. Validated here, at wiring
     // time, so a plaintext/junk endpoint refuses before any spend.
     ({ rpcImpl: this.rpcImpl, rpcUrl: this.rpcUrl } =
-      resolveRpc({ rpcUrl, rpcImpl }));
+      rpcArg("VaultClient constructor", snap));
   }
 
   // Argument snapshot shared by the three spend entry points
@@ -1285,24 +1322,46 @@ function snapshotTtlOpts(opts, allowed, name) {
  *  is a structured answer, never an exception. invokeImpl is
  *  injectable for tests. */
 export class OwnerClient {
-  constructor({ contractId, ownerKeypair, invokeImpl, rpcUrl, rpcImpl }) {
-    this.contractId = contractId;
-    this.ownerKeypair = ownerKeypair;
+  constructor(opts, ...rest) {
+    // Same constructor discipline as VaultClient (2026-12-25
+    // probe): unknown/typo/identity keys, extra arguments,
+    // non-object options, throwing getters, seed/G/missing
+    // contractId and seed/missing/junk ownerKeypair all refuse
+    // named at wiring time; a non-function invokeImpl used to
+    // construct and fail unnamed at the first write.
+    const snap = standaloneOpts("OwnerClient constructor", opts,
+      ["contractId", "ownerKeypair", "invokeImpl", "rpcUrl",
+       "rpcImpl"], rest, {
+        keypair: "the owner key is ownerKeypair",
+        signerKeypair: "the owner key is ownerKeypair",
+        agentKeypair: "the owner key is ownerKeypair — an agent " +
+          "key here would sign policy writes as the agent",
+      });
+    this.contractId =
+      contractIdArg("OwnerClient constructor", snap.contractId);
+    this.ownerKeypair =
+      ownerKeypairArg("OwnerClient constructor", snap.ownerKeypair);
+    if (snap.invokeImpl !== undefined
+        && typeof snap.invokeImpl !== "function")
+      throw new Error(
+        "OwnerClient constructor argument invokeImpl must be a " +
+        "function (the invokeContract-shaped submission path); " +
+        "value not echoed");
     // invokeImpl replaces the whole submission path, so combining it
     // with rpcUrl/rpcImpl is ambiguous: the operator would believe
     // writes route to their RPC while the custom invoke decides.
     // Refuse instead of guessing; a custom invoke can close over
     // its own RPC.
-    if (invokeImpl !== undefined
-        && (rpcUrl !== undefined || rpcImpl !== undefined)) {
+    if (snap.invokeImpl !== undefined
+        && (snap.rpcUrl !== undefined || snap.rpcImpl !== undefined)) {
       throw new Error(
         "pass invokeImpl or rpcUrl/rpcImpl, not both: invokeImpl " +
         "replaces the submission path and would silently override " +
         "the RPC routing");
     }
     ({ rpcImpl: this.rpcImpl, rpcUrl: this.rpcUrl } =
-      resolveRpc({ rpcUrl, rpcImpl }));
-    this.invokeImpl = invokeImpl
+      rpcArg("OwnerClient constructor", snap));
+    this.invokeImpl = snap.invokeImpl
       ?? ((opts) => invoke({ ...opts, rpcImpl: this.rpcImpl }));
   }
 

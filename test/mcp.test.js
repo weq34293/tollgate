@@ -415,7 +415,7 @@ test("stdio requests run in order: a slow spend cannot be overtaken", async () =
 test("vaultFromEnv: mismatched secret+public refuses instead of silently flipping read-only to write", () => {
   const a = StellarSdk.Keypair.random();
   const b = StellarSdk.Keypair.random();
-  const vault = "C" + "A".repeat(55);
+  const vault = StellarSdk.StrKey.encodeContract(Buffer.alloc(32, 7));
   // Both set, different agents: the secret used to win silently.
   assert.throws(() => vaultFromEnv({
     TOLLGATE_VAULT: vault,

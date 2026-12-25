@@ -170,7 +170,10 @@ export declare function submitAndConfirmTx(tx: {
 export declare class VaultClient {
   /** intentPolicy: owner-declared purposes (see IntentPolicy);
    *  when wired, spend entry points bind each payment to its
-   *  declared intent before any RPC. Malformed policy throws. */
+   *  declared intent before any RPC. Malformed policy throws.
+   *  Unknown/typo/identity keys, extra arguments, a non-C
+   *  contractId and a junk agentKeypair refuse named at
+   *  construction instead of being silently ignored. */
   constructor(opts: {
     contractId: string;
     agentKeypair: Keypair;
@@ -202,6 +205,9 @@ export declare class VaultClient {
 }
 
 export declare class OwnerClient {
+  /** Unknown/typo/identity keys, extra arguments, a non-C
+   *  contractId, a junk ownerKeypair and a non-function
+   *  invokeImpl refuse named at construction. */
   constructor(opts: {
     contractId: string;
     ownerKeypair: Keypair;

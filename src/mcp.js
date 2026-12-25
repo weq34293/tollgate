@@ -50,7 +50,7 @@ import { VaultClient, rpcUrlFromEnv } from "./vault.js";
 import { simulate } from "./simulate.js";
 import { recommendPolicy } from "./recommend.js";
 import { guardNoArgs } from "./no-args.js";
-import { lintPolicy, sanitizeErrorText } from "./lint.js";
+import { lintPolicy, sanitizeErrorText, checkStrKey } from "./lint.js";
 import { diffPolicies } from "./diff.js";
 import { validateIntentPolicy } from "./intent.js";
 
@@ -528,7 +528,7 @@ export function vaultFromEnv(env = process.env) {
       "TOLLGATE_AGENT_PUBLIC for read-only check/pending — " +
       "tollgate_lint, tollgate_diff, tollgate_simulate and tollgate_recommend work without them");
   }
-  if (!/^C[A-Z2-7]{55}$/.test(contractId)) {
+  if (checkStrKey(contractId).kind !== "contract") {
     throw new Error(
       "TOLLGATE_VAULT must be one C… contract id " +
       "(comma-separated lists are notify/ttl-keeper syntax, not MCP)");

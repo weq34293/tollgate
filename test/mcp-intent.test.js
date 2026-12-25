@@ -17,7 +17,7 @@ import { spawn } from "node:child_process";
 
 const MERCHANT = StellarSdk.Keypair.random().publicKey();
 const AGENT = StellarSdk.Keypair.random();
-const VAULT = "C" + "A".repeat(55);
+const VAULT = StellarSdk.StrKey.encodeContract(Buffer.alloc(32, 7));
 const POLICY = {
   merchants: {
     [MERCHANT]: {
