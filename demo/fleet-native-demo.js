@@ -28,7 +28,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { rpcFromEnv, DENY_REASONS, fromStroops, explorerTx, explorerContract, submitAndConfirmTx, decodeSimAmount, decodePolicyState, decodeWindowState, decodeAllowlist } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { buildFacilitatorPayment, facilitatorPost, facilitatorVerifyAccepted, facilitatorSettleVerdict } from "../src/facilitator.js";
-import { extractContractErrorCode } from "../src/indexer.js";
+import { demoSimAssemble, demoSimResultNative, demoSimDenialOrOk } from "../src/demo-sim.js";
 import { guardNoArgs } from "../src/no-args.js";
 import { sanitizeErrorText } from "../src/lint.js";
 import { envBigInt, envInt, needSecret, parseDemoJson, validateFleetRegistry, validateVaultDeployment } from "../src/demo-env.js";
@@ -99,8 +99,7 @@ async function readCall(method, args = []) {
   }).addOperation(new StellarSdk.Contract(VAULT).call(method, ...args))
     .setTimeout(60).build();
   const sim = await rpc.simulateTransaction(tx);
-  if (StellarSdk.rpc.Api.isSimulationError(sim)) throw new Error(sim.error);
-  return StellarSdk.scValToNative(sim.result.retval);
+  return demoSimResultNative(sim);
 }
 
 let failures = 0;
@@ -162,13 +161,10 @@ async function simulatePayment({ to, amount }) {
   }).addOperation(StellarSdk.Operation.invokeHostFunction({ func, auth: [authEntry] }))
     .setTimeout(60).build();
   const sim = await rpc.simulateTransaction(tx, undefined, "enforce");
-  if (!StellarSdk.rpc.Api.isSimulationError(sim)) return { ok: true };
-  let code = extractContractErrorCode(sim.events ?? sim.diagnosticEvents, VAULT);
-  if (code == null) {
-    const m = String(sim.error ?? "").match(/Error\(Contract, #(\d+)\)/);
-    code = m ? Number(m[1]) : null;
-  }
-  return { ok: false, errorCode: code };
+  const verdict = demoSimDenialOrOk(sim, VAULT);
+  // Evidence shape unchanged: no error field on this demo's steps.
+  return verdict.ok ? { ok: true }
+    : { ok: false, errorCode: verdict.errorCode };
 }
 
 // 1. Denials first (no money moves): over-cap to the allowlisted
@@ -294,10 +290,8 @@ if (!settledTx && !facilitatorUnknown) {
   }).addOperation(StellarSdk.Operation.invokeHostFunction({ func, auth: [authEntry] }))
     .setTimeout(120).build();
   const sim = await rpc.simulateTransaction(tx, undefined, "enforce");
-  if (StellarSdk.rpc.Api.isSimulationError(sim)) {
-    throw new Error(`compliant payment denied in simulation: ${sim.error}`);
-  }
-  const prepared = StellarSdk.rpc.assembleTransaction(tx, sim).build();
+  const prepared = demoSimAssemble(tx, sim,
+    "compliant payment denied in simulation: ");
   // Shared submitAndConfirmTx: only SUCCESS/FAILED for the locally
   // computed envelope hash confirms — an RPC-returned foreign hash,
   // an unknown status, or a NOT_FOUND poll exhaustion must not set

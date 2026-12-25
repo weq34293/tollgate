@@ -36,7 +36,7 @@
 // restore is attempted and a simulation failure (never existed /
 // wrong contract id) is reported, never sent.
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { checkStrKey, echoArg, sanitizeErrorText } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, sanitizeRpcErrorText } from "./lint.js";
 
 export const SOROBAN_RPC_URL = "https://soroban-testnet.stellar.org";
 
@@ -1110,7 +1110,7 @@ async function submitFootprintTx({ rpcImpl, signerKeypair, operation, sorobanDat
   }
   throw Object.assign(new Error(
     `tx not confirmed in time: ${hash} — check this hash on-chain before retrying`
-    + (lastRpcError ? ` (last RPC error: ${sanitizeErrorText(lastRpcError)})` : "")),
+    + (lastRpcError ? ` (last RPC error: ${sanitizeRpcErrorText(lastRpcError)})` : "")),
     { code: "TX_UNCONFIRMED", hash });
 }
 

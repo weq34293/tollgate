@@ -19,6 +19,11 @@ export declare const echoArg: (v: unknown) => string;
  *  controls/bidi stripped, URL/StrKey shapes redacted, length
  *  bounded; non-Error throws name "unknown error". */
 export declare const sanitizeErrorText: (e: unknown) => string;
+/** TX_UNCONFIRMED last-RPC-error suffix text: only a string, or an
+ *  Error with a string message, is rendered (sanitized); a
+ *  non-string RPC sendError names "unknown error" with no
+ *  toString coercion. */
+export declare const sanitizeRpcErrorText: (e: unknown) => string;
 export declare function parseLintArgs(argv: string[]): {
   file: string | null;
   strict: boolean;

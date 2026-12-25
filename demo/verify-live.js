@@ -33,6 +33,7 @@ import {
   nativeX402EvidenceSteps,
 } from "../src/demo-env.js";
 import { sanitizeErrorText } from "../src/lint.js";
+import { demoSimResultNative, demoSimIsError, demoSimAssertSuccess } from "../src/demo-sim.js";
 
 guardNoArgs("usage: npm run verify-live  (no arguments; no keys, read-only live testnet checks, nothing is signed; env: TOLLGATE_RPC_URL/TOLLGATE_HORIZON_URL own RPC/Horizon providers, https, http only loopback, junk refuses startup)");
 // Own Horizon provider for the tx checks, resolved eagerly: junk
@@ -169,8 +170,7 @@ async function readCall(contractId, method, sourceAccount, args = []) {
   }).addOperation(new StellarSdk.Contract(contractId).call(method, ...args))
     .setTimeout(60).build();
   const sim = await rpc.simulateTransaction(tx);
-  if (StellarSdk.rpc.Api.isSimulationError(sim)) throw new Error(sim.error);
-  return StellarSdk.scValToNative(sim.result.retval);
+  return demoSimResultNative(sim);
 }
 
 // Capability gate for the #14/#15 blocks: ONLY a missing contract
@@ -537,11 +537,19 @@ for (const v of xlmFleet) {
       }).addOperation(StellarSdk.Operation.invokeHostFunction({ func, auth: [entry] }))
         .setTimeout(60).build();
       const sim = await rpc.simulateTransaction(tx, undefined, "enforce");
-      if (!StellarSdk.rpc.Api.isSimulationError(sim)) {
+      if (!demoSimIsError(sim)) {
+        // Only a real success shape is "SUCCEEDED": a garbage
+        // success ({}, []) is a malformed answer, named as such
+        // instead of minting either verdict from it.
+        let detail = "simulation SUCCEEDED with a non-agent signature";
+        try { demoSimAssertSuccess(sim); }
+        catch (e) { detail = sanitizeErrorText(e); }
         expect("bogus-signer native x402 entry rejected by __check_auth", false,
-          "simulation SUCCEEDED with a non-agent signature");
+          detail);
       } else {
-        const diag = (sim.events ?? []).map((e) => {
+        let simEvents;
+        try { simEvents = sim.events; } catch { simEvents = undefined; }
+        const diag = (Array.isArray(simEvents) ? simEvents : []).map((e) => {
           try {
             return JSON.stringify(StellarSdk.xdr.DiagnosticEvent.fromXDR(String(e), "base64"));
           } catch { return ""; }

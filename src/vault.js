@@ -6,7 +6,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { checkVaultTtl, maintainVaultTtl, SOROBAN_RPC_URL } from "./ttl.js";
 import { toStroops, fromStroops, I128_MAX } from "./amount.js";
 import { checkIntent, validateIntentPolicy } from "./intent.js";
-import { checkStrKey, echoArg, sanitizeErrorText } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, sanitizeRpcErrorText } from "./lint.js";
 import { standaloneOpts, kindArg, keypairArg as ownerKeypairArg } from "./opts.js";
 
 export { toStroops, fromStroops } from "./amount.js";
@@ -344,8 +344,9 @@ export function simResultNative(sim) {
  *  echoed. The assemble wrap at the call site stays as backstop
  *  for deeper garbage (auth entries of the wrong shape). ttl.js
  *  submitFootprintTx applies the same criterion inline — it
- *  cannot import this module (vault imports ttl). */
-function assertSimSuccess(sim) {
+ *  cannot import this module (vault imports ttl). Internal:
+ *  shared with the demo scripts via demo-sim.js. */
+export function assertSimSuccess(sim) {
   let ok = false;
   try {
     const result = sim.result;
@@ -366,7 +367,7 @@ function assertSimSuccess(sim) {
  *  is not enough here: a primitive retval maps to undefined for
  *  the decode* field refusals downstream, and checkSpend has no
  *  downstream decoder, so the ScVal shape itself is the check. */
-function assertSimRetval(sim) {
+export function assertSimRetval(sim) {
   let retval;
   try { retval = sim.result?.retval; } catch { retval = undefined; }
   if (!(retval instanceof StellarSdk.xdr.ScVal))
@@ -691,7 +692,7 @@ async function invokeContractOnce({ contractId, method, args, signer,
   throw submitError("TX_UNCONFIRMED", hash,
     `tx not confirmed in time: ${hash} — check this hash on-chain before retrying; `
     + `a blind retry can double-spend if it landed`
-    + (lastRpcError ? ` (last RPC error: ${sanitizeErrorText(lastRpcError)})` : ""));
+    + (lastRpcError ? ` (last RPC error: ${sanitizeRpcErrorText(lastRpcError)})` : ""));
 }
 
 /** Sign (when signer given), submit and confirm an already-built tx
@@ -823,7 +824,7 @@ export async function submitAndConfirmTx(tx, opts, ...rest) {
   throw submitError("TX_UNCONFIRMED", hash,
     `tx not confirmed in time: ${hash} — check this hash on-chain before retrying; `
     + `a blind retry can double-spend if it landed`
-    + (lastRpcError ? ` (last RPC error: ${sanitizeErrorText(lastRpcError)})` : ""));
+    + (lastRpcError ? ` (last RPC error: ${sanitizeRpcErrorText(lastRpcError)})` : ""));
 }
 
 const invoke = invokeContract;

@@ -197,6 +197,29 @@ export const sanitizeErrorText = (e) => {
     .slice(0, 200);
 };
 
+// The TX_UNCONFIRMED "(last RPC error: …)" suffix: its value is
+// untrusted RPC data (sent.sendError read off the send response,
+// or whatever getTransaction threw), not necessarily an Error
+// this process raised. sanitizeErrorText's String(e?.message ?? e)
+// coercion called an arbitrary toString on a non-string sendError
+// and echoed its marker, rode a Symbol description out redacted,
+// and coerced even an Error whose message was an evil object
+// (2026-12-25 probe) — the sim.error surfaces already read only a
+// string for exactly this reason. Only a string, or an Error
+// whose message is a string read once, is rendered (through
+// sanitizeErrorText, so honest "RPC 503" is byte-identical);
+// anything else names "unknown error" and no toString is called.
+export const sanitizeRpcErrorText = (e) => {
+  if (typeof e === "string") return sanitizeErrorText(e);
+  if (e instanceof Error) {
+    let message;
+    try { message = e.message; } catch { return "unknown error"; }
+    return typeof message === "string"
+      ? sanitizeErrorText(message) : "unknown error";
+  }
+  return "unknown error";
+};
+
 // Stroops -> XLM decimal, through amount.js fromStroops — the one
 // exact conversion. This was a bare BigInt() duplicate: type-
 // confused state (hex string per_tx_cap, bool/vec/""/valueOf

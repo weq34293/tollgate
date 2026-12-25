@@ -31,8 +31,8 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { rpcFromEnv, DENY_REASONS, fromStroops, explorerTx, explorerContract, submitAndConfirmTx, decodeSimAmount, decodeWindowState } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { extractContractErrorCode } from "../src/indexer.js";
+import { demoSimAssemble, demoSimResultNative, demoSimDenialOrOk } from "../src/demo-sim.js";
 import { guardNoArgs } from "../src/no-args.js";
-import { sanitizeErrorText } from "../src/lint.js";
 import { assertEnvPresent, needSecret } from "../src/demo-env.js";
 
 guardNoArgs("usage: node demo/native-x402-demo.js  (no arguments; env: TOLLGATE_VAULT/TOKEN/MERCHANT/OWNER/STRANGER/AGENT_SECRET/SETTLER_SECRET, optional TOLLGATE_RPC_URL own RPC provider — running it settles and force-denies testnet payments)");
@@ -91,8 +91,7 @@ async function readCall(method, args = []) {
   }).addOperation(new StellarSdk.Contract(VAULT).call(method, ...args))
     .setTimeout(60).build();
   const sim = await rpc.simulateTransaction(tx);
-  if (StellarSdk.rpc.Api.isSimulationError(sim)) throw new Error(sanitizeErrorText(sim.error));
-  return StellarSdk.scValToNative(sim.result.retval);
+  return demoSimResultNative(sim);
 }
 
 // One x402 exact payment tx: settler-sourced invoke of
@@ -119,23 +118,13 @@ async function buildPaymentTx({ to, amountStroops, nonce }) {
   return { tx, entry };
 }
 
-function simDenialCode(sim) {
-  const fromEvents = extractContractErrorCode(sim.events ?? sim.diagnosticEvents, VAULT);
-  if (fromEvents != null) return fromEvents;
-  const m = String(sim.error ?? "").match(/Error\(Contract, #(\d+)\)/);
-  return m ? Number(m[1]) : null;
-}
-
 // Enforce-mode simulation: the host actually runs __check_auth against
 // the signed entry (recording mode would not). This is the check a
 // facilitator's /verify performs before settlement.
 async function simulatePayment(opts) {
   const { tx } = await buildPaymentTx(opts);
   const sim = await rpc.simulateTransaction(tx, undefined, "enforce");
-  if (StellarSdk.rpc.Api.isSimulationError(sim)) {
-    return { ok: false, errorCode: simDenialCode(sim), error: sanitizeErrorText(sim.error) };
-  }
-  return { ok: true };
+  return demoSimDenialOrOk(sim, VAULT);
 }
 
 // Submission goes through the shared submitAndConfirmTx: the RPC
@@ -158,10 +147,8 @@ async function submitAndPoll(tx) {
 async function settlePayment({ to, amountStroops }) {
   const { tx } = await buildPaymentTx({ to, amountStroops });
   const sim = await rpc.simulateTransaction(tx, undefined, "enforce");
-  if (StellarSdk.rpc.Api.isSimulationError(sim)) {
-    throw new Error(`compliant payment denied in simulation: ${sanitizeErrorText(sim.error)}`);
-  }
-  const prepared = StellarSdk.rpc.assembleTransaction(tx, sim).build();
+  const prepared = demoSimAssemble(tx, sim,
+    "compliant payment denied in simulation: ");
   return submitAndPoll(prepared);
 }
 
@@ -177,10 +164,8 @@ async function forceDeniedPayment({ to, amountStroops }) {
     & ((1n << 62n) - 1n);
   const probe = await buildPaymentTx({ to: MERCHANT, amountStroops: 1000000n, nonce });
   const sim = await rpc.simulateTransaction(probe.tx, undefined, "enforce");
-  if (StellarSdk.rpc.Api.isSimulationError(sim)) {
-    throw new Error(`probe payment denied in simulation: ${sanitizeErrorText(sim.error)}`);
-  }
-  const prepared = StellarSdk.rpc.assembleTransaction(probe.tx, sim).build();
+  const prepared = demoSimAssemble(probe.tx, sim,
+    "probe payment denied in simulation: ");
   const denied = await buildPaymentTx({ to, amountStroops, nonce });
   const tx = StellarSdk.TransactionBuilder.fromXDR(prepared.toXDR(), StellarSdk.Networks.TESTNET);
   const op = tx.operations[0];

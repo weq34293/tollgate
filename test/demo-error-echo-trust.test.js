@@ -223,11 +223,16 @@ test("demo scripts route error text through sanitizeErrorText", () => {
   assert.match(verify, /sanitizeErrorText\(e\)/);
   for (const p of ["demo/facilitator-demo.js", "demo/fleet-native-demo.js"])
     assert.match(src(p), /Error = sanitizeErrorText\(e\)/, p);
+  // Sim answers route through src/demo-sim.js (isSimError /
+  // assertSimSuccess / simResultNative, sim.error string-only):
+  // no demo script touches sim.error / sim.result or the bare SDK
+  // isSimulationError itself any more.
   for (const p of ["demo/approval-demo.js", "demo/native-x402-demo.js",
-    "demo/force-denials.js"]) {
-    assert.ok(!/Error\(sim\.error\)|sim\.error\}`|\+ sim\.error/.test(src(p)),
-      `${p} still throws raw sim.error`);
-    assert.match(src(p), /sanitizeErrorText\(sim\.error\)/, p);
+    "demo/force-denials.js", "demo/verify-live.js",
+    "demo/fleet-native-demo.js"]) {
+    assert.ok(!/sim\.error(?![A-Za-z])|sim\.result|isSimulationError/.test(src(p)),
+      `${p} still reads the sim answer bare`);
+    assert.match(src(p), /from "..\/src\/demo-sim\.js"/, p);
   }
   assert.match(src("demo/usdc-setup.js"), /sanitizeErrorText\(/);
   assert.ok(!/e\.message/.test(src("demo/usdc-setup.js")));

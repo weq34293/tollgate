@@ -10,7 +10,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { readFileSync } from "node:fs";
 import { rpcFromEnv, submitAndConfirmTx } from "../src/vault.js";
 import { guardNoArgs } from "../src/no-args.js";
-import { sanitizeErrorText } from "../src/lint.js";
+import { demoSimAssemble } from "../src/demo-sim.js";
 import { assertEnvPresent, needSecret, parseDemoJson, validateFleetRegistry, forceDenialPlan } from "../src/demo-env.js";
 
 guardNoArgs("usage: node demo/force-denials.js  (no arguments; env: TOLLGATE_SECRET_<NAME> per fleet entry, optional TOLLGATE_RPC_URL own RPC provider — running it submits denied spends on-chain, fees apply)");
@@ -63,8 +63,7 @@ async function forceSpend({ contractId, signer, merchant, to, amount, probe }) {
     fee: "1000000", networkPassphrase: StellarSdk.Networks.TESTNET,
   }).addOperation(callOp(merchant, probe)).setTimeout(60).build();
   const sim = await rpc.simulateTransaction(simTx);
-  if (StellarSdk.rpc.Api.isSimulationError(sim)) throw new Error("probe sim failed: " + sanitizeErrorText(sim.error));
-  const prepared = StellarSdk.rpc.assembleTransaction(simTx, sim).build();
+  const prepared = demoSimAssemble(simTx, sim, "probe sim failed: ");
   const tx = StellarSdk.TransactionBuilder.fromXDR(prepared.toXDR(), StellarSdk.Networks.TESTNET);
   const op = tx.operations[0];
   const args = [
