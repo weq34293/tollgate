@@ -1022,15 +1022,41 @@ async function submitFootprintTx({ rpcImpl, signerKeypair, operation, sorobanDat
   catch (e) {
     throw new Error(`simulateTransaction failed: ${sanitizeErrorText(e)}`);
   }
-  let simError;
+  let simError, simIsError;
   try {
-    if (StellarSdk.rpc.Api.isSimulationError(sim)) simError = sim.error;
+    simIsError = StellarSdk.rpc.Api.isSimulationError(sim);
+    if (simIsError) simError = sim.error;
   } catch {
     throw new Error(
       "simulateTransaction returned a malformed response; value not echoed");
   }
-  if (simError !== undefined) {
-    throw new Error(`simulation failed: ${sanitizeErrorText(simError)}`);
+  if (simIsError) {
+    // An error answer always throws, and only a string sim.error
+    // is read — the same discipline as the spend paths'
+    // simErrorDenied. Keying on simError !== undefined let
+    // {error:undefined} assemble, sign and SEND, and
+    // sanitizeErrorText(simError) coerced non-strings (arbitrary
+    // toString called, Symbol/array echoed redacted) (2026-12-25
+    // probe). An honest string is byte-identical.
+    throw new Error(`simulation failed: ${typeof simError === "string"
+      ? sanitizeErrorText(simError) : "unknown error"}`);
+  }
+  // Not-an-error is not success: sim={} assembled, signed and sent
+  // (the footprint op never reads result.auth). Same criterion as
+  // vault.js assertSimSuccess, inline because vault imports this
+  // module: a readable result object plus a transactionData
+  // builder, or the malformed response names itself pre-signing.
+  let simShapeOk = false;
+  try {
+    const result = sim.result;
+    const transactionData = sim.transactionData;
+    simShapeOk = !!result && typeof result === "object"
+      && !!transactionData && typeof transactionData === "object"
+      && typeof transactionData.build === "function";
+  } catch { simShapeOk = false; }
+  if (!simShapeOk) {
+    throw new Error(
+      "simulateTransaction returned a malformed response; value not echoed");
   }
   let prepared, hash;
   try {

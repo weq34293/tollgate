@@ -333,6 +333,50 @@ export function simResultNative(sim) {
   }
 }
 
+/** Success-shape criterion for a simulation about to be assembled
+ *  and signed. isSimError only proves "not an error answer": a
+ *  garbage success (sim={}, [], {result:{}}) went straight into
+ *  assembleTransaction and threw unnamed ("reading 'auth'"), and
+ *  a throwing transactionData.build / result.auth getter rode
+ *  the seed out raw (2026-12-25 probe). A real success always
+ *  carries a result object and a transactionData builder; anything
+ *  else names the malformed shape before signing, value not
+ *  echoed. The assemble wrap at the call site stays as backstop
+ *  for deeper garbage (auth entries of the wrong shape). ttl.js
+ *  submitFootprintTx applies the same criterion inline — it
+ *  cannot import this module (vault imports ttl). */
+function assertSimSuccess(sim) {
+  let ok = false;
+  try {
+    const result = sim.result;
+    const transactionData = sim.transactionData;
+    ok = !!result && typeof result === "object"
+      && !!transactionData && typeof transactionData === "object"
+      && typeof transactionData.build === "function";
+  } catch { ok = false; }
+  if (!ok)
+    throw new Error(
+      "malformed simulation: success response has the wrong shape");
+}
+
+/** Success evidence for a simulation that is not assembled
+ *  (checkSpend): a decodable ScVal retval, read once. sim={} /
+ *  {result:{}} answered {ok:true} — a dry-run "safe to spend"
+ *  minted from garbage (2026-12-25 probe). simResultNative alone
+ *  is not enough here: a primitive retval maps to undefined for
+ *  the decode* field refusals downstream, and checkSpend has no
+ *  downstream decoder, so the ScVal shape itself is the check. */
+function assertSimRetval(sim) {
+  let retval;
+  try { retval = sim.result?.retval; } catch { retval = undefined; }
+  if (!(retval instanceof StellarSdk.xdr.ScVal))
+    throw new Error("malformed simulation: result has the wrong shape");
+  try { StellarSdk.scValToNative(retval); }
+  catch {
+    throw new Error("malformed simulation: result has the wrong shape");
+  }
+}
+
 /** Exact contract error code from a failed tx's diagnostic events.
  *  result_xdr only says "trapped"; the code lives in the diagnostic
  *  event topics ("error", Error(Contract, #n)) emitted by the vault,
@@ -571,7 +615,18 @@ async function invokeContractOnce({ contractId, method, args, signer,
     if (denied) return { ok: false, denied };
     throw new Error(`simulation failed: ${sanitizeErrorText(text)}`);
   }
-  const prepared = StellarSdk.rpc.assembleTransaction(tx, sim).build();
+  // Not-an-error is not success: garbage sim shapes name the
+  // malformed response before signing (assertSimSuccess), and the
+  // assemble wrap is the backstop for deeper garbage (auth of the
+  // wrong shape, a throwing auth getter) — sanitized like ttl.js's
+  // assemble/sign wrap, never the seed raw, nothing submitted.
+  assertSimSuccess(sim);
+  let prepared;
+  try {
+    prepared = StellarSdk.rpc.assembleTransaction(tx, sim).build();
+  } catch (e) {
+    throw new Error(`assemble transaction failed: ${sanitizeErrorText(e)}`);
+  }
   prepared.sign(signer);
   const hash = Buffer.from(prepared.hash()).toString("hex");
   let sent;
@@ -1522,6 +1577,11 @@ export class VaultClient {
       if (denied) return { ok: false, denied };
       throw new Error(`simulation failed: ${sanitizeErrorText(text)}`);
     }
+    // Not-an-error is not success: sim={} / {result:{}} answered
+    // {ok:true} — a dry-run "safe to spend" minted from garbage
+    // (2026-12-25 probe). The success evidence is a decodable
+    // ScVal result.retval (void for check_spend).
+    assertSimRetval(sim);
     return { ok: true };
   }
 
