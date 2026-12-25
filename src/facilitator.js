@@ -17,7 +17,7 @@
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { buildNativeX402AuthEntry } from "./x402-auth.js";
 import { checkIntent, validateIntentPolicy } from "./intent.js";
-import { checkStrKey, echoArg, sanitizeErrorText } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, isNamedError, errorMessageOf } from "./lint.js";
 import { standaloneOpts, kindArg, keypairArg, seedShaped }
   from "./opts.js";
 
@@ -677,7 +677,7 @@ export async function payViaFacilitator(opts, ...rest) {
   // a throwing getter inside it refuses named, seed never thrown.
   const intentPolicyCall = (fn) => {
     try { return fn(); } catch (e) {
-      if (/^(intentPolicy|intent policy)/.test(e?.message ?? ""))
+      if (isNamedError(e, /^(intentPolicy|intent policy)/))
         throw e;
       throw new Error("payViaFacilitator argument intentPolicy " +
         "must be readable; value not echoed");
@@ -783,7 +783,7 @@ export async function payViaFacilitator(opts, ...rest) {
       stage: "settle",
       outcomeUnknown: true,
       reason:
-        `settle outcome unknown (${reasonOf(err?.message) ?? "transport error"}): ` +
+        `settle outcome unknown (${reasonOf(errorMessageOf(err)) ?? "transport error"}): ` +
         "the payment may have landed — reconcile before retrying, a blind retry can double-pay",
       verify,
     };

@@ -6,7 +6,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { checkVaultTtl, maintainVaultTtl, SOROBAN_RPC_URL } from "./ttl.js";
 import { toStroops, fromStroops, I128_MAX } from "./amount.js";
 import { checkIntent, validateIntentPolicy } from "./intent.js";
-import { checkStrKey, echoArg, sanitizeErrorText, sanitizeRpcErrorText } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, sanitizeRpcErrorText, isNamedError } from "./lint.js";
 import { standaloneOpts, kindArg, keypairArg as ownerKeypairArg } from "./opts.js";
 
 export { toStroops, fromStroops } from "./amount.js";
@@ -572,8 +572,7 @@ export function invokeContract(opts, ...rest) {
     // Refusals reject, never throw sync: callers chain .catch on
     // the documented promise.
     return Promise.reject(
-      /^(unknown invokeContract|invokeContract (takes|arguments|argument)|rpcImpl must be|pass rpcUrl or rpcImpl)/
-        .test(e?.message ?? "") ? e
+      isNamedError(e, /^(unknown invokeContract|invokeContract (takes|arguments|argument)|rpcImpl must be|pass rpcUrl or rpcImpl)/) ? e
         : new Error(
           "invokeContract argument signer must be readable; " +
           "value not echoed"));
@@ -943,8 +942,7 @@ function rpcArg(name, snap, methods = undefined) {
     return resolveRpc({ rpcUrl: snap.rpcUrl, rpcImpl: snap.rpcImpl },
       methods);
   } catch (e) {
-    if (/^(pass rpcUrl or rpcImpl|rpcImpl must be|rpcUrl must)/
-        .test(e?.message ?? ""))
+    if (isNamedError(e, /^(pass rpcUrl or rpcImpl|rpcImpl must be|rpcUrl must)/))
       throw e;
     throw new Error(
       `${name} argument rpcImpl must be readable; value not echoed`);
@@ -1411,7 +1409,7 @@ export class VaultClient {
         // Honest malformed-policy refusals keep their named
         // bytes; a throwing policy getter must not throw its
         // seed through validation.
-        if (/^(intent policy|intentPolicy)/.test(e?.message ?? ""))
+        if (isNamedError(e, /^(intent policy|intentPolicy)/))
           throw e;
         throw new Error(
           "VaultClient constructor argument intentPolicy must be " +

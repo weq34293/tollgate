@@ -24,6 +24,13 @@ export declare const sanitizeErrorText: (e: unknown) => string;
  *  non-string RPC sendError names "unknown error" with no
  *  toString coercion. */
 export declare const sanitizeRpcErrorText: (e: unknown) => string;
+/** The string message of a real Error (read once), else null:
+ *  a throwing message getter or non-string message is null. */
+export declare const errorMessageOf: (e: unknown) => string | null;
+/** Named-error rethrow guard: true only for a real Error whose
+ *  string message starts with the prefix / matches the RegExp. */
+export declare const isNamedError: (
+  e: unknown, pattern: string | RegExp) => boolean;
 export declare function parseLintArgs(argv: string[]): {
   file: string | null;
   strict: boolean;

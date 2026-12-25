@@ -42,7 +42,7 @@ import { fileURLToPath } from "node:url";
 import { fromStroops, explorerTx, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
 import { loadRegistry } from "./dashboard.js";
 import { OWNER_EVENTS } from "./indexer.js";
-import { termSafe, echoArg, checkStrKey, sanitizeErrorText } from "./lint.js";
+import { termSafe, echoArg, checkStrKey, sanitizeErrorText, isNamedError } from "./lint.js";
 
 const amountFields = (amount) => amount == null
   ? { amountStroops: null, amount: null }
@@ -237,8 +237,7 @@ export function buildAuditReport(input = {}) {
   catch (e) {
     // A throwing getter on hand-built records must refuse named
     // sanitized, never throw the seed it hid behind.
-    if (e instanceof Error
-        && e.message.startsWith("audit report input malformed:"))
+    if (isNamedError(e, "audit report input malformed:"))
       throw e;
     badRecord("fleet", `unreadable record (${sanitizeErrorText(e)})`);
   }
@@ -509,7 +508,7 @@ const CSV_COLUMNS = ["ledger", "at", "vault", "contractId", "asset", "kind",
 export function reportToCsv(report) {
   try { return reportToCsvInner(report); }
   catch (e) {
-    if (e instanceof Error && e.message.startsWith("audit report CSV:"))
+    if (isNamedError(e, "audit report CSV:"))
       throw e;
     throw new Error("audit report CSV: unreadable report ("
       + sanitizeErrorText(e) + "); refusing to export it");

@@ -12,7 +12,7 @@
 // Plus live reads (policy / window / balance / allowlist) via simulation,
 // so the dashboard shows budget remaining as the contract itself sees it.
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { sanitizeErrorText, checkStrKey, echoArg } from "./lint.js";
+import { sanitizeErrorText, checkStrKey, echoArg, isNamedError } from "./lint.js";
 import { DENY_REASONS, OWNER_ADMIN_METHODS, SOROBAN_RPC, HORIZON_URL, assertHorizonUrl, extractContractErrorCode, decodePendingQueue, decodeSimAmount, decodePolicyState, decodeWindowState, decodeMerchantWindowState, decodeAllowlist, isSimError, simResultNative } from "./vault.js";
 
 export { extractContractErrorCode };
@@ -1190,7 +1190,7 @@ export function summarizeFleet(vaults) {
       }
       return { v, asset, events, denials, denialsIncomplete, stateRec };
     } catch (e) {
-      if (e.message?.startsWith("summarizeFleet")) throw e;
+      if (isNamedError(e, "summarizeFleet")) throw e;
       throw new Error(
         `${where} could not be read (${sanitizeErrorText(e)})`);
     }
@@ -1199,7 +1199,7 @@ export function summarizeFleet(vaults) {
   try {
     records = Array.from(vaults, snapshot);
   } catch (e) {
-    if (e.message?.startsWith("summarizeFleet")) throw e;
+    if (isNamedError(e, "summarizeFleet")) throw e;
     throw new Error(
       `summarizeFleet: vaults could not be read (${sanitizeErrorText(e)})`);
   }
@@ -1316,7 +1316,7 @@ export async function indexFleet(registry, opts = {}) {
                        "merchant", "owner", "network"])
         if (raw[f] !== undefined) entry[f] = raw[f];
     } catch (e) {
-      if (e.message?.startsWith(where)) throw e;
+      if (isNamedError(e, where)) throw e;
       throw new Error(
         `${where} could not be read (${sanitizeErrorText(e)})`);
     }

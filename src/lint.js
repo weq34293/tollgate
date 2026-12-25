@@ -187,37 +187,49 @@ export const echoArg = (v) => {
 // that prefix rode every simulate/intent/lint/diff wrapper
 // (2026-12-24 probe). Bounded both sides so an honest G... address
 // (an S/C inside its 56 chars) is never half-redacted.
+//
+// Only a string, or an Error whose message is a string read once,
+// is rendered at all: the earlier String(e?.message ?? e)
+// coercion called an arbitrary toString on a non-string throw
+// and echoed its marker, rode a Symbol description out, and
+// rendered a plain object's message / a number / an array
+// (2026-12-25 probe — first proven on the TX_UNCONFIRMED
+// last-RPC-error suffix, then at every call site). Anything else
+// names "unknown error" and no toString is called; honest
+// string/Error text is byte-identical to the coercion era.
+export const errorMessageOf = (e) => {
+  if (!(e instanceof Error)) return null;
+  let message;
+  try { message = e.message; } catch { return null; }
+  return typeof message === "string" ? message : null;
+};
 export const sanitizeErrorText = (e) => {
-  let text;
-  try { text = String(e?.message ?? e); }
-  catch { return "unknown error"; }
-  if (text === "null" || text === "undefined") return "unknown error";
+  const text = typeof e === "string" ? e : errorMessageOf(e);
+  if (text === null || text === "null" || text === "undefined")
+    return "unknown error";
   return redactShapes(text
     .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/g, " "))
     .slice(0, 200);
 };
+// The TX_UNCONFIRMED "(last RPC error: …)" suffix alias: its
+// value is untrusted RPC data, and sanitizeErrorText now applies
+// the same string-or-string-message-Error discipline everywhere.
+export const sanitizeRpcErrorText = sanitizeErrorText;
 
-// The TX_UNCONFIRMED "(last RPC error: …)" suffix: its value is
-// untrusted RPC data (sent.sendError read off the send response,
-// or whatever getTransaction threw), not necessarily an Error
-// this process raised. sanitizeErrorText's String(e?.message ?? e)
-// coercion called an arbitrary toString on a non-string sendError
-// and echoed its marker, rode a Symbol description out redacted,
-// and coerced even an Error whose message was an evil object
-// (2026-12-25 probe) — the sim.error surfaces already read only a
-// string for exactly this reason. Only a string, or an Error
-// whose message is a string read once, is rendered (through
-// sanitizeErrorText, so honest "RPC 503" is byte-identical);
-// anything else names "unknown error" and no toString is called.
-export const sanitizeRpcErrorText = (e) => {
-  if (typeof e === "string") return sanitizeErrorText(e);
-  if (e instanceof Error) {
-    let message;
-    try { message = e.message; } catch { return "unknown error"; }
-    return typeof message === "string"
-      ? sanitizeErrorText(message) : "unknown error";
-  }
-  return "unknown error";
+// Named-error rethrow guards ("our own refusal passes through,
+// anything else refuses named sanitized") read e.message under
+// the same discipline: bare e.message.startsWith /
+// regex.test(e?.message) let a throwing message getter ride its
+// seed out, crashed unnamed on a non-string message or a null
+// throw, and rethrew a plain/evil-message object whole when its
+// forged prefix matched (2026-12-25 probe). Only a real Error
+// with a string message can be named; pattern is a prefix string
+// or a RegExp.
+export const isNamedError = (e, pattern) => {
+  const message = errorMessageOf(e);
+  if (message === null) return false;
+  return typeof pattern === "string"
+    ? message.startsWith(pattern) : pattern.test(message);
 };
 
 // Stroops -> XLM decimal, through amount.js fromStroops — the one

@@ -26,7 +26,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { indexFleet } from "./indexer.js";
 import { fromStroops, explorerTx, explorerContract, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
-import { lintPolicy, fmtStroops, checkStrKey, echoArg, sanitizeErrorText } from "./lint.js";
+import { lintPolicy, fmtStroops, checkStrKey, echoArg, sanitizeErrorText, isNamedError } from "./lint.js";
 import { diffPolicies, ceilingRatioText } from "./diff.js";
 // Identity echo that preserves a muxed (M…) address: echoArg's seed
 // shape matches inside the 69-char muxed form and would hide the
@@ -342,8 +342,7 @@ export function stateMalformed(v) {
 export function annotateFleet(data) {
   try { return annotateFleetInner(data); }
   catch (e) {
-    if (e instanceof Error
-        && e.message.startsWith("dashboard fleet malformed:"))
+    if (isNamedError(e, "dashboard fleet malformed:"))
       throw e;
     throw new Error("dashboard fleet malformed: unreadable fleet ("
       + sanitizeErrorText(e) + ")");
