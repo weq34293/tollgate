@@ -85,8 +85,20 @@ function stroops(value, where, { nullable = false } = {}) {
   // then rejects. Zero padding and i128 edges stay exact.
   if (typeof value !== "bigint"
       && !(typeof value === "string" && /^-?\d+$/.test(value))
-      && !(typeof value === "number" && Number.isSafeInteger(value)))
-    badRecord(where, `amount ${show(JSON.stringify(String(value)))} is not an integer stroops value`);
+      && !(typeof value === "number" && Number.isSafeInteger(value))) {
+    // Echo only primitives whose String() runs no user code: an
+    // evil amount object's toString was called here and its marker
+    // rode the refusal, as did a Symbol description (2026-12-26
+    // probe). Primitive echoes go through echoArg redaction before
+    // show() truncation — truncating first left a seed-shaped
+    // string's 32-char prefix (or a credentialed URL) whole, past
+    // the bounded redaction shape. Honest primitive text identical.
+    const shown = typeof value === "string" || typeof value === "number"
+        || typeof value === "boolean"
+      ? show(echoArg(JSON.stringify(String(value))))
+      : "(value not echoed)";
+    badRecord(where, `amount ${shown} is not an integer stroops value`);
+  }
   try { fromStroops(value); }
   catch (e) { badRecord(where, `amount ${e.message}`); }
   const n = BigInt(value);
@@ -575,6 +587,16 @@ unset reads the public testnet endpoints; junk refuses startup
 named, value never echoed).`;
 
 export function parseReportArgs(argv) {
+  // Deploy/lint convention: argv is an array of strings.
+  // Unvalidated, an evil element's toString was called and its
+  // marker echoed (a throwing one rethrew raw), a Symbol
+  // description rode the refusal, and a startsWith()=>false
+  // object in --out value position was accepted as the path
+  // itself (2026-12-26 probe).
+  if (!Array.isArray(argv)
+      || argv.some((a) => typeof a !== "string"))
+    throw new Error("parseReportArgs argument argv must be an " +
+      "array of strings; value not echoed");
   const out = { format: "json", out: null, registry: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];

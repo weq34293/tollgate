@@ -51,6 +51,16 @@ export const DASHBOARD_USAGE =
  *  missing/flag-like --registry value must never fall back to
  *  serving the demo fleet as if it were the owner's. */
 export function parseDashboardArgs(argv, env = {}) {
+  // Deploy/lint convention: argv is an array of strings.
+  // Unvalidated, a null/number/Symbol element crashed unnamed on
+  // startsWith, an evil element's startsWith/toString were called
+  // and its marker echoed, and a startsWith()=>false object in
+  // --registry value position was accepted as the path itself
+  // (2026-12-26 probe).
+  if (!Array.isArray(argv)
+      || argv.some((a) => typeof a !== "string"))
+    throw new Error("parseDashboardArgs argument argv must be an " +
+      "array of strings; value not echoed");
   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h"))
     return { registryPath: null, help: true };
   let registryPath = env.TOLLGATE_REGISTRY?.trim() || null;

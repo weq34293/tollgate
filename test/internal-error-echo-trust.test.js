@@ -10,8 +10,10 @@ import {
 } from "../src/lint.js";
 import { parseDiffArgs, main as diffMain } from "../src/diff.js";
 import { readOptionalDemoJson } from "../src/demo-env.js";
-import { buildAuditReport } from "../src/report.js";
-import { loadState } from "../src/notify.js";
+import { buildAuditReport, parseReportArgs } from "../src/report.js";
+import { parseDashboardArgs } from "../src/dashboard.js";
+import { loadState, parseArgs as parseNotifyArgs } from "../src/notify.js";
+import { parseArgs as parseTtlArgs } from "../src/ttl-keeper.js";
 import { main as deployMain } from "../src/deploy-vault.js";
 
 // The internal e.message direct renders left after the 2026-12-25
@@ -178,4 +180,97 @@ test("internal-echo: honest-only chains pinned byte-identical", async () => {
   // fs Error is Node's own.
   assert.equal(await refusal(() => deployMain(["/nonexistent/x.json"])),
     "ENOENT: no such file or directory, open '/nonexistent/x.json'");
+});
+
+// Residuals from the round above (2026-12-26 probe): report's
+// amount type gate echoed String(value) — an evil amount object's
+// toString was called and its marker rode the refusal, a Symbol
+// description rode it, and a seed-shaped / credentialed-URL string
+// amount echoed through show() truncation with no redaction (a
+// 32-char seed prefix whole). And the dashboard/report/notify/
+// ttl-keeper argv parsers never validated element types (lint/diff
+// joined last round): null/number/Symbol elements crashed unnamed
+// on startsWith, an evil element's startsWith/toString/trim were
+// called and its marker echoed via echoArg(String(v)), a throwing
+// toString rethrew raw, and a startsWith()=>false object in value
+// position was accepted as the registry/out/state path itself.
+// Same discipline: argv arrays of strings named-refused, and the
+// amount gate echoes only primitives (String() runs no user code)
+// through echoArg redaction before show() truncation.
+test("internal-echo: report amount gate never calls/echoes evil value", async () => {
+  const contractId = StellarSdk.StrKey.encodeContract(Buffer.alloc(32, 7));
+  const to = StellarSdk.Keypair.random().publicKey();
+  const rep = (amount) => () => buildAuditReport({ vaults: [{
+    contractId, name: "v", denials: [],
+    events: [{ kind: "spend", to, amount, ledger: 1,
+      txHash: "a".repeat(64), at: null }],
+  }] });
+  const tail = " is not an integer stroops value; refusing to export " +
+    "false totals — re-index or fix the record";
+  const head = "audit report input malformed: vault v spend at ledger 1 amount ";
+  let calls = 0;
+  const evil = { toString: () => { calls++; return MARK; } };
+  for (const bad of [evil, Symbol(MARK), {}, [1, 2], () => MARK]) {
+    assert.equal(await refusal(rep(bad)), `${head}(value not echoed)${tail}`);
+  }
+  assert.equal(calls, 0, "evil amount toString must not be called");
+  // Seed-shaped / credentialed string amounts redact before the
+  // show() truncation (truncating first would leave a 32-char
+  // prefix the bounded redaction shape no longer matches).
+  const seed = "S" + "A".repeat(55);
+  for (const bad of [seed, seed.slice(0, 32)]) {
+    assert.equal(await refusal(rep(bad)), `${head}"[strkey]"${tail}`);
+  }
+  // echoArg's URL shape eats the closing JSON quote too; the
+  // credential itself never rides.
+  assert.equal(await refusal(rep("https://user:pass@host/x")),
+    `${head}"[url]${tail}`);
+  // Honest primitive echoes byte-identical.
+  for (const [value, shown] of [["12x", '"12x"'], [1.5, '"1.5"'],
+      [true, '"true"'], [NaN, '"NaN"'],
+      ["12\x1b[31m", '"12\\u001b[31m"'],
+      ["x".repeat(100), `"${"x".repeat(31)}…(102 chars)`]]) {
+    assert.equal(await refusal(rep(value)), `${head}${shown}${tail}`);
+  }
+});
+
+test("internal-echo: dashboard/report/notify/ttl argv must be strings", async () => {
+  let calls = 0;
+  const evil = { startsWith: () => { calls++; return false; },
+    toString: () => { calls++; return MARK; },
+    trim: () => { calls++; return MARK; } };
+  const parsers = [
+    ["parseDashboardArgs", (a) => parseDashboardArgs(a, {}), "--registry"],
+    ["parseReportArgs", (a) => parseReportArgs(a), "--out"],
+    ["parseArgs", (a) => parseNotifyArgs(a, {}), "--state"],
+    ["parseArgs", (a) => parseTtlArgs(a, {}), "--vault"],
+  ];
+  for (const [name, parse, flag] of parsers) {
+    const named = `${name} argument argv must be an array of strings; ` +
+      "value not echoed";
+    for (const bad of [evil, null, 42, true, Symbol(MARK)]) {
+      assert.equal(await refusal(() => parse([bad])), named);
+      assert.equal(await refusal(() => parse([flag, bad])), named);
+    }
+    for (const bad of [null, "--help", 42]) {
+      assert.equal(await refusal(() => parse(bad)), named);
+    }
+  }
+  assert.equal(calls, 0, "evil element methods must not be called");
+  // Honest parse byte-identical.
+  assert.deepEqual(parseDashboardArgs([], {}),
+    { registryPath: null, help: false });
+  assert.deepEqual(parseDashboardArgs(["--registry", "x.json"], {}),
+    { registryPath: "x.json", help: false });
+  assert.deepEqual(parseDashboardArgs(["--help"], {}),
+    { registryPath: null, help: true });
+  assert.deepEqual(parseReportArgs(["--format", "csv", "--out", "r.csv"]),
+    { format: "csv", out: "r.csv", registry: null });
+  const notify = parseNotifyArgs(["--once"], {});
+  assert.equal(notify.once, true);
+  assert.equal(notify.intervalSec, 15);
+  assert.deepEqual(notify.vaults, []);
+  assert.deepEqual(parseTtlArgs(["--check"], {}),
+    { vaults: [], check: true, help: false,
+      thresholdLedgers: 120960, extendToLedgers: 518400 });
 });

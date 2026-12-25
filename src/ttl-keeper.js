@@ -67,6 +67,14 @@ function ledgerArg(name, value) {
 }
 
 export function parseArgs(argv, env = {}) {
+  // Deploy/lint convention: argv is an array of strings.
+  // Unvalidated, a null/number/Symbol element crashed unnamed on
+  // startsWith and an evil element's startsWith/toString were
+  // called and its marker echoed (2026-12-26 probe).
+  if (!Array.isArray(argv)
+      || argv.some((a) => typeof a !== "string"))
+    throw new Error("parseArgs argument argv must be an " +
+      "array of strings; value not echoed");
   // A TOLLGATE_VAULT that is set but parses to no ids (",", spaces)
   // is a config error, not "keep the demo fleet": silently falling
   // back would maintain (and fee-spend on) the wrong vaults and

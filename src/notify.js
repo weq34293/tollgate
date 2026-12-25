@@ -458,6 +458,17 @@ function envText(env, name) {
 }
 
 export function parseArgs(argv, env = process.env) {
+  // Deploy/lint convention: argv is an array of strings.
+  // Unvalidated, an evil element's toString was called and its
+  // marker echoed (a throwing one rethrew raw), a Symbol
+  // description rode the refusal, null/number elements crashed
+  // unnamed in next(), and a startsWith/trim object in --state
+  // value position was accepted as the state path itself
+  // (2026-12-26 probe).
+  if (!Array.isArray(argv)
+      || argv.some((a) => typeof a !== "string"))
+    throw new Error("parseArgs argument argv must be an " +
+      "array of strings; value not echoed");
   // A TOLLGATE_VAULT that is set but parses to no ids (",", spaces)
   // is a config error, not "watch the deployment demo vault":
   // silently falling back reports the wrong vault healthy while
