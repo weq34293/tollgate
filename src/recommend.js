@@ -40,7 +40,7 @@
 // structural errors, e.g. windowLimit < perTxCap) is reported but
 // never recommended, however well simulate() scores it.
 import { simulate } from "./simulate.js";
-import { lintPolicy } from "./lint.js";
+import { lintPolicy, echoArg } from "./lint.js";
 import { toStroops, fromStroops } from "./vault.js";
 
 const DAY = 17_280; // ledgers/day at ~5s/ledger, as in examples/scenarios.js
@@ -48,10 +48,30 @@ const MAX_ALLOWLIST = 64; // on-chain cap (#12)
 
 // --- amount helpers (all internal arithmetic in stroops BigInt) ---
 
+// Invalid-amount refusal echo (2026-12-26 probe): bare
+// JSON.stringify(value) called an evil amount's toJSON and echoed
+// its marker (a throwing toJSON rethrew raw), echoed a seed-shaped
+// string and a credentialed URL whole with no redaction or length
+// cap, and crashed unnamed on BigInt/circular values. Report's
+// field-gate discipline: echo only string/number/boolean
+// primitives (no user code runs) through echoArg redaction;
+// null/undefined keep their JSON-era rendering ("null"/
+// "undefined", NaN/Infinity as "null"); everything else is
+// "(value not echoed)". Honest primitive text byte-identical.
+// parseAmount's must-be-positive refusal below needs no gate:
+// toStroops has already accepted only a number/string and
+// rejected negatives, so only a zero-valued primitive reaches it.
+const shownAmount = (value) => value === undefined ? "undefined"
+  : value === null ? "null"
+  : typeof value === "string" || typeof value === "number"
+      || typeof value === "boolean"
+    ? echoArg(JSON.stringify(value))
+    : "(value not echoed)";
+
 function parseAmount(value, what) {
   let s;
   try { s = toStroops(value); }
-  catch { throw new Error(`${what} is not a valid amount: ${JSON.stringify(value)}`); }
+  catch { throw new Error(`${what} is not a valid amount: ${shownAmount(value)}`); }
   if (s <= 0n) throw new Error(`${what} must be positive: ${JSON.stringify(value)}`);
   return s;
 }
@@ -148,7 +168,7 @@ function normaliseOptions(options) {
   let maxAttackLoss = null;
   if (o.maxAttackLoss != null) {
     try { maxAttackLoss = toStroops(o.maxAttackLoss); }
-    catch { throw new Error(`options.maxAttackLoss is not a valid amount: ${JSON.stringify(o.maxAttackLoss)}`); }
+    catch { throw new Error(`options.maxAttackLoss is not a valid amount: ${shownAmount(o.maxAttackLoss)}`); }
     if (maxAttackLoss < 0n) throw new Error("options.maxAttackLoss must be >= 0");
   }
   if (o.maxTxsPerWindow != null

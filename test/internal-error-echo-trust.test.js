@@ -15,6 +15,7 @@ import { parseDashboardArgs } from "../src/dashboard.js";
 import { loadState, parseArgs as parseNotifyArgs } from "../src/notify.js";
 import { parseArgs as parseTtlArgs } from "../src/ttl-keeper.js";
 import { main as deployMain } from "../src/deploy-vault.js";
+import { recommendPolicy } from "../src/recommend.js";
 
 // The internal e.message direct renders left after the 2026-12-25
 // thrown-value seal (2026-12-26 probe, harmless marker): most are
@@ -397,4 +398,86 @@ test("internal-echo: report field honest echoes byte-identical", async () => {
   assert.equal(await refusal(repEv(ev({ kind: "owner",
       action: "junk", amount: null }))),
     `${head}unknown owner action "junk" at ledger 1${tail}`);
+});
+
+// Residual from the round above (2026-12-26 probe): recommend's
+// two invalid-amount refusals (parseAmount, shared by traffic
+// amounts and baselinePolicy caps, and options.maxAttackLoss)
+// echoed bare JSON.stringify(value) — an evil amount's toJSON was
+// called and its marker rode the refusal (a throwing toJSON
+// rethrew raw), a seed-shaped string and a credentialed URL rode
+// whole with no redaction or length cap, BigInt/circular values
+// crashed unnamed, and Symbol/function rendered "undefined".
+// Same discipline as report's field gates: echo only string/
+// number/boolean primitives (null/undefined keep their JSON-era
+// rendering) through echoArg redaction, "(value not echoed)" for
+// everything else — no user code runs. parseAmount's must-be-
+// positive refusal needs no gate and is untouched: toStroops has
+// already accepted only a number/string and rejected negatives,
+// so only a zero-valued primitive reaches it (pinned below).
+test("internal-echo: recommend amount gates never call/echo evil value", async () => {
+  const traffic = (amount) => [{ to: "GMERCHANT", amount, ledger: 1 }];
+  const sites = [
+    ["traffic[0].amount", (v) => () => recommendPolicy(traffic(v))],
+    ["baselinePolicy.perTxCap", (v) => () => recommendPolicy(traffic(1),
+      { baselinePolicy: { perTxCap: v, windowLimit: 10 } })],
+    ["options.maxAttackLoss", (v) => () => recommendPolicy(traffic(1),
+      { maxAttackLoss: v })],
+  ];
+  let calls = 0;
+  const evil = { toJSON: () => { calls++; return MARK; },
+    toString: () => { calls++; return MARK; } };
+  const circ = {}; circ.self = circ;
+  for (const [name, make] of sites) {
+    for (const bad of [evil, { toJSON: () => { calls++; throw new Error(MARK); } },
+        Symbol(MARK), 5n, {}, [1, 2], [evil], circ, () => MARK]) {
+      assert.equal(await refusal(make(bad)),
+        `${name} is not a valid amount: (value not echoed)`);
+    }
+    const seed = "S" + "A".repeat(55);
+    for (const bad of [seed, seed.slice(0, 32)]) {
+      assert.equal(await refusal(make(bad)),
+        `${name} is not a valid amount: "[strkey]"`);
+    }
+    // echoArg's URL shape eats the closing JSON quote too; the
+    // credential itself never rides.
+    assert.equal(await refusal(make("https://user:pass@host/x")),
+      `${name} is not a valid amount: "[url]`);
+    // A giant junk string is capped by echoArg, not echoed whole.
+    assert.equal(await refusal(make("x".repeat(300))),
+      `${name} is not a valid amount: "${"x".repeat(199)}…(302 chars)`);
+    // Bidi format chars render as visible escapes, never raw.
+    const msg = await refusal(make("12\u202e34"));
+    assert.equal(msg, `${name} is not a valid amount: "12\\x202e34"`);
+  }
+  assert.equal(calls, 0, "evil toJSON/toString must not be called");
+});
+
+test("internal-echo: recommend amount honest echoes byte-identical", async () => {
+  const traffic = (amount) => [{ to: "GMERCHANT", amount, ledger: 1 }];
+  for (const [value, shown] of [["junk", '"junk"'], [-5, "-5"],
+      ["-5", '"-5"'], [true, "true"], [null, "null"],
+      [undefined, "undefined"], [NaN, "null"], [Infinity, "null"],
+      ["12\x1b[31m", '"12\\u001b[31m"'], ["0.00000001", '"0.00000001"']]) {
+    assert.equal(await refusal(() => recommendPolicy(traffic(value))),
+      `traffic[0].amount is not a valid amount: ${shown}`);
+  }
+  for (const [value, shown] of [["junk", '"junk"'], [-5, "-5"],
+      [true, "true"], [NaN, "null"]]) {
+    assert.equal(await refusal(() => recommendPolicy(traffic(1),
+        { maxAttackLoss: value })),
+      `options.maxAttackLoss is not a valid amount: ${shown}`);
+  }
+  // maxAttackLoss null/undefined means absent, zero is a real cap.
+  for (const absent of [null, undefined, 0]) {
+    assert.ok(recommendPolicy(traffic(1),
+      { maxAttackLoss: absent }).policy);
+  }
+  // Must-be-positive gate (untouched): only zero-valued number/
+  // string primitives reach it past toStroops.
+  for (const [value, shown] of [[0, "0"], [-0, "0"], ["0", '"0"'],
+      ["-0", '"-0"'], [" 0.00 ", '" 0.00 "'], ["+0e5", '"+0e5"']]) {
+    assert.equal(await refusal(() => recommendPolicy(traffic(value))),
+      `traffic[0].amount must be positive: ${shown}`);
+  }
 });
