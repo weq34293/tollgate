@@ -4,7 +4,7 @@
 // second, drifting copy of the unknown-key / extra-argument /
 // throwing-getter discipline. Internal module: not part of the
 // curated package API.
-import { echoArg } from "./lint.js";
+import { checkStrKey, echoArg } from "./lint.js";
 
 /** Standalone exported-function opts discipline (2026-12-25
  *  probe): rotateAgent/setMerchantCap/getMerchantCap/
@@ -70,3 +70,60 @@ export function standaloneOpts(name, opts, fields, rest, identity = null,
   }
   return snap;
 }
+
+/** Kind-checked StrKey field (contractId/vaultId/tokenId are
+ *  C..., sourceAccount is a funded G...): a wrong-kind or
+ *  seed-shaped value refuses named before any RPC/signing, the
+ *  seed never echoed, other junk through echoArg. Shared by the
+ *  vault and facilitator entries — one copy, no drift. */
+export function kindArg(name, field, value, kind, label) {
+  if (typeof value !== "string" || value === "")
+    throw new Error(
+      `${name} argument ${field} must be a ${label} string`);
+  const checked = checkStrKey(value);
+  if (checked.kind === "secret")
+    throw new Error(
+      `${name} argument ${field} must be a ${label}, ` +
+      `not a secret seed (S...): value not echoed`);
+  if (checked.error || checked.kind !== kind)
+    throw new Error(
+      `${name} argument ${field} ${echoArg(value)} is not a valid ` +
+      `${label}`);
+  return value;
+}
+
+/** Keypair shape: publicKey()/sign() present and publicKey() a
+ *  G... account, read/called once here so a seed-string, missing,
+ *  or seed-returning/throwing keypair refuses named before RPC
+ *  or signing instead of unnamed mid-flow (or the seed reaching
+ *  an RPC provider / facilitator). Value never echoed. Shared by
+ *  the vault (ownerKeypair/signer) and facilitator
+ *  (agentKeypair) entries. */
+export function keypairArg(name, value, field = "ownerKeypair") {
+  let pub;
+  try {
+    if (!value || typeof value !== "object"
+        || typeof value.publicKey !== "function"
+        || typeof value.sign !== "function")
+      throw new Error("shape");
+    pub = value.publicKey();
+  } catch {
+    throw new Error(
+      `${name} argument ${field} must be a Stellar keypair ` +
+      `(publicKey()/sign()); value not echoed`);
+  }
+  const checked = typeof pub === "string" ? checkStrKey(pub) : {};
+  if (checked.error || checked.kind !== "account")
+    throw new Error(
+      `${name} argument ${field} must be a Stellar keypair ` +
+      `(publicKey() a G... account); value not echoed`);
+  return value;
+}
+
+/** Exact seed shape (checksum-valid or shape-only): a secret
+ *  pasted into a non-secret field (deploy source/network/wasm,
+ *  facilitator apiKey/resource/URL) must refuse named, never be
+ *  transmitted or rendered. */
+export const seedShaped = (v) =>
+  typeof v === "string"
+  && (checkStrKey(v).kind === "secret" || /^S[A-Z2-7]{55}$/.test(v));

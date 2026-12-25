@@ -407,6 +407,10 @@ export declare function buildNativeX402AuthEntry(opts: {
   credentialsVersion?: 1 | 2;
 }): { entry: unknown; entryXdrBase64: string; payloadHashHex: string };
 
+/** Unknown/typo/identity keys, extra arguments, non-object
+ *  shapes, throwing getters, junk addresses/amount/keypair/
+ *  resource refuse named (values never echoed, seed-shaped
+ *  resource text never embedded) before signing. */
 export declare function buildFacilitatorPayment(
   opts: FacilitatorPaymentOpts): {
   paymentPayload: Record<string, unknown>;
@@ -414,9 +418,15 @@ export declare function buildFacilitatorPayment(
   signatureExpirationLedger: number;
 };
 
-/** Throws named unless https (http only on loopback). */
+/** Throws named unless https (http only on loopback); control
+ *  characters / a seed in the URL and extra arguments refuse. */
 export declare function validateFacilitatorUrl(facilitatorUrl: string): string;
 
+/** Unknown/typo keys (api_key would send unauthenticated),
+ *  extra arguments, junk apiKey/timeoutMs/fetchImpl and
+ *  non-serializable or seed-carrying payload/requirements
+ *  refuse named before any network call; junk response shapes
+ *  refuse named, transport errors propagate unchanged. */
 export declare function facilitatorPost(opts: {
   facilitatorUrl: string;
   route: string;
@@ -440,7 +450,11 @@ export declare function facilitatorSettleVerdict(
   { outcome: "settled"; transaction: string }
   | { outcome: "refused" } | { outcome: "unknown" };
 
-/** One-call buyer path: policy preflight -> /verify -> policy
+/** Unknown/typo keys (chek would skip the policy gate), extra
+ *  arguments and every junk entry shape refuse named before the
+ *  policy check or any network call; the payment is snapshotted
+ *  so check() gates the exact payee/amount signed.
+ *  One-call buyer path: policy preflight -> /verify -> policy
  *  re-check -> /settle. outcomeUnknown means reconcile before
  *  retrying (a blind retry can double-pay). */
 export declare function payViaFacilitator(opts: {

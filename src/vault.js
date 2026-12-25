@@ -7,7 +7,7 @@ import { checkVaultTtl, maintainVaultTtl, SOROBAN_RPC_URL } from "./ttl.js";
 import { toStroops, fromStroops, I128_MAX } from "./amount.js";
 import { checkIntent, validateIntentPolicy } from "./intent.js";
 import { checkStrKey, echoArg, sanitizeErrorText } from "./lint.js";
-import { standaloneOpts } from "./opts.js";
+import { standaloneOpts, kindArg, keypairArg as ownerKeypairArg } from "./opts.js";
 
 export { toStroops, fromStroops } from "./amount.js";
 
@@ -656,56 +656,10 @@ function ownerAddrString(name, field, value) {
 const ownerAddr = (name, field, value) =>
   addr(ownerAddrString(name, field, value));
 
-/** Kind-checked StrKey field (contractId is C..., sourceAccount
- *  is a funded G...): ownerAddrString's G/M/C acceptance is for
- *  merchant/agent fields; a G vault id or C source account only
- *  ever failed later, unnamed, after an RPC round-trip. */
-function kindArg(name, field, value, kind, label) {
-  if (typeof value !== "string" || value === "")
-    throw new Error(
-      `${name} argument ${field} must be a ${label} string`);
-  const checked = checkStrKey(value);
-  if (checked.kind === "secret")
-    throw new Error(
-      `${name} argument ${field} must be a ${label}, ` +
-      `not a secret seed (S...): value not echoed`);
-  if (checked.error || checked.kind !== kind)
-    throw new Error(
-      `${name} argument ${field} ${echoArg(value)} is not a valid ` +
-      `${label}`);
-  return value;
-}
-
 const contractIdArg = (name, v) =>
   kindArg(name, "contractId", v, "contract", "contract address (C...)");
 const sourceAccountArg = (name, v) =>
   kindArg(name, "sourceAccount", v, "account", "public key (G...)");
-
-/** Owner keypair shape: publicKey()/sign() present and
- *  publicKey() a G... account, read/called once here so a
- *  seed-string, missing, or seed-returning/throwing keypair
- *  refuses named before RPC instead of unnamed mid-invoke (or
- *  the seed reaching getAccount). Value never echoed. */
-function ownerKeypairArg(name, value, field = "ownerKeypair") {
-  let pub;
-  try {
-    if (!value || typeof value !== "object"
-        || typeof value.publicKey !== "function"
-        || typeof value.sign !== "function")
-      throw new Error("shape");
-    pub = value.publicKey();
-  } catch {
-    throw new Error(
-      `${name} argument ${field} must be a Stellar keypair ` +
-      `(publicKey()/sign()); value not echoed`);
-  }
-  const checked = typeof pub === "string" ? checkStrKey(pub) : {};
-  if (checked.error || checked.kind !== "account")
-    throw new Error(
-      `${name} argument ${field} must be a Stellar keypair ` +
-      `(publicKey() a G... account); value not echoed`);
-  return value;
-}
 
 /** resolveRpc with the function named: its own refusals (both
  *  set, junk rpcImpl, credentialed/plaintext rpcUrl) pass

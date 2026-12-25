@@ -17,12 +17,217 @@
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { buildNativeX402AuthEntry } from "./x402-auth.js";
 import { checkIntent, validateIntentPolicy } from "./intent.js";
-import { sanitizeErrorText } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText } from "./lint.js";
+import { standaloneOpts, kindArg, keypairArg, seedShaped }
+  from "./opts.js";
 
 const { xdr } = StellarSdk;
 
 /** Estimated ledger close time the scheme uses for expiration math. */
 export const ESTIMATED_LEDGER_SECONDS = 5;
+
+
+/** Facilitator-entry opts discipline (2026-12-25 probe): the
+ *  three entries destructured bare — unknown keys (netwrok
+ *  believed to pick pubnet, an ownerKeypair seed believed to
+ *  sign, api_key believed to authenticate while no Authorization
+ *  header was sent, a chek typo silently skipping the policy
+ *  gate and settling, intentPolic believed to bind purpose) and
+ *  extra arguments were silently ignored, null threw unnamed, a
+ *  throwing getter threw the seed itself, payTo rode the SDK
+ *  address error whole (seed/ANSI/credentialed URL), a
+ *  seed-shaped resource was embedded in the payload sent to the
+ *  facilitator, a numeric/object/seed-shaped apiKey was coerced
+ *  into the Bearer header and transmitted, timeoutMs/fetchImpl
+ *  junk failed unnamed (in payViaFacilitator only after the
+ *  policy check's side effects), a seed/circular/getter
+ *  paymentPayload was transmitted or threw its seed at
+ *  stringify, a seed in the facilitator URL path was sent, junk
+ *  fetch responses returned a seed-shaped status verbatim, and
+ *  a payment amount getter could show check() one amount and
+ *  sign another. Same standaloneOpts snapshot + kindArg/
+ *  keypairArg/seedShaped recipes as every other entry;
+ *  everything validates before any signing, policy check or
+ *  network call. Honest undefined optionals, exact
+ *  requirements/body/auth header and verdict bytes unchanged. */
+const U32_MAX = 4294967295;
+const PAYMENT_FIELDS = ["vaultId", "tokenId", "payTo",
+  "amountStroops", "agentKeypair", "currentLedger",
+  "maxTimeoutSeconds", "network", "resource", "credentialsVersion"];
+// Bounded both sides: an honest tx XDR's zero padding encodes
+// to long "A" runs, so a bare substring scan false-positives
+// on real payloads (measured in the seeded fuzz); a pasted
+// seed stands as its own token.
+const SEED_SHAPE = /(?<![A-Z2-7])S[A-Z2-7]{55}(?![A-Z2-7])/;
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+
+function resourceArg(name, resource) {
+  if (resource === undefined) return {
+    url: "https://example.com/tollgate-facilitator-check",
+    description:
+      "Tollgate vault native x402 facilitator acceptance check",
+    mimeType: "application/json",
+  };
+  const r = standaloneOpts(`${name} resource`, resource,
+    ["url", "description", "mimeType"], [], {
+      href: "the field is resource.url",
+      desc: "the field is resource.description",
+      mime: "the field is resource.mimeType",
+    }, "a resource object {url, description, mimeType}");
+  // The resource rides the payload to the facilitator verbatim:
+  // a credentialed URL or seed-shaped text must never be sent.
+  let url = null;
+  if (typeof r.url === "string" && !CONTROL.test(r.url)
+      && !SEED_SHAPE.test(r.url)) {
+    try { url = new URL(r.url); } catch { url = null; }
+  }
+  if (!url || (url.protocol !== "https:" && url.protocol !== "http:")
+      || url.username || url.password)
+    throw new Error(`${name} argument resource.url must be an ` +
+      `http(s) URL without userinfo credentials; value not echoed`);
+  const out = { url: r.url };
+  for (const field of ["description", "mimeType"]) {
+    if (r[field] === undefined) continue;
+    if (typeof r[field] !== "string" || CONTROL.test(r[field])
+        || SEED_SHAPE.test(r[field]))
+      throw new Error(`${name} argument resource.${field} must ` +
+        `be a string without control characters or a secret ` +
+        `seed; value not echoed`);
+    out[field] = r[field];
+  }
+  return out;
+}
+
+/** Snapshot + validate one payment argument set (shared by
+ *  buildFacilitatorPayment and payViaFacilitator, so the amount/
+ *  payee check() gates are byte-identical to the ones signed —
+ *  a mutating getter cannot split them). Returns the plain
+ *  payment snapshot plus the computed expiration. */
+function paymentArg(name, opts, rest) {
+  const snap = standaloneOpts(name, opts, PAYMENT_FIELDS, rest, {
+    ownerKeypair: "the signer is agentKeypair (the vault agent)",
+    signerKeypair: "the signer is agentKeypair (the vault agent)",
+    secret: "pass agentKeypair, never a secret seed string",
+    apiKey: "apiKey belongs to facilitatorPost/payViaFacilitator; " +
+      "this entry only builds and signs",
+    facilitatorUrl: "facilitatorUrl belongs to facilitatorPost/" +
+      "payViaFacilitator; this entry only builds and signs",
+    rpcUrl: "this entry is offline (currentLedger is supplied); " +
+      "there is no RPC endpoint to point elsewhere",
+    amount: "the field is amountStroops (exact BigInt base units)",
+    payto: "the field is payTo (camelCase T)",
+    to: "the field is payTo",
+    vault: "the field is vaultId",
+    token: "the field is tokenId",
+  });
+  const vaultId = kindArg(name, "vaultId", snap.vaultId,
+    "contract", "contract address (C...)");
+  const tokenId = kindArg(name, "tokenId", snap.tokenId,
+    "contract", "contract address (C...)");
+  if (typeof snap.payTo !== "string" || snap.payTo === "")
+    throw new Error(`${name} argument payTo must be an address ` +
+      `string (G.../M.../C...)`);
+  const payToChecked = checkStrKey(snap.payTo);
+  if (payToChecked.kind === "secret")
+    throw new Error(`${name} argument payTo must be an address ` +
+      `(G.../M.../C...), not a secret seed (S...): value not echoed`);
+  if (payToChecked.error)
+    throw new Error(`${name} argument payTo ${echoArg(snap.payTo)} ` +
+      `is not a valid Stellar address (G.../M.../C...)`);
+  if (typeof snap.amountStroops !== "bigint"
+      || snap.amountStroops <= 0n)
+    throw new Error("amountStroops must be a positive BigInt");
+  if (snap.amountStroops > (1n << 127n) - 1n)
+    throw new Error("amountStroops exceeds i128 range");
+  const agentKeypair = keypairArg(name, snap.agentKeypair,
+    "agentKeypair");
+  let canSign;
+  try {
+    canSign = typeof agentKeypair.canSign === "function"
+      ? agentKeypair.canSign() : true;
+  } catch { canSign = false; }
+  if (!canSign)
+    throw new Error(`${name} argument agentKeypair must be a ` +
+      `signing keypair (secret key available); a public-only ` +
+      `keypair cannot sign — value not echoed`);
+  if (!Number.isInteger(snap.currentLedger)
+      || snap.currentLedger <= 0)
+    throw new Error("currentLedger must be a positive integer");
+  if (snap.currentLedger > U32_MAX)
+    throw new Error("currentLedger must be a u32 ledger sequence");
+  const maxTimeoutSeconds = snap.maxTimeoutSeconds === undefined
+    ? 300 : snap.maxTimeoutSeconds;
+  if (!Number.isInteger(maxTimeoutSeconds)
+      || maxTimeoutSeconds <= 0)
+    throw new Error("maxTimeoutSeconds must be a positive integer");
+  const network = snap.network === undefined
+    ? "stellar:testnet" : snap.network;
+  // The auth entry and envelope are signed for testnet (vault
+  // checkSpend is testnet-only too). Accepting another network
+  // here would silently produce testnet-signed bytes labelled
+  // as that network in the requirements — reject instead.
+  if (network !== "stellar:testnet")
+    throw new Error(`network ${sanitizeErrorText(network)} not ` +
+      `supported: testnet only (stellar:testnet)`);
+  const credentialsVersion = snap.credentialsVersion === undefined
+    ? 1 : snap.credentialsVersion;
+  if (credentialsVersion !== 1 && credentialsVersion !== 2)
+    throw new Error("credentialsVersion must be 1 or 2");
+  const ledgerWindow =
+    Math.ceil(maxTimeoutSeconds / ESTIMATED_LEDGER_SECONDS);
+  // Stay a few ledgers inside the window: the facilitator
+  // computes its bound from its own later ledger read, and an
+  // expiration equal to our bound could read as already-expired
+  // if settlement lags.
+  const margin = Math.min(5, Math.floor(ledgerWindow / 4));
+  const signatureExpirationLedger =
+    snap.currentLedger + ledgerWindow - margin;
+  if (signatureExpirationLedger > U32_MAX)
+    throw new Error("maxTimeoutSeconds pushes the signature " +
+      "expiration past the u32 ledger range");
+  return {
+    payment: {
+      vaultId, tokenId, payTo: snap.payTo,
+      amountStroops: snap.amountStroops, agentKeypair,
+      currentLedger: snap.currentLedger, maxTimeoutSeconds,
+      network, resource: resourceArg(name, snap.resource),
+      credentialsVersion,
+    },
+    signatureExpirationLedger,
+    resourceDeclared: snap.resource !== undefined,
+  };
+}
+
+/** apiKey shape: a non-empty string without control characters
+ *  (header injection) and never seed-shaped — a Stellar secret
+ *  pasted as the facilitator key must refuse named, not be
+ *  transmitted as a Bearer token. Value never echoed. */
+function apiKeyArg(name, apiKey) {
+  if (apiKey === undefined) return undefined;
+  if (typeof apiKey !== "string" || apiKey === ""
+      || CONTROL.test(apiKey) || SEED_SHAPE.test(apiKey))
+    throw new Error(`${name} argument apiKey must be a non-empty ` +
+      `string without control characters (and never a Stellar ` +
+      `secret seed); value not echoed`);
+  return apiKey;
+}
+
+function timeoutArg(name, timeoutMs) {
+  if (timeoutMs === undefined) return undefined;
+  if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs)
+      || timeoutMs <= 0 || timeoutMs > 3_600_000)
+    throw new Error(`${name} argument timeoutMs must be a finite ` +
+      `number in (0, 3600000]; value not echoed`);
+  return timeoutMs;
+}
+
+function fetchArg(name, fetchImpl) {
+  if (fetchImpl === undefined) return undefined;
+  if (typeof fetchImpl !== "function")
+    throw new Error(`${name} argument fetchImpl must be a ` +
+      `function (url, init) => Promise<Response>; value not echoed`);
+  return fetchImpl;
+}
 
 /**
  * Build the x402 v2 { paymentPayload, paymentRequirements } pair for
@@ -44,78 +249,60 @@ export const ESTIMATED_LEDGER_SECONDS = 5;
  * @param {object} [opts.resource]  {url, description, mimeType}
  * @param {1|2} [opts.credentialsVersion]  auth credential arm, default 1
  */
-export function buildFacilitatorPayment({
-  vaultId,
-  tokenId,
-  payTo,
-  amountStroops,
-  agentKeypair,
-  currentLedger,
-  maxTimeoutSeconds = 300,
-  network = "stellar:testnet",
-  resource = {
-    url: "https://example.com/tollgate-facilitator-check",
-    description: "Tollgate vault native x402 facilitator acceptance check",
-    mimeType: "application/json",
-  },
-  credentialsVersion = 1,
-}) {
-  if (!Number.isInteger(currentLedger) || currentLedger <= 0) {
-    throw new Error("currentLedger must be a positive integer");
-  }
-  if (!Number.isInteger(maxTimeoutSeconds) || maxTimeoutSeconds <= 0) {
-    throw new Error("maxTimeoutSeconds must be a positive integer");
-  }
-  // The auth entry and envelope are signed for testnet (vault
-  // checkSpend is testnet-only too). Accepting another network here
-  // would silently produce testnet-signed bytes labelled as that
-  // network in the requirements — reject instead of mislabelling.
-  if (network !== "stellar:testnet") {
-    throw new Error(`network ${sanitizeErrorText(network)} not supported: testnet only (stellar:testnet)`);
-  }
-  if (typeof amountStroops === "bigint" && amountStroops > (1n << 127n) - 1n) {
-    throw new Error("amountStroops exceeds i128 range");
-  }
-  const ledgerWindow = Math.ceil(maxTimeoutSeconds / ESTIMATED_LEDGER_SECONDS);
-  // Stay a few ledgers inside the window: the facilitator computes
-  // its bound from its own later ledger read, and an expiration equal
-  // to our bound could read as already-expired if settlement lags.
-  const margin = Math.min(5, Math.floor(ledgerWindow / 4));
-  const signatureExpirationLedger = currentLedger + ledgerWindow - margin;
+export function buildFacilitatorPayment(opts, ...rest) {
+  const { payment, signatureExpirationLedger } =
+    paymentArg("buildFacilitatorPayment", opts, rest);
+  const { vaultId, tokenId, payTo, amountStroops, agentKeypair,
+    maxTimeoutSeconds, network, resource, credentialsVersion } =
+    payment;
 
-  const { entry } = buildNativeX402AuthEntry({
-    vaultId,
-    tokenId,
-    to: payTo,
-    amountStroops,
-    agentKeypair,
-    signatureExpirationLedger,
-    credentialsVersion,
-  });
+  let entry, tx;
+  try {
+    ({ entry } = buildNativeX402AuthEntry({
+      vaultId,
+      tokenId,
+      to: payTo,
+      amountStroops,
+      agentKeypair,
+      signatureExpirationLedger,
+      credentialsVersion,
+    }));
 
-  // Client transaction per the scheme: one invokeHostFunction, fee is
-  // a placeholder the facilitator must override, envelope unsigned.
-  // The source account is the agent G account (a contract cannot be a
-  // transaction source); the facilitator rebuilds with its own source
-  // and sequence, so the sequence here is a dummy.
-  const func = xdr.HostFunction.hostFunctionTypeInvokeContract(
-    new xdr.InvokeContractArgs({
-      contractAddress: StellarSdk.Address.fromString(tokenId).toScAddress(),
-      functionName: "transfer",
-      args: [
-        StellarSdk.Address.fromString(vaultId).toScVal(),
-        StellarSdk.Address.fromString(payTo).toScVal(),
-        StellarSdk.nativeToScVal(amountStroops, { type: "i128" }),
-      ],
-    }),
-  );
-  const tx = new StellarSdk.TransactionBuilder(
-    new StellarSdk.Account(agentKeypair.publicKey(), "0"),
-    { fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET },
-  )
-    .addOperation(StellarSdk.Operation.invokeHostFunction({ func, auth: [entry] }))
-    .setTimeout(0)
-    .build();
+    // Client transaction per the scheme: one invokeHostFunction,
+    // fee is a placeholder the facilitator must override, envelope
+    // unsigned. The source account is the agent G account (a
+    // contract cannot be a transaction source); the facilitator
+    // rebuilds with its own source and sequence, so the sequence
+    // here is a dummy.
+    const func = xdr.HostFunction.hostFunctionTypeInvokeContract(
+      new xdr.InvokeContractArgs({
+        contractAddress:
+          StellarSdk.Address.fromString(tokenId).toScAddress(),
+        functionName: "transfer",
+        args: [
+          StellarSdk.Address.fromString(vaultId).toScVal(),
+          StellarSdk.Address.fromString(payTo).toScVal(),
+          StellarSdk.nativeToScVal(amountStroops, { type: "i128" }),
+        ],
+      }),
+    );
+    tx = new StellarSdk.TransactionBuilder(
+      new StellarSdk.Account(agentKeypair.publicKey(), "0"),
+      { fee: StellarSdk.BASE_FEE,
+        networkPassphrase: StellarSdk.Networks.TESTNET },
+    )
+      .addOperation(StellarSdk.Operation.invokeHostFunction(
+        { func, auth: [entry] }))
+      .setTimeout(0)
+      .build();
+  } catch {
+    // Every field was validated above; a failure here is the
+    // keypair's sign()/publicKey() misbehaving (throwing or
+    // returning junk, possibly the seed itself) — refuse named,
+    // never echo the thrown value.
+    throw new Error("buildFacilitatorPayment argument " +
+      "agentKeypair could not sign the auth entry; value not echoed");
+  }
 
   const paymentRequirements = {
     scheme: "exact",
@@ -132,7 +319,8 @@ export function buildFacilitatorPayment({
     accepted: paymentRequirements,
     payload: { transaction: tx.toXDR() },
   };
-  return { paymentPayload, paymentRequirements, signatureExpirationLedger };
+  return { paymentPayload, paymentRequirements,
+    signatureExpirationLedger };
 }
 
 const LOOPBACK_HOST = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
@@ -145,9 +333,19 @@ const LOOPBACK_HOST = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
  *  URL that gets logged — both rejected. The value is never echoed
  *  in errors: it may carry userinfo secrets. Returns the base with
  *  trailing slashes stripped, path prefix preserved. */
-export function validateFacilitatorUrl(facilitatorUrl) {
+export function validateFacilitatorUrl(facilitatorUrl, ...rest) {
+  if (rest.length)
+    throw new Error("validateFacilitatorUrl takes one argument " +
+      "(the facilitator base URL); extra arguments are not accepted");
   if (typeof facilitatorUrl !== "string" || !facilitatorUrl) {
     throw new Error("facilitatorUrl must be a non-empty string");
+  }
+  // The URL parser silently strips tabs/newlines, and a seed
+  // pasted into the path would be transmitted (and logged by
+  // every proxy) — refuse both named, value never echoed.
+  if (CONTROL.test(facilitatorUrl) || SEED_SHAPE.test(facilitatorUrl)) {
+    throw new Error("facilitatorUrl must not carry control " +
+      "characters or a secret seed (value not echoed)");
   }
   let url;
   try { url = new URL(facilitatorUrl); } catch {
@@ -172,50 +370,135 @@ export function validateFacilitatorUrl(facilitatorUrl) {
  * transport errors throw. The API key, when given, is sent as a
  * Bearer token and never logged or returned.
  */
-export async function facilitatorPost({
-  facilitatorUrl,
-  route,
-  paymentPayload,
-  paymentRequirements,
-  apiKey,
-  // Measured 2026-12-18: both public Stellar facilitators' backend
-  // routes (/verify POST, authenticated /supported) produced no
-  // response headers within 120s from the test egress, while static
-  // routes answered in ~1s and a malformed {} /verify hung identically
-  // to a real payload. Default to the long bound so a merely-slow
-  // facilitator still gets to answer; callers can tighten it.
-  timeoutMs = 120_000,
-  fetchImpl = fetch,
-}) {
-  if (route !== "/verify" && route !== "/settle" && route !== "/supported") {
+export async function facilitatorPost(opts, ...rest) {
+  const snap = standaloneOpts("facilitatorPost", opts,
+    ["facilitatorUrl", "route", "paymentPayload",
+     "paymentRequirements", "apiKey", "timeoutMs", "fetchImpl"],
+    rest, {
+      api_key: "the field is apiKey (camelCase K) — a misspelling " +
+        "would send the payment unauthenticated",
+      apikey: "the field is apiKey (camelCase K)",
+      authorization: "pass apiKey; the Authorization Bearer " +
+        "header is built here",
+      headers: "headers are built here; pass apiKey for auth",
+      method: "the method follows route (/supported GET, else POST)",
+      timeout: "the field is timeoutMs",
+      fetch: "the field is fetchImpl",
+      url: "the field is facilitatorUrl",
+      endpoint: "the field is facilitatorUrl",
+      agentKeypair: "facilitatorPost sends an already-built " +
+        "payload; signing is buildFacilitatorPayment's agentKeypair",
+      ownerKeypair: "facilitatorPost signs nothing; the payload " +
+        "is already built and signed",
+      signerKeypair: "facilitatorPost signs nothing; the payload " +
+        "is already built and signed",
+    });
+  const { route } = snap;
+  if (route !== "/verify" && route !== "/settle"
+      && route !== "/supported") {
     throw new Error(`unknown facilitator route ${sanitizeErrorText(route)}`);
   }
-  const base = validateFacilitatorUrl(facilitatorUrl);
-  const headers = { "Content-Type": "application/json", Accept: "application/json" };
+  const base = validateFacilitatorUrl(snap.facilitatorUrl);
+  const apiKey = apiKeyArg("facilitatorPost", snap.apiKey);
+  // Measured 2026-12-18: both public Stellar facilitators'
+  // backend routes (/verify POST, authenticated /supported)
+  // produced no response headers within 120s from the test
+  // egress, while static routes answered in ~1s and a malformed
+  // {} /verify hung identically to a real payload. Default to
+  // the long bound so a merely-slow facilitator still gets to
+  // answer; callers can tighten it.
+  const timeoutMs = timeoutArg("facilitatorPost", snap.timeoutMs)
+    ?? 120_000;
+  const fetchImpl = fetchArg("facilitatorPost", snap.fetchImpl)
+    ?? fetch;
+  // Payload/requirements snapshot through JSON before any
+  // network call: a circular/BigInt/getter-throwing value
+  // refuses named here instead of throwing its seed at
+  // stringify mid-send, and a seed-shaped string anywhere in
+  // the body refuses instead of being transmitted. The parsed
+  // snapshot serializes byte-identical for honest JSON values.
+  const bodyArg = (field, value) => {
+    if (!value || typeof value !== "object" || Array.isArray(value))
+      throw new Error(`facilitatorPost argument ${field} must be ` +
+        `an object (build one with buildFacilitatorPayment)`);
+    let text;
+    try { text = JSON.stringify(value); } catch {
+      throw new Error(`facilitatorPost argument ${field} must be ` +
+        `JSON-serializable; value not echoed`);
+    }
+    const parsed = JSON.parse(text);
+    // Scan string values for a seed token; the transaction
+    // field is opaque base64 XDR (zero padding = "A" runs) and
+    // is the one place a seed shape is meaningless.
+    const scan = (v) => {
+      if (typeof v === "string") return SEED_SHAPE.test(v);
+      if (Array.isArray(v)) return v.some(scan);
+      if (v && typeof v === "object")
+        return Object.entries(v).some(([k, val]) =>
+          k !== "transaction" && scan(val));
+      return false;
+    };
+    if (scan(parsed))
+      throw new Error(`facilitatorPost argument ${field} must ` +
+        `not carry a secret seed; value not echoed`);
+    return parsed;
+  };
+  let body;
+  if (route === "/supported") {
+    if (snap.paymentPayload !== undefined
+        || snap.paymentRequirements !== undefined)
+      throw new Error("facilitatorPost route /supported takes no " +
+        "paymentPayload/paymentRequirements (nothing is sent); " +
+        "use /verify or /settle to send a payment");
+  } else {
+    body = JSON.stringify({
+      x402Version: 2,
+      paymentPayload: bodyArg("paymentPayload", snap.paymentPayload),
+      paymentRequirements: bodyArg("paymentRequirements",
+        snap.paymentRequirements),
+    });
+  }
+  const headers = { "Content-Type": "application/json",
+    Accept: "application/json" };
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  // Transport errors from fetch itself propagate unchanged
+  // (pinned behavior); the response shape is facilitator-
+  // controlled, so junk there refuses named instead of
+  // returning a seed-shaped status or crashing unnamed.
   const res = await fetchImpl(`${base}${route}`, {
     method: route === "/supported" ? "GET" : "POST",
     signal: AbortSignal.timeout(timeoutMs),
     headers,
-    body:
-      route === "/supported"
-        ? undefined
-        : JSON.stringify({ x402Version: 2, paymentPayload, paymentRequirements }),
+    body,
   });
-  const text = await res.text();
-  let body;
+  let status, text;
   try {
-    body = JSON.parse(text);
+    if (!res || typeof res !== "object"
+        || !Number.isInteger(res.status)
+        || typeof res.text !== "function")
+      throw new Error("shape");
+    status = res.status;
+    text = await res.text();
+    if (typeof text !== "string") throw new Error("shape");
   } catch {
-    body = { raw: text.slice(0, 500) };
+    throw new Error("facilitatorPost response must be a fetch " +
+      "Response {status, text()}; value not echoed");
   }
-  // A facilitator (or proxy) that echoes the Authorization header in
-  // an error body must not turn "apiKey never returned" into a lie:
-  // scrub the key out of whatever we hand back.
-  if (apiKey && body && typeof body === "object") {
-    body = JSON.parse(JSON.stringify(body).split(apiKey).join("[redacted]"));
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = { raw: text.slice(0, 500) };
   }
-  return { status: res.status, body };
+  // A facilitator (or proxy) that echoes the Authorization
+  // header in an error body must not turn "apiKey never
+  // returned" into a lie: scrub the key out of whatever we
+  // hand back.
+  if (apiKey && parsed && typeof parsed === "object") {
+    parsed = JSON.parse(
+      JSON.stringify(parsed).split(apiKey).join("[redacted]"));
+  }
+  return { status, body: parsed };
 }
 
 /**
@@ -226,11 +509,19 @@ export async function facilitatorPost({
  * The facilitator is untrusted input. payViaFacilitator and the live
  * evidence demo share this one discipline.
  */
-export function facilitatorVerifyAccepted(resp) {
-  return !!resp
-    && Number.isInteger(resp.status)
-    && resp.status >= 200 && resp.status < 300
-    && resp.body?.isValid === true;
+export function facilitatorVerifyAccepted(resp, ...rest) {
+  if (rest.length)
+    throw new Error("facilitatorVerifyAccepted takes one " +
+      "argument (the {status, body} response); extra arguments " +
+      "are not accepted");
+  // The response is untrusted: a throwing getter fails closed
+  // instead of throwing its seed at the caller.
+  try {
+    return !!resp
+      && Number.isInteger(resp.status)
+      && resp.status >= 200 && resp.status < 300
+      && resp.body?.isValid === true;
+  } catch { return false; }
 }
 
 /**
@@ -243,16 +534,30 @@ export function facilitatorVerifyAccepted(resp) {
  * must reconcile before retrying and must not record
  * settled-looking evidence (explorer links) for it.
  */
-export function facilitatorSettleVerdict(resp) {
-  const httpOk = !!resp
-    && Number.isInteger(resp.status)
-    && resp.status >= 200 && resp.status < 300;
-  const body = resp?.body;
-  if (httpOk && body?.success === true
-      && typeof body.transaction === "string" && body.transaction.length > 0) {
-    return { outcome: "settled", transaction: body.transaction };
-  }
-  if (httpOk && body?.success === false) return { outcome: "refused" };
+export function facilitatorSettleVerdict(resp, ...rest) {
+  if (rest.length)
+    throw new Error("facilitatorSettleVerdict takes one " +
+      "argument (the {status, body} response); extra arguments " +
+      "are not accepted");
+  try {
+    const httpOk = !!resp
+      && Number.isInteger(resp.status)
+      && resp.status >= 200 && resp.status < 300;
+    const body = resp?.body;
+    // A seed-shaped or control-carrying "transaction" is not
+    // settlement evidence: never return it as a hash (the same
+    // discipline as a seed-returning tx.hash()); the outcome
+    // reads unknown so the caller reconciles.
+    if (httpOk && body?.success === true
+        && typeof body.transaction === "string"
+        && body.transaction.length > 0
+        && !CONTROL.test(body.transaction)
+        && !SEED_SHAPE.test(body.transaction)) {
+      return { outcome: "settled", transaction: body.transaction };
+    }
+    if (httpOk && body?.success === false)
+      return { outcome: "refused" };
+  } catch { /* untrusted response: fail closed below */ }
   return { outcome: "unknown" };
 }
 
@@ -321,40 +626,68 @@ export function facilitatorSettleVerdict(resp) {
  *   "intent"|"preflight"|"verify"|"pre-settle"|"settle", denied?,
  *   reason?, outcomeUnknown?, verify?, settle? }
  */
-export async function payViaFacilitator({
-  payment,
-  check,
-  facilitatorUrl,
-  apiKey,
-  timeoutMs,
-  fetchImpl,
-  intentPolicy,
-  intent,
-}) {
-  // Validate before the policy check runs: a check has side effects
-  // (RPC simulation, budget reads) and must not fire for a payment
-  // that cannot even be built or sent.
+export async function payViaFacilitator(opts, ...rest) {
+  const snap = standaloneOpts("payViaFacilitator", opts,
+    ["payment", "check", "facilitatorUrl", "apiKey", "timeoutMs",
+     "fetchImpl", "intentPolicy", "intent"], rest, {
+      chek: "the field is check — a misspelling would skip the " +
+        "policy gate and settle unchecked",
+      checkSpend: "the field is check (wrap vault.checkSpend)",
+      policyCheck: "the field is check",
+      api_key: "the field is apiKey (camelCase K) — a " +
+        "misspelling would send the payment unauthenticated",
+      apikey: "the field is apiKey (camelCase K)",
+      timeout: "the field is timeoutMs",
+      fetch: "the field is fetchImpl",
+      url: "the field is facilitatorUrl",
+      endpoint: "the field is facilitatorUrl",
+      intentPolic: "the field is intentPolicy — a misspelling " +
+        "would leave the declared purpose unbound",
+      agentKeypair: "the signer is payment.agentKeypair",
+      ownerKeypair: "the signer is payment.agentKeypair; the " +
+        "owner key never signs a payment",
+      signerKeypair: "the signer is payment.agentKeypair",
+      amount: "the amount is payment.amountStroops",
+      payTo: "the merchant is payment.payTo",
+    });
+  const { check, facilitatorUrl, intentPolicy } = snap;
+  // Validate everything before the policy check runs: a check
+  // has side effects (RPC simulation, budget reads) and must
+  // not fire for a payment that cannot even be built or sent,
+  // and junk apiKey/timeoutMs/fetchImpl must not surface only
+  // after the gate. The payment snapshot also binds check() to
+  // the exact payee/amount that gets signed.
   validateFacilitatorUrl(facilitatorUrl);
+  const apiKey = apiKeyArg("payViaFacilitator", snap.apiKey);
+  const timeoutMs = timeoutArg("payViaFacilitator", snap.timeoutMs);
+  const fetchImpl = fetchArg("payViaFacilitator", snap.fetchImpl);
   if (check !== undefined && typeof check !== "function") {
     throw new Error("check must be a function");
   }
+  const intent = snap.intent === undefined ? undefined
+    : standaloneOpts("payViaFacilitator intent", snap.intent,
+        ["category", "resourceUrl"], [], null,
+        "an intent object {category, resourceUrl?}");
   if (intent !== undefined && intentPolicy === undefined) {
     throw new Error("intent declared but no intentPolicy wired: " +
       "pass intentPolicy (owner-declared purposes) or drop intent — " +
       "refusing to silently ignore a declared guard");
   }
-  if (intentPolicy !== undefined) validateIntentPolicy(intentPolicy);
-  if (
-    !payment ||
-    typeof payment.amountStroops !== "bigint" ||
-    payment.amountStroops <= 0n ||
-    payment.amountStroops > (1n << 127n) - 1n
-  ) {
-    throw new Error("payment.amountStroops must be a positive BigInt within i128 range");
-  }
-  if (payment.network !== undefined && payment.network !== "stellar:testnet") {
-    throw new Error(`network ${sanitizeErrorText(payment.network)} not supported: testnet only (stellar:testnet)`);
-  }
+  // intentPolicy's own named refusals pass through byte-identical;
+  // a throwing getter inside it refuses named, seed never thrown.
+  const intentPolicyCall = (fn) => {
+    try { return fn(); } catch (e) {
+      if (/^(intentPolicy|intent policy)/.test(e?.message ?? ""))
+        throw e;
+      throw new Error("payViaFacilitator argument intentPolicy " +
+        "must be readable; value not echoed");
+    }
+  };
+  if (intentPolicy !== undefined)
+    intentPolicyCall(() => validateIntentPolicy(intentPolicy));
+  const { payment, resourceDeclared } =
+    paymentArg("payViaFacilitator payment",
+    snap.payment, []);
 
   const gate = async () => {
     const r = await check({ to: payment.payTo, amountStroops: payment.amountStroops });
@@ -396,14 +729,14 @@ export async function payViaFacilitator({
   if (intentPolicy !== undefined) {
     const declared = intent && typeof intent === "object" &&
         !Array.isArray(intent) && intent.resourceUrl === undefined &&
-        typeof payment.resource?.url === "string"
+        resourceDeclared && typeof payment.resource?.url === "string"
       ? { ...intent, resourceUrl: payment.resource.url }
       : intent;
-    const verdict = checkIntent(intentPolicy, {
+    const verdict = intentPolicyCall(() => checkIntent(intentPolicy, {
       to: payment.payTo,
       amountStroops: payment.amountStroops,
       intent: declared,
-    });
+    }));
     if (!verdict.ok) {
       return { ok: false, stage: "intent", denied: verdict.denied };
     }

@@ -34,7 +34,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { parseStroops } from "./amount.js";
 import { lintPolicy, checkStrKey, echoArg, termSafe, sanitizeErrorText } from "./lint.js";
-import { standaloneOpts } from "./opts.js";
+import { standaloneOpts, seedShaped } from "./opts.js";
 
 export const DEFAULT_WASM =
   "contracts/policy-vault/target/wasm32v1-none/release/policy_vault.wasm";
@@ -58,9 +58,6 @@ const POLICY_FIELDS = [
 ];
 const DEPLOY_OPTS = ["token", "source", "network", "wasm", "fund",
   "currentLedger"];
-const seedShaped = (v) =>
-  typeof v === "string"
-  && (checkStrKey(v).kind === "secret" || /^S[A-Z2-7]{55}$/.test(v));
 
 export function buildDeployPlan(policy, opts = {}, ...rest) {
   // Entry opts trust (2026-12-25 probe): bare destructuring
