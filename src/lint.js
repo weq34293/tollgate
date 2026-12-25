@@ -203,6 +203,18 @@ export const errorMessageOf = (e) => {
   try { message = e.message; } catch { return null; }
   return typeof message === "string" ? message : null;
 };
+// The cause of a real Error, read once: the x402-merchant demo's
+// post-payment catch rendered sanitizeErrorText(e.cause ?? e) bare,
+// so a throwing cause getter would crash the PAID_UNDELIVERED
+// naming itself — after the money left, the one line that must
+// always print. A getter that throws (or a non-Error throw) names
+// no cause and the caller falls back to the outer error; an honest
+// undici cause passes through identical, and an evil cause value
+// still renders "unknown error" through sanitizeErrorText.
+export const errorCauseOf = (e) => {
+  if (!(e instanceof Error)) return undefined;
+  try { return e.cause; } catch { return undefined; }
+};
 export const sanitizeErrorText = (e) => {
   const text = typeof e === "string" ? e : errorMessageOf(e);
   if (text === null || text === "null" || text === "undefined")
@@ -579,6 +591,15 @@ fails on warnings; --current-ledger anchors expiry verdicts.
 Try: npm run lint -- examples/policy.json`;
 
 export function parseLintArgs(argv) {
+  // Deploy convention: argv is an array of strings. Unvalidated, an
+  // element object with startsWith() => false became the file, fs
+  // path coercion called its toString, and whatever that threw
+  // landed in main's catch (2026-12-26 probe); a null element
+  // crashed here unnamed.
+  if (!Array.isArray(argv)
+      || argv.some((a) => typeof a !== "string"))
+    throw new Error("parseLintArgs argument argv must be an " +
+      "array of strings; value not echoed");
   const out = { file: null, strict: false, json: false, currentLedger: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -615,7 +636,12 @@ export async function main(argv = process.argv.slice(2)) {
     raw = args.file && args.file !== "-"
       ? readFileSync(args.file, "utf8")
       : readFileSync(0, "utf8");
-  } catch (e) { throw new Error(sanitizeErrorText(termSafe(e.message))); }
+  // errorMessageOf before termSafe: extraction first, then the
+  // same termSafe-then-sanitize order honest bytes always had.
+  } catch (e) {
+    throw new Error(sanitizeErrorText(
+      termSafe(errorMessageOf(e) ?? "unknown error")));
+  }
   let policy;
   try { policy = JSON.parse(raw); }
   // No V8 detail: its excerpt echoes the file's first bytes (a seed

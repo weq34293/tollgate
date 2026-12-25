@@ -216,7 +216,7 @@ test("demo scripts route error text through sanitizeErrorText", () => {
   const src = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
   const merchant = src("demo/x402-merchant.js");
   assert.match(merchant, /merchant verification failed: \$\{sanitizeErrorText\(e\)\}/);
-  assert.match(merchant, /retry fetch failed: \$\{sanitizeErrorText\(e\.cause \?\? e\)\}/);
+  assert.match(merchant, /retry fetch failed: \$\{sanitizeErrorText\(errorCauseOf\(e\) \?\? e\)\}/);
   const verify = src("demo/verify-live.js");
   assert.ok(!/e\?\.message|e\.message/.test(verify),
     "verify-live still echoes raw e.message");

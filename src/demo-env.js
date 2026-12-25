@@ -21,7 +21,8 @@
 //   malformed value names its variable and never echoes the value.
 import { readFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { checkStrKey, echoArg, sanitizeErrorText, termSafe } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, termSafe,
+  errorMessageOf } from "./lint.js";
 
 const I128_MAX = 2n ** 127n - 1n;
 // Node timers overflow above 2^31-1 ms (warning + clamped to 1 ms),
@@ -189,12 +190,23 @@ export function validateFacilitatorEvidence(evidence, dep, label = "demo/facilit
 // before secret/network/spend; a present-but-broken optional file
 // is an error, only a genuinely absent one may skip.
 export function readOptionalDemoJson(url, label) {
+  // The label interpolates into the refusal raw: an evil label's
+  // toString rode out / threw raw, and whatever the url path
+  // coercion threw was read bare (e?.code, e.message) in the catch
+  // (2026-12-26 probe). String label named, code read once safely,
+  // message through errorMessageOf before the same termSafe-then-
+  // sanitize order honest bytes always had.
+  if (typeof label !== "string")
+    throw new Error("readOptionalDemoJson label must be a string; " +
+      "value not echoed");
   let text;
   try {
     text = readFileSync(url, "utf8");
   } catch (e) {
-    if (e?.code === "ENOENT") return null;
-    throw new Error(`${label} could not be read (${sanitizeErrorText(termSafe(e.message))})`);
+    let code;
+    try { code = e?.code; } catch { code = undefined; }
+    if (code === "ENOENT") return null;
+    throw new Error(`${label} could not be read (${sanitizeErrorText(termSafe(errorMessageOf(e) ?? "unknown error"))})`);
   }
   return parseDemoJson(text, label);
 }

@@ -27,6 +27,9 @@ export declare const sanitizeRpcErrorText: (e: unknown) => string;
 /** The string message of a real Error (read once), else null:
  *  a throwing message getter or non-string message is null. */
 export declare const errorMessageOf: (e: unknown) => string | null;
+/** The cause of a real Error (read once), else undefined: a
+ *  throwing cause getter or non-Error throw names no cause. */
+export declare const errorCauseOf: (e: unknown) => unknown;
 /** Named-error rethrow guard: true only for a real Error whose
  *  string message starts with the prefix / matches the RegExp. */
 export declare const isNamedError: (

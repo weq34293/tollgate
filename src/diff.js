@@ -36,7 +36,7 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { lintPolicy, parseStroops, fmtStroops, showValue, termSafe, echoArg,
-  sanitizeErrorText }
+  sanitizeErrorText, errorMessageOf }
   from "./lint.js";
 
 const KNOWN = new Set(["perTxCap", "windowLimit", "windowLedgers",
@@ -416,6 +416,14 @@ without review. Try: npm run diff -- examples/policy.json
 examples/policy-proposed.json`;
 
 export function parseDiffArgs(argv) {
+  // Deploy convention: argv is an array of strings. Unvalidated, an
+  // element object with startsWith() => false became the file and
+  // `${f}: ${e.message}` called its toString in main's catch
+  // (2026-12-26 probe); a null element crashed here unnamed.
+  if (!Array.isArray(argv)
+      || argv.some((a) => typeof a !== "string"))
+    throw new Error("parseDiffArgs argument argv must be an " +
+      "array of strings; value not echoed");
   const out = { oldFile: null, newFile: null, json: false, strict: false };
   for (const a of argv) {
     if (a === "--json") out.json = true;
@@ -439,7 +447,12 @@ export async function main(argv = process.argv.slice(2)) {
   const read = (f) => {
     let raw;
     try { raw = readFileSync(f, "utf8"); }
-    catch (e) { throw new Error(sanitizeErrorText(termSafe(`${f}: ${e.message}`))); }
+    // errorMessageOf before termSafe: extraction first, then the
+    // same termSafe-then-sanitize order honest bytes always had.
+    catch (e) {
+      throw new Error(sanitizeErrorText(termSafe(
+        `${f}: ${errorMessageOf(e) ?? "unknown error"}`)));
+    }
     // No V8 detail: its excerpt echoes the file's first bytes.
     try { return JSON.parse(raw); }
     catch { throw new Error(`${sanitizeErrorText(f)}: policy JSON does not parse`); }
