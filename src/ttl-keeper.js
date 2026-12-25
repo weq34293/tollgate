@@ -135,6 +135,21 @@ export function parseArgs(argv, env = {}) {
   return opts;
 }
 
+// Fleet registry got-value echo (2026-12-26 probe): entries come
+// only from JSON.parse of the registry file, so an evil
+// toJSON/BigInt is unreachable — but echoArg(JSON.stringify(
+// entry.contractId)) on a plain object/array value echoed its
+// JSON whole, and a deeply nested one (~5000 levels, which
+// JSON.parse accepts) crashed JSON.stringify with an unnamed
+// RangeError instead of the named startup refusal. Same primitive
+// gate as dashboard's shownEntryValue, keeping echoArg's seed-only
+// redaction so a checksum-typo C… got value stays readable for
+// debugging: only string/number/boolean echo, byte-identical to
+// the JSON era; object/array name "(value not echoed)".
+const shownEntryValue = (v) => typeof v === "string"
+    || typeof v === "number" || typeof v === "boolean"
+  ? echoArg(JSON.stringify(v)) : "(value not echoed)";
+
 /** Fleet vault ids from the registry file. Present-but-broken is a
  *  named startup error (2026-12-22 probe: every error used to
  *  swallow into [] and a misleading "no vault: pass --vault", and
@@ -167,7 +182,7 @@ export function fleetVaults(
       throw new Error(
         `fleet registry entry ${i + 1} in ${echoArg(registryPath)}: contractId ` +
         `must be a valid C… StrKey` +
-        (entry?.contractId ? ` (got ${echoArg(JSON.stringify(entry.contractId))})` : " (missing)"));
+        (entry?.contractId ? ` (got ${shownEntryValue(entry.contractId)})` : " (missing)"));
     return entry.contractId;
   });
   return [...new Set(ids)];

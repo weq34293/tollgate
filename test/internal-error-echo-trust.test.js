@@ -18,7 +18,9 @@ import { checkIntent, validateIntentPolicy } from "../src/intent.js";
 import { buildAuditReport, parseReportArgs } from "../src/report.js";
 import { parseDashboardArgs, loadRegistry } from "../src/dashboard.js";
 import { loadState, parseArgs as parseNotifyArgs } from "../src/notify.js";
-import { parseArgs as parseTtlArgs } from "../src/ttl-keeper.js";
+import { parseArgs as parseTtlArgs, fleetVaults }
+  from "../src/ttl-keeper.js";
+import { summarizeFleet, indexFleet } from "../src/indexer.js";
 import { main as deployMain, buildDeployPlan }
   from "../src/deploy-vault.js";
 import { recommendPolicy } from "../src/recommend.js";
@@ -920,4 +922,187 @@ test("internal-echo: deploy source/network/fund evil refused, honest pinned", as
   // fund null/absent and positive values still plan.
   assert.ok(plan({ fund: null })().commands.length);
   assert.ok(plan({ fund: "20" })().commands.length);
+});
+
+// Residual echoArg(JSON.stringify(...)) sites (2026-12-26 probe):
+// ttl-keeper fleetVaults ran it on entry.contractId from the
+// registry JSON — evil toJSON/BigInt/Symbol unreachable (JSON.parse
+// only, no JS-API entry injection), but a plain object/array
+// echoed its JSON whole (marker included; seed/URL shapes inside
+// were redacted by echoArg) and a deeply nested one (~5000 levels,
+// which JSON.parse accepts) crashed JSON.stringify with an unnamed
+// RangeError instead of the named startup refusal — the dashboard
+// registry got-value shape exactly. Same primitive gate, keeping
+// echoArg's seed-only redaction so a checksum-typo C… stays
+// readable: only string/number/boolean echo, object/array name
+// "(value not echoed)", honest primitives byte-identical.
+// The other four sites need no gate (pinned below, untouched):
+// ttl-keeper/notify --vault raw is an argv string (element types
+// validated) and reaches the echo only when parseVaultList finds
+// no ids, i.e. raw is commas/whitespace only — a seed/URL/ANSI
+// value is a non-empty segment and refuses not-echoed in
+// assertVaultIds instead. indexer summarizeFleet's key and
+// indexFleet's entry.name are echoArg output over a name already
+// validated a non-empty string before trim runs, so an evil
+// trim/toJSON/Symbol/BigInt/circular name refuses named first with
+// zero user code called; the echoed duplicate name is always a
+// plain redacted/capped string.
+test("internal-echo: ttl fleet contractId never echoes object/array", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tollgate-echo-"));
+  let n = 0;
+  const fleet = (entries) => {
+    const p = join(dir, `fleet${n++}.json`);
+    writeFileSync(p, typeof entries === "string"
+      ? entries : JSON.stringify(entries));
+    return [p, () => fleetVaults(p)];
+  };
+  const seed = "S" + "A".repeat(55);
+  for (const bad of [{ x: MARK }, [MARK], { x: seed },
+      ["https://user:pass@host/x"], { x: "y".repeat(300) }]) {
+    const [p, load] = fleet([{ contractId: bad }]);
+    assert.equal(await refusal(load),
+      `fleet registry entry 1 in ${p}: contractId must be a valid ` +
+      "C… StrKey (got (value not echoed))");
+  }
+  // Deeply nested JSON parses but crashed JSON.stringify unnamed.
+  const deep = "[".repeat(5000) + "1" + "]".repeat(5000);
+  const [p, load] = fleet(`[{"contractId":${deep}}]`);
+  assert.equal(await refusal(load),
+    `fleet registry entry 1 in ${p}: contractId must be a valid ` +
+    "C… StrKey (got (value not echoed))");
+});
+
+test("internal-echo: ttl fleet honest echoes byte-identical", async () => {
+  const VAULT = "CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM";
+  const dir = mkdtempSync(join(tmpdir(), "tollgate-echo-"));
+  let n = 0;
+  const fleet = (entries) => {
+    const p = join(dir, `fleet${n++}.json`);
+    writeFileSync(p, JSON.stringify(entries));
+    return [p, () => fleetVaults(p)];
+  };
+  const seed = "S" + "A".repeat(55);
+  const long = `"${"x".repeat(199)}…(302 chars)`;
+  for (const [value, shown] of [["junk", '"junk"'], [seed, '"[strkey]"'],
+      [seed.slice(0, 32), '"[strkey]"'],
+      ["https://user:pass@host/x", '"[url]'],
+      ["ab\u202ecd", '"ab\\x202ecd"'], ["x".repeat(300), long],
+      [-5, "-5"], [true, "true"]]) {
+    const [p, load] = fleet([{ contractId: value }]);
+    assert.equal(await refusal(load),
+      `fleet registry entry 1 in ${p}: contractId must be a valid ` +
+      `C… StrKey (got ${shown})`);
+  }
+  for (const value of [null, 0, false, ""]) {
+    const [p, load] = fleet([{ contractId: value }]);
+    assert.equal(await refusal(load),
+      `fleet registry entry 1 in ${p}: contractId must be a valid ` +
+      "C… StrKey (missing)");
+  }
+  // A checksum-typo C… stays readable (echoArg seed-only redaction);
+  // a non-object entry reads "(missing)"; honest fleet unchanged.
+  const typo = VAULT.slice(0, -1) + (VAULT.endsWith("A") ? "B" : "A");
+  {
+    const [p, load] = fleet([{ contractId: typo }]);
+    assert.equal(await refusal(load),
+      `fleet registry entry 1 in ${p}: contractId must be a valid ` +
+      `C… StrKey (got "${typo}")`);
+  }
+  {
+    const [p, load] = fleet([42]);
+    assert.equal(await refusal(load),
+      `fleet registry entry 1 in ${p}: contractId must be a valid ` +
+      "C… StrKey (missing)");
+  }
+  assert.deepEqual(fleet([{ contractId: VAULT }])[1](), [VAULT]);
+});
+
+test("internal-echo: --vault raw echo is commas/whitespace only", async () => {
+  let calls = 0;
+  const evil = { toJSON: () => { calls++; return MARK; },
+    toString: () => { calls++; return MARK; },
+    startsWith: () => { calls++; return false; } };
+  const seed = "S" + "A".repeat(55);
+  const huge = `",${",".repeat(198)}…(5002 chars)`;
+  for (const parse of [parseTtlArgs, parseNotifyArgs]) {
+    for (const bad of [evil, Symbol(MARK), 5n, null, 42]) {
+      assert.equal(await refusal(() => parse(["--vault", bad], {})),
+        "parseArgs argument argv must be an array of strings; " +
+        "value not echoed");
+    }
+    // A seed/URL/ANSI value is a non-empty segment: it never
+    // reaches the raw echo, assertVaultIds refuses not-echoed.
+    for (const bad of [seed, "https://user:pass@host/x",
+        "\x1b[31m" + MARK]) {
+      assert.equal(await refusal(() => parse(["--vault", bad], {})),
+        "--vault / TOLLGATE_VAULT entry must be a valid C… " +
+        "contract id (checksum StrKey); value not echoed in case " +
+        "a secret seed was pasted");
+    }
+    for (const [raw, shown] of [[", ,", '", ,"'], ["", '""'],
+        ["\t\v\f\r\n,", '"\\t\\u000b\\f\\r\\n,"'],
+        ["\u00a0\u1680\u2000,\u2028\u2029\ufeff",
+          '"\u00a0\u1680\u2000,\\x2028\\x2029\\xfeff"'],
+        [",".repeat(5000), huge]]) {
+      assert.equal(await refusal(() => parse(["--vault", raw], {})),
+        "--vault needs at least one vault contract id, got " +
+        shown);
+    }
+  }
+  // ttl-keeper's --vault= form reaches the same echo, same bytes.
+  assert.equal(await refusal(() => parseTtlArgs(["--vault="], {})),
+    '--vault needs at least one vault contract id, got ""');
+  assert.equal(calls, 0, "evil element methods must not be called");
+});
+
+test("internal-echo: indexer duplicate-name echo is a plain string", async () => {
+  const VAULT = "CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM";
+  const VAULT2 = "CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG";
+  const AGENT = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
+  let calls = 0;
+  const evil = { toJSON: () => { calls++; return MARK; },
+    toString: () => { calls++; return MARK; },
+    trim: () => { calls++; return MARK; } };
+  const circ = {}; circ.self = circ;
+  const vault = (name) => ({ name, events: [], denials: [] });
+  const entry = (name, contractId = VAULT) =>
+    ({ name, contractId, agent: AGENT });
+  // Evil name (incl. evil trim / String object) refuses named
+  // before any trim/echo, zero user code called, both entries.
+  for (const bad of [evil, Symbol(MARK), 5n, circ, () => MARK,
+      new String(MARK), [MARK], 42, true, "  "]) {
+    assert.equal(await refusal(() => summarizeFleet([vault(bad)])),
+      "summarizeFleet: vault 1: name must be a non-empty string");
+    assert.equal(await refusal(() => indexFleet([entry(bad)])),
+      "indexFleet: registry entry 1: name must be a non-empty string");
+  }
+  assert.equal(calls, 0, "evil name methods must not be called");
+  // A throwing name getter refuses sanitized: a seed-shaped
+  // message redacts, never rides whole.
+  const seed = "S" + "A".repeat(55);
+  const getterVault = Object.defineProperty(
+    { events: [], denials: [] }, "name",
+    { get() { throw new Error(seed); } });
+  assert.equal(await refusal(() => summarizeFleet([getterVault])),
+    "summarizeFleet: vault 1 could not be read ([strkey])");
+  const getterEntry = Object.defineProperty(
+    { contractId: VAULT, agent: AGENT }, "name",
+    { get() { throw new Error(seed); } });
+  assert.equal(await refusal(() => indexFleet([getterEntry])),
+    "indexFleet: registry entry 1 could not be read ([strkey])");
+  // Honest duplicate bytes: trimmed, seed/URL redacted before the
+  // JSON quoting, bidi/ANSI escaped, long name capped by the
+  // first echoArg then re-capped after quoting.
+  const long = `"${"x".repeat(199)}…(214 chars)`;
+  for (const [value, shown] of [["dup", '"dup"'], ["  dup  ", '"dup"'],
+      [seed, '"[strkey]"'], ["https://user:pass@host/x", '"[url]"'],
+      ["a\u202eb", '"a\\\\x202eb"'], ["\x1b[31mdup", '"\\\\x1b[31mdup"'],
+      ["x".repeat(300), long]]) {
+    assert.equal(await refusal(() =>
+        summarizeFleet([vault(value), vault(value)])),
+      `summarizeFleet: duplicate vault name ${shown}`);
+    assert.equal(await refusal(() =>
+        indexFleet([entry(value), entry(value, VAULT2)])),
+      `indexFleet: registry has a duplicate entry name ${shown}`);
+  }
 });
