@@ -1,4 +1,4 @@
-# Demo video script (60s, re-rendered 2026-12-20)
+# Demo video script (60s, re-rendered 2026-12-26)
 
 Render: `python3 scripts/make-demo-video.py` -> docs/assets/tollgate-demo.mp4
 (1280x720, 60s). All numbers are verifiable in README.md; no users/revenue claimed.
@@ -34,4 +34,4 @@ Render: `python3 scripts/make-demo-video.py` -> docs/assets/tollgate-demo.mp4
    merchant caps past i128 max slipping through; all fixed, fail-closed
    on malformed values, regression tests lock the invariants in.
 9. **0:55 Close** (5s) — "Give your agent a budget, not your keys.
-   288 JS tests, 67 contract tests, 8 MCP tools."
+   711 JS tests, 67 contract tests, 8 MCP tools."
