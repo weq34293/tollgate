@@ -26,7 +26,7 @@
 // only if passed (policy.revoked / policy.paused / policy.balance).
 
 import { parseStroops, I128_MIN, I128_MAX } from "./amount.js";
-import { sanitizeErrorText, termSafe } from "./lint.js";
+import { sanitizeErrorText, termSafe, showValue } from "./lint.js";
 
 const U32_MAX = 4294967295;
 
@@ -116,7 +116,7 @@ export function simulate(policy, traffic) {
   // lint fail closed on the same input.
   for (const field of ["paused", "revoked"])
     if (policy[field] != null && typeof policy[field] !== "boolean")
-      throw new Error(`policy.${field} must be a boolean, got ${sanitizeErrorText(termSafe(JSON.stringify(policy[field])))}`);
+      throw new Error(`policy.${field} must be a boolean, got ${showValue(policy[field])}`);
   for (let i = 0; i < traffic.length; i++) {
     u32Field(traffic[i]?.ledger, `traffic[${i}].ledger`);
     if (i > 0 && traffic[i].ledger < traffic[i - 1].ledger)

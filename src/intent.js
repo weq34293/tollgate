@@ -40,7 +40,7 @@
 // instead of being silently ignored.
 
 import { parseStroops } from "./amount.js";
-import { sanitizeErrorText, termSafe } from "./lint.js";
+import { sanitizeErrorText, termSafe, showValue } from "./lint.js";
 
 const POLICY_FIELDS = new Set(["merchants", "requireIntent"]);
 const MERCHANT_FIELDS = new Set(["category", "maxAmount", "hosts"]);
@@ -81,7 +81,7 @@ function normDeclaredHost(h, path) {
   const hostname = url?.hostname.replace(/\.$/, "") ?? "";
   if (!url || url.username || url.password ||
       !HOST_LABELS.test(hostname))
-    throw new Error(`${path} entry ${sanitizeErrorText(termSafe(JSON.stringify(h)))} ` +
+    throw new Error(`${path} entry ${showValue(h)} ` +
       "is not a bare hostname (no scheme, path, or credentials; " +
       "an explicit :port is allowed and binds exactly)");
   return url.port ? `${hostname}:${url.port}` : hostname;
@@ -143,6 +143,22 @@ function normalizePolicy(policy) {
 const deny = (code, message, fix) =>
   ({ ok: false, denied: { code, message, fix } });
 
+// Amount echo for the INTENT_AMOUNT_INVALID denial: `amount` keeps
+// the JSON rendering via showValue's primitive gate; the
+// amountStroops branch keeps its quoted String() rendering
+// ("-5" for -5n, "null"/"undefined" when absent) for
+// bigint/string/number/boolean/null/undefined only — bare
+// String(amountStroops) ran an evil toString and echoed Symbol
+// descriptions / function source (2026-12-26 probe).
+const shownAmount = (amount, amountStroops) => amount != null
+  ? showValue(amount)
+  : amountStroops == null || typeof amountStroops === "bigint"
+      || typeof amountStroops === "string"
+      || typeof amountStroops === "number"
+      || typeof amountStroops === "boolean"
+    ? sanitizeErrorText(termSafe(JSON.stringify(String(amountStroops))))
+    : "(value not echoed)";
+
 /**
  * Validate an owner intent policy at wiring time (VaultClient
  * constructor, payViaFacilitator entry): throws named on any
@@ -188,7 +204,7 @@ export function checkIntent(intentPolicy, payment) {
   }
   if (stroops === null || stroops <= 0n)
     return deny("INTENT_AMOUNT_INVALID",
-      `amount ${sanitizeErrorText(termSafe(JSON.stringify(amount ?? String(amountStroops))))} ` +
+      `amount ${shownAmount(amount, amountStroops)} ` +
       "is not a positive stroop-exact amount",
       "declare the exact positive amount from the merchant quote");
 
@@ -254,7 +270,7 @@ export function checkIntent(intentPolicy, payment) {
     } catch { host = null; }
     if (host === null || !decl.hosts.includes(host))
       return deny("INTENT_HOST_MISMATCH",
-        `resource ${sanitizeErrorText(termSafe(JSON.stringify(intent.resourceUrl ?? null)))} ` +
+        `resource ${showValue(intent.resourceUrl)} ` +
         `is not on a host the owner declared for "${sanitizeErrorText(termSafe(decl.category))}" ` +
         `(${decl.hosts.join(", ")})`,
         "fetch the resource from a declared https host; a " +

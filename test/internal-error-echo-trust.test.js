@@ -7,9 +7,14 @@ import { pathToFileURL } from "node:url";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import {
   parseLintArgs, main as lintMain, sanitizeErrorText, errorCauseOf,
+  lintPolicy, showValue,
 } from "../src/lint.js";
-import { parseDiffArgs, main as diffMain } from "../src/diff.js";
-import { readOptionalDemoJson } from "../src/demo-env.js";
+import { parseDiffArgs, main as diffMain, diffPolicies } from "../src/diff.js";
+import {
+  readOptionalDemoJson, validateFacilitatorDeployment, envInt, envBigInt,
+} from "../src/demo-env.js";
+import { simulate } from "../src/simulate.js";
+import { checkIntent, validateIntentPolicy } from "../src/intent.js";
 import { buildAuditReport, parseReportArgs } from "../src/report.js";
 import { parseDashboardArgs } from "../src/dashboard.js";
 import { loadState, parseArgs as parseNotifyArgs } from "../src/notify.js";
@@ -480,4 +485,221 @@ test("internal-echo: recommend amount honest echoes byte-identical", async () =>
     assert.equal(await refusal(() => recommendPolicy(traffic(value))),
       `traffic[0].amount must be positive: ${shown}`);
   }
+});
+
+// Residual from the round above (2026-12-26 probe): the
+// sanitize(termSafe(JSON.stringify(v))) echoes — simulate's
+// paused/revoked boolean refusal, intent's amount / resourceUrl /
+// declared-host echoes, lint's showValue (lint findings + diff),
+// and demo-env's deployment "got" — sanitize only AFTER
+// JSON.stringify, so an evil value's toJSON ran first and its
+// marker rode the refusal (a throwing toJSON rethrew raw; showValue
+// then fell back to String(v), running toString too), BigInt and
+// circular values crashed unnamed, Symbol/function rendered
+// "unknown error" (showValue echoed the Symbol description /
+// function source), and plain objects/arrays echoed their JSON.
+// intent's amountStroops branch String()-coerced instead (evil
+// toString, Symbol description, function source all rode). And
+// demo-env's env numeric echoes coerced raw through the digit
+// regex before JSON.stringify: evil toString ran (a digit-returning
+// one was even accepted as the value), Symbol crashed unnamed.
+// One discipline: showValue itself becomes the primitive gate
+// (string/number/boolean/null/undefined keep the exact old
+// sanitize(termSafe(JSON.stringify)) rendering, NaN/null/undefined
+// still "unknown error") and every site above routes through it;
+// amountStroops keeps its quoted String() rendering for
+// bigint/string/number/boolean/null/undefined only; env numerics
+// accept only string/number/bigint raw (the shapes that worked)
+// before any coercion. intent's merchant-key echo needs no gate:
+// Object.entries keys are always strings (pinned below).
+test("internal-echo: sanitize(JSON) echoes never call/echo evil value", async () => {
+  const BASE = { perTxCap: "1", windowLimit: "2", windowLedgers: 10,
+    allowlist: [] };
+  const MERCHANT = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
+  const POL = { merchants: { [MERCHANT]: { category: "data",
+    hosts: ["api.example.com"] } } };
+  let calls = 0;
+  const evil = { toJSON: () => { calls++; return MARK; },
+    toString: () => { calls++; return MARK; } };
+  const circ = {}; circ.self = circ;
+  const bads = [evil, { toJSON: () => { calls++; throw new Error(MARK); },
+      toString: () => { calls++; return MARK; } },
+    Symbol(MARK), 5n, {}, [1, 2], [evil], circ, () => MARK];
+  const denyMsg = (payment) => {
+    const r = checkIntent(POL, payment);
+    assert.equal(r.ok, false);
+    assert.ok(!r.denied.message.includes(MARK), r.denied.message);
+    return r.denied.message;
+  };
+  for (const bad of bads) {
+    assert.equal(await refusal(() => simulate({ ...BASE, paused: bad }, [])),
+      "policy.paused must be a boolean, got (value not echoed)");
+    assert.equal(await refusal(() => simulate({ ...BASE, revoked: bad }, [])),
+      "policy.revoked must be a boolean, got (value not echoed)");
+    assert.equal(denyMsg({ to: MERCHANT, amount: bad }),
+      "amount (value not echoed) is not a positive stroop-exact amount");
+    // amountStroops 5n is a valid positive amount, not a refusal.
+    if (bad !== 5n)
+      assert.equal(denyMsg({ to: MERCHANT, amountStroops: bad }),
+        "amount (value not echoed) is not a positive stroop-exact amount");
+    assert.equal(denyMsg({ to: MERCHANT, amount: "0.1",
+        intent: { category: "data", resourceUrl: bad } }),
+      "resource (value not echoed) is not on a host the owner " +
+      "declared for \"data\" (api.example.com)");
+    assert.equal(await refusal(() => validateIntentPolicy(
+        { merchants: { [MERCHANT]: { category: "data", hosts: [bad] } } })),
+      `intentPolicy.merchants.${MERCHANT}.hosts entry ` +
+      "(value not echoed) is not a bare hostname (no scheme, path, " +
+      "or credentials; an explicit :port is allowed and binds exactly)");
+    assert.equal(showValue(bad), "(value not echoed)");
+    assert.ok(lintPolicy({ ...BASE, windowLedgers: bad }).findings
+      .some((f) => f.message ===
+        "windowLedgers (value not echoed) is not a positive u32; " +
+        "the constructor rejects window_ledgers == 0"));
+    assert.ok(diffPolicies({ ...BASE, paused: bad }, BASE).errors
+      .includes("old.paused must be a boolean, got (value not echoed)"));
+    assert.equal(await refusal(() => validateFacilitatorDeployment({
+        network: bad,
+        contractId: "CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM",
+        token: "CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL",
+        merchant: MERCHANT, agent: MERCHANT })),
+      "demo/native-x402-deployment.json is not a usable facilitator " +
+      "deployment: network must be \"testnet\" (this demo settles " +
+      "testnet only), got (value not echoed); fix or regenerate it " +
+      "before running the demo (nothing was signed or settled)");
+    // Env raw 5n is a valid value for both parsers, not a refusal.
+    if (bad !== 5n) {
+      assert.equal(await refusal(() =>
+          envInt("TIMEOUT_MS", 5, { env: { TIMEOUT_MS: bad } })),
+        "TIMEOUT_MS must be a decimal integer between 1 and " +
+        "2147483647, got (value not echoed); unset it to use the default");
+      assert.equal(await refusal(() =>
+          envBigInt("AMOUNT_STROOPS", 5n, { env: { AMOUNT_STROOPS: bad } })),
+        "AMOUNT_STROOPS must be a decimal integer between 1 and " +
+        `${2n ** 127n - 1n}, got (value not echoed); unset it to use ` +
+        "the default");
+    }
+  }
+  // Env raw shapes that are not string/number/bigint refuse named
+  // too (boolean/null used to echo, Symbol crashed unnamed).
+  for (const bad of [true, null]) {
+    assert.equal(await refusal(() =>
+        envInt("TIMEOUT_MS", 5, { env: { TIMEOUT_MS: bad } })),
+      "TIMEOUT_MS must be a decimal integer between 1 and " +
+      "2147483647, got (value not echoed); unset it to use the default");
+  }
+  assert.equal(calls, 0, "evil toJSON/toString must not be called");
+});
+
+test("internal-echo: sanitize(JSON) honest echoes byte-identical", async () => {
+  const BASE = { perTxCap: "1", windowLimit: "2", windowLedgers: 10,
+    allowlist: [] };
+  const MERCHANT = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
+  const POL = { merchants: { [MERCHANT]: { category: "data",
+    hosts: ["api.example.com"] } } };
+  const seed = "S" + "A".repeat(55);
+  const long = `"${"x".repeat(199)}`; // sanitize 200-char slice
+  // simulate boolean refusal: string/number primitives, seed/URL
+  // redaction, bidi escape, NaN/Infinity as "unknown error".
+  for (const [value, shown] of [["junk", '"junk"'], ["false", '"false"'],
+      [-5, "-5"], [0, "0"], ["", '""'], [seed, '"[strkey]"'],
+      [seed.slice(0, 32), '"[strkey]"'],
+      ["https://user:pass@host/x", '"[url]'],
+      ["ab\u202ecd", '"ab\\x202ecd"'], ["x".repeat(300), long],
+      [NaN, "unknown error"], [Infinity, "unknown error"]]) {
+    assert.equal(await refusal(() => simulate({ ...BASE, paused: value }, [])),
+      `policy.paused must be a boolean, got ${shown}`);
+  }
+  // intent amount (JSON flavor) and amountStroops (quoted String()
+  // flavor, incl. absent/null spellings) keep their renderings.
+  for (const [value, shown] of [["junk", '"junk"'], [-5, "-5"], [0, "0"],
+      [true, "true"], [seed, '"[strkey]"'], ["x".repeat(300), long],
+      [NaN, "unknown error"]]) {
+    assert.equal(checkIntent(POL, { to: MERCHANT, amount: value })
+      .denied.message,
+      `amount ${shown} is not a positive stroop-exact amount`);
+  }
+  for (const [value, shown] of [[-5n, '"-5"'], [0n, '"0"'],
+      ["junk", '"junk"'], [-5, '"-5"'], [true, '"true"'],
+      [NaN, '"NaN"'], [Infinity, '"Infinity"'], [null, '"null"'],
+      [undefined, '"undefined"'], [seed, '"[strkey]"']]) {
+    assert.equal(checkIntent(POL, { to: MERCHANT, amountStroops: value })
+      .denied.message,
+      `amount ${shown} is not a positive stroop-exact amount`);
+  }
+  assert.equal(checkIntent(POL, { to: MERCHANT }).denied.message,
+    'amount "undefined" is not a positive stroop-exact amount');
+  assert.equal(checkIntent(POL, { to: MERCHANT, amount: null,
+      amountStroops: null }).denied.message,
+    'amount "null" is not a positive stroop-exact amount');
+  // intent resourceUrl / declared host: null/undefined/NaN stay
+  // "unknown error", primitives keep JSON rendering.
+  for (const [value, shown] of [["junk", '"junk"'], [-5, "-5"],
+      [true, "true"], [null, "unknown error"],
+      [undefined, "unknown error"], [NaN, "unknown error"],
+      [seed, '"[strkey]"']]) {
+    assert.equal(checkIntent(POL, { to: MERCHANT, amount: "0.1",
+        intent: { category: "data", resourceUrl: value } })
+      .denied.message,
+      `resource ${shown} is not on a host the owner declared for ` +
+      '"data" (api.example.com)');
+    assert.equal(await refusal(() => validateIntentPolicy(
+        { merchants: { [MERCHANT]: { category: "data", hosts: [value] } } })),
+      `intentPolicy.merchants.${MERCHANT}.hosts entry ${shown} is ` +
+      "not a bare hostname (no scheme, path, or credentials; an " +
+      "explicit :port is allowed and binds exactly)");
+  }
+  // Merchant key echo (untouched): keys are always strings, seed
+  // shape redacted, honest padding shown.
+  assert.equal(await refusal(() => validateIntentPolicy(
+      { merchants: { "  ": { category: "data" } } })),
+    'intentPolicy.merchants key "  " is empty or whitespace-padded ' +
+    "and can never match a payment merchant — refusing a dead guard");
+  assert.equal(await refusal(() => validateIntentPolicy(
+      { merchants: { [` ${seed}`]: { category: "data" } } })),
+    'intentPolicy.merchants key " [strkey]" is empty or ' +
+    "whitespace-padded and can never match a payment merchant — " +
+    "refusing a dead guard");
+  // showValue primitives + demo-env got + env numerics.
+  for (const [value, shown] of [["junk", '"junk"'], [-5, "-5"],
+      [true, "true"], [null, "unknown error"],
+      [undefined, "unknown error"], [NaN, "unknown error"],
+      [seed, '"[strkey]"'], ["https://user:pass@host/x", '"[url]'],
+      ["ab\u202ecd", '"ab\\x202ecd"'], ["x".repeat(300), long]]) {
+    assert.equal(showValue(value), shown);
+  }
+  for (const [value, shown] of [["junk", '"junk"'], [-5, "-5"],
+      [NaN, "unknown error"], [seed, '"[strkey]"']]) {
+    assert.equal(await refusal(() => validateFacilitatorDeployment({
+        network: value,
+        contractId: "CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM",
+        token: "CB5PB5WTIONHADBJ2FOYEZ3CCEP4ZL7FMLMQF2UTCTYXZLHLYEBL74CL",
+        merchant: MERCHANT, agent: MERCHANT })),
+      "demo/native-x402-deployment.json is not a usable facilitator " +
+      "deployment: network must be \"testnet\" (this demo settles " +
+      `testnet only), got ${shown}; fix or regenerate it before ` +
+      "running the demo (nothing was signed or settled)");
+  }
+  for (const [value, shown] of [["junk", '"junk"'], [-5, "-5"],
+      ["", '""'], [seed, '"[strkey]"'],
+      ["https://user:pass@host/x", '"[url]'],
+      ["ab\u202ecd", '"ab\\x202ecd"'], ["x".repeat(300), long],
+      [NaN, "unknown error"], [-5n, '"-5"']]) {
+    assert.equal(await refusal(() =>
+        envInt("TIMEOUT_MS", 5, { env: { TIMEOUT_MS: value } })),
+      "TIMEOUT_MS must be a decimal integer between 1 and " +
+      `2147483647, got ${shown}; unset it to use the default`);
+  }
+  // Env number/bigint raw values that worked still work; an
+  // out-of-bounds bigint names itself quoted instead of crashing.
+  assert.equal(envInt("TIMEOUT_MS", 5, { env: { TIMEOUT_MS: 123 } }), 123);
+  assert.equal(envInt("TIMEOUT_MS", 5, { env: { TIMEOUT_MS: 123n } }), 123);
+  assert.equal(envBigInt("AMOUNT_STROOPS", 5n,
+    { env: { AMOUNT_STROOPS: 123 } }), 123n);
+  assert.equal(envBigInt("AMOUNT_STROOPS", 5n,
+    { env: { AMOUNT_STROOPS: 123n } }), 123n);
+  assert.equal(await refusal(() => envInt("TIMEOUT_MS", 5,
+      { env: { TIMEOUT_MS: 9999999999n } })),
+    "TIMEOUT_MS must be a decimal integer between 1 and " +
+    '2147483647, got "9999999999"; unset it to use the default');
 });

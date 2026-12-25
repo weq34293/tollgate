@@ -22,7 +22,7 @@
 import { readFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { checkStrKey, echoArg, sanitizeErrorText, termSafe,
-  errorMessageOf } from "./lint.js";
+  errorMessageOf, showValue } from "./lint.js";
 
 const I128_MAX = 2n ** 127n - 1n;
 // Node timers overflow above 2^31-1 ms (warning + clamped to 1 ms),
@@ -47,11 +47,28 @@ export function needEnv(name, env = process.env, hint = "") {
   return env[name];
 }
 
+// Env values are strings from process.env; a JS-API env object can
+// carry anything, and the digit regex coerced raw before the echo
+// ever ran — an evil toString ran (a digit-returning one was even
+// accepted as the value), Symbol crashed unnamed, and the
+// JSON.stringify echo ran toJSON / crashed on BigInt/circular
+// (2026-12-26 probe). Only string/number/bigint raw (the shapes
+// that worked) reach coercion; a bigint renders quoted, as the
+// amountStroops echo does, instead of crashing JSON.stringify.
+const shownRaw = (raw) => sanitizeErrorText(echoArg(
+  JSON.stringify(typeof raw === "bigint" ? String(raw) : raw)));
+
 function strictDecimal(name, raw, expectation) {
+  if (typeof raw !== "string" && typeof raw !== "number"
+      && typeof raw !== "bigint") {
+    throw new Error(
+      `${name} must be a decimal integer ${expectation}, ` +
+      `got (value not echoed); unset it to use the default`);
+  }
   if (!/^\d+$/.test(raw)) {
     throw new Error(
       `${name} must be a decimal integer ${expectation}, ` +
-      `got ${sanitizeErrorText(echoArg(JSON.stringify(raw)))}; unset it to use the default`);
+      `got ${shownRaw(raw)}; unset it to use the default`);
   }
   return raw;
 }
@@ -67,7 +84,7 @@ export function envBigInt(name, defaultValue, { env = process.env, min = 1n, max
   if (value < min || value > max) {
     throw new Error(
       `${name} must be a decimal integer between ${min} and ${max}, ` +
-      `got ${sanitizeErrorText(echoArg(JSON.stringify(raw)))}; unset it to use the default`);
+      `got ${shownRaw(raw)}; unset it to use the default`);
   }
   return value;
 }
@@ -83,7 +100,7 @@ export function envInt(name, defaultValue, { env = process.env, min = 1, max = M
   if (!Number.isSafeInteger(value) || value < min || value > max) {
     throw new Error(
       `${name} must be a decimal integer between ${min} and ${max}, ` +
-      `got ${sanitizeErrorText(echoArg(JSON.stringify(raw)))}; unset it to use the default`);
+      `got ${shownRaw(raw)}; unset it to use the default`);
   }
   return value;
 }
@@ -120,10 +137,13 @@ export function optionalSecret(name, env = process.env) {
 // TypeError, and attempts for a new vault were appended to an
 // evidence file still labelled with the previous vault. Validate
 // shape/kinds up front, named, before any secret/network/spend.
-// "got" echo for a deployment/evidence field value: shared
-// redaction — a seed pasted as merchant/network/name rode whole
-// (2026-12-24 probe); honest short values pass byte-identical.
-const got = (v) => sanitizeErrorText(termSafe(JSON.stringify(v ?? null)));
+// "got" echo for a deployment/evidence field value: lint's
+// showValue primitive gate — a seed pasted as merchant/network/
+// name rode whole before shared redaction (2026-12-24 probe), and
+// sanitize-after-JSON.stringify still ran an evil value's toJSON
+// / crashed on BigInt/circular via the JS-API validators
+// (2026-12-26 probe); honest primitives pass byte-identical.
+const got = showValue;
 
 export function parseDemoJson(text, label) {
   try {

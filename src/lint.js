@@ -103,16 +103,26 @@ export function checkStrKey(value) {
   return { kind: type.kind };
 }
 
-// Render an untrusted field value for a finding message. Plain
-// JSON.stringify throws on BigInt / circular values, which would
-// turn a fail-closed lint error into an uncaught exception for
-// JS-API callers (JSON inputs cannot carry those, direct calls can).
-export const showValue = (v) => {
-  // sanitizeErrorText (below): a seed pasted as a numeric/bool field
-  // value rode this echo whole into findings/diff errors.
-  try { return sanitizeErrorText(termSafe(JSON.stringify(v) ?? String(v))); }
-  catch { return sanitizeErrorText(termSafe(String(v))); }
-};
+// Render an untrusted field value for a finding/refusal message.
+// Only string/number/boolean primitives (and null/undefined) are
+// echoed, through the sanitize(termSafe(JSON.stringify)) pipeline:
+// a seed pasted as a numeric/bool field value rode this echo whole
+// into findings/diff errors before sanitize joined, and sanitize
+// alone was not enough — it runs after JSON.stringify, so an evil
+// value's toJSON ran first and its marker rode the message, a
+// throwing toJSON fell back to String(v) (running toString too),
+// BigInt/circular values crashed unnamed, and Symbol/function
+// values echoed their description/source (2026-12-26 probe).
+// Everything else names "(value not echoed)" and no user code
+// runs; honest primitives render byte-identical to the JSON era
+// (null/undefined/NaN/Infinity still "unknown error" via
+// sanitizeErrorText). simulate/intent/demo-env route their
+// boolean/amount/host/deployment echoes through this same gate.
+export const showValue = (v) =>
+  v == null || typeof v === "string" || typeof v === "number"
+      || typeof v === "boolean"
+    ? sanitizeErrorText(termSafe(JSON.stringify(v)))
+    : "(value not echoed)";
 
 // Render a policy-derived string (unknown field name, merchantCaps
 // key, address) into a human line without terminal injection:
