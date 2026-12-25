@@ -679,8 +679,13 @@ export async function submitAndConfirmTx(tx, opts, ...rest) {
       { retryable: true });
   }
   if (sent?.status === "ERROR") {
+    // jsonTextOrUndefined, like the invokeContract send-ERROR
+    // decode: a circular/BigInt/toJSON-throwing/getter-throwing
+    // sent threw unnamed here with the hash lost (or rode the
+    // seed out), the rerun-into-double-spend shape.
     throw submitError("SEND_FAILED", hash,
-      `send rejected: ${sanitizeErrorText(JSON.stringify(sent.errorResult ?? sent))}`);
+      `send rejected: ${sanitizeErrorText(
+        jsonTextOrUndefined(() => sent.errorResult ?? sent))}`);
   }
   let lastRpcError = sent?.sendError ?? null;
   for (let i = 0; i < pollAttempts; i++) {

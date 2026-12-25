@@ -893,9 +893,26 @@ async function replayDenial(agent, contractId, to, amount, via, rpcImpl = rpc) {
     )).setTimeout(60).build();
     const sim = await rpcImpl.simulateTransaction(tx);
     if (StellarSdk.rpc.Api.isSimulationError(sim)) {
-      const m = String(sim.error).match(/Error\(Contract, #(\d+)\)/);
-      if (m && DENY_REASONS[Number(m[1])]) {
-        return { denied: { errorCode: Number(m[1]), ...DENY_REASONS[Number(m[1])] } };
+      // Only a string sim.error is read, like parseContractError:
+      // String(sim.error) minted a typed denial from a Symbol
+      // description / array / arbitrary toString result, a
+      // past-u32 digit string shadowed a later valid code, and
+      // the scan was unbounded (2026-12-25 probe). Bounded scan,
+      // past-u32 matches skipped, first u32-valid code decides
+      // (an unknown code stays unlabelled, as before); a throwing
+      // getter lands in the catch below and labels nothing.
+      const text = sim.error;
+      if (typeof text === "string") {
+        const scanned = text.length > 262144 ? text.slice(0, 262144) : text;
+        for (const m of scanned.matchAll(/Error\(Contract, #(\d+)\)/g)) {
+          const digits = m[1].replace(/^0+/, "") || "0";
+          if (digits.length > 10) continue;
+          const n = Number(digits);
+          if (n > 4294967295) continue;
+          if (DENY_REASONS[n])
+            return { denied: { errorCode: n, ...DENY_REASONS[n] } };
+          break;
+        }
       }
     }
   } catch { /* replay is best-effort labelling */ }
@@ -908,7 +925,21 @@ async function readCall(contractId, method, sourceAccount, args = [], rpcImpl = 
     fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET,
   }).addOperation(new StellarSdk.Contract(contractId).call(method, ...args)).setTimeout(60).build();
   const sim = await rpcImpl.simulateTransaction(tx);
-  if (StellarSdk.rpc.Api.isSimulationError(sim)) throw new Error(sim.error);
+  if (StellarSdk.rpc.Api.isSimulationError(sim)) {
+    // sim.error is untrusted RPC text, read once and only as a
+    // string, like the spend paths' simErrorDenied: the raw
+    // `new Error(sim.error)` echoed a seed/ANSI/bidi/credentialed
+    // URL whole and unbounded, threw unnamed on Symbol/null-
+    // prototype, rode a throwing getter's seed out, and let an
+    // object's toString mint the legacy-vault "non-existent
+    // contract function" signal fetchVaultState keys on
+    // (2026-12-25 probe). Garbage names "unknown error"; an
+    // honest short host error is byte-identical.
+    let text;
+    try { text = sim.error; } catch { text = undefined; }
+    throw new Error(typeof text === "string"
+      ? sanitizeErrorText(text) : "unknown error");
+  }
   return StellarSdk.scValToNative(sim.result.retval);
 }
 
