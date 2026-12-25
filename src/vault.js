@@ -557,20 +557,149 @@ function ownerAddrString(name, field, value) {
 const ownerAddr = (name, field, value) =>
   addr(ownerAddrString(name, field, value));
 
+/** Standalone exported-function opts discipline (2026-12-25
+ *  probe): rotateAgent/setMerchantCap/getMerchantCap/
+ *  approveSpend/rejectSpend/getPending destructured bare —
+ *  unknown keys (a typo'd rpcURL believed to route to the
+ *  operator's RPC while the public default served, a
+ *  signerKeypair/agentKeypair believed to sign, an ownerKeypair
+ *  on the read-only simulations) and extra positional arguments
+ *  were silently ignored while the call proceeded, null threw
+ *  an unnamed destructure TypeError, a throwing field getter
+ *  threw the seed itself, newAgent/merchant rode the SDK's
+ *  address error whole (seed/ANSI/huge/credentialed-URL/
+ *  toString result), contractId rode "Invalid contract ID"
+ *  whole after an RPC round-trip, a seed/ANSI sourceAccount
+ *  was handed to getAccount (the seed transmitted to the RPC
+ *  provider), capXlm leaked a seed-shaped prefix unnamed, and
+ *  a junk ownerKeypair (seed string, missing, publicKey()
+ *  returning/throwing a seed) failed unnamed or proceeded.
+ *  Same snapshot philosophy as spendArgs/snapshotTtlOpts and
+ *  the same checkStrKey/echoArg/ownerAddr/ownerAmount recipes;
+ *  everything validates before any RPC. Honest zero cap-clear,
+ *  digit-string/zero ids, C-address newAgent/merchant and the
+ *  request-id refusal bytes are unchanged. */
+function standaloneOpts(name, opts, fields, rest) {
+  if (rest.length)
+    throw new Error(
+      `${name} takes one argument (the options object ` +
+      `{${fields.join(", ")}}); extra arguments are not accepted`);
+  if (!opts || typeof opts !== "object" || Array.isArray(opts))
+    throw new Error(
+      `${name} arguments must be an object {${fields.join(", ")}}`);
+  let keys;
+  try { keys = Object.keys(opts); } catch {
+    throw new Error(
+      `${name} arguments must be a readable object; value not echoed`);
+  }
+  for (const k of keys) {
+    if (k === "agentKeypair" || k === "signerKeypair"
+        || (k === "ownerKeypair" && !fields.includes(k)))
+      throw new Error(
+        `${name} argument ${k} is not accepted: ` +
+        (fields.includes("ownerKeypair")
+          ? `the owner key is ownerKeypair`
+          : `this is a read-only simulation and signs nothing — ` +
+            `pass sourceAccount, any funded public key`));
+    if (!fields.includes(k))
+      throw new Error(
+        `unknown ${name} argument ${echoArg(k)} (must be one of ` +
+        `${fields.join("|")}); a typo'd argument must not ` +
+        `silently drop what it meant to declare`);
+  }
+  const snap = {};
+  for (const k of fields) {
+    try { snap[k] = opts[k]; } catch {
+      throw new Error(
+        `${name} argument ${k} must be readable; value not echoed`);
+    }
+  }
+  return snap;
+}
+
+/** Kind-checked StrKey field (contractId is C..., sourceAccount
+ *  is a funded G...): ownerAddrString's G/M/C acceptance is for
+ *  merchant/agent fields; a G vault id or C source account only
+ *  ever failed later, unnamed, after an RPC round-trip. */
+function kindArg(name, field, value, kind, label) {
+  if (typeof value !== "string" || value === "")
+    throw new Error(
+      `${name} argument ${field} must be a ${label} string`);
+  const checked = checkStrKey(value);
+  if (checked.kind === "secret")
+    throw new Error(
+      `${name} argument ${field} must be a ${label}, ` +
+      `not a secret seed (S...): value not echoed`);
+  if (checked.error || checked.kind !== kind)
+    throw new Error(
+      `${name} argument ${field} ${echoArg(value)} is not a valid ` +
+      `${label}`);
+  return value;
+}
+
+const contractIdArg = (name, v) =>
+  kindArg(name, "contractId", v, "contract", "contract address (C...)");
+const sourceAccountArg = (name, v) =>
+  kindArg(name, "sourceAccount", v, "account", "public key (G...)");
+
+/** Owner keypair shape: publicKey()/sign() present and
+ *  publicKey() a G... account, read/called once here so a
+ *  seed-string, missing, or seed-returning/throwing keypair
+ *  refuses named before RPC instead of unnamed mid-invoke (or
+ *  the seed reaching getAccount). Value never echoed. */
+function ownerKeypairArg(name, value) {
+  let pub;
+  try {
+    if (!value || typeof value !== "object"
+        || typeof value.publicKey !== "function"
+        || typeof value.sign !== "function")
+      throw new Error("shape");
+    pub = value.publicKey();
+  } catch {
+    throw new Error(
+      `${name} argument ownerKeypair must be a Stellar keypair ` +
+      `(publicKey()/sign()); value not echoed`);
+  }
+  const checked = typeof pub === "string" ? checkStrKey(pub) : {};
+  if (checked.error || checked.kind !== "account")
+    throw new Error(
+      `${name} argument ownerKeypair must be a Stellar keypair ` +
+      `(publicKey() a G... account); value not echoed`);
+  return value;
+}
+
+/** resolveRpc with the function named: its own refusals (both
+ *  set, junk rpcImpl, credentialed/plaintext rpcUrl) pass
+ *  through byte-identical; a throwing rpcImpl method getter
+ *  refuses named instead of throwing its seed. */
+function rpcArg(name, snap) {
+  try {
+    return resolveRpc({ rpcUrl: snap.rpcUrl, rpcImpl: snap.rpcImpl })
+      .rpcImpl;
+  } catch (e) {
+    if (/^(pass rpcUrl or rpcImpl|rpcImpl must be|rpcUrl must)/
+        .test(e?.message ?? ""))
+      throw e;
+    throw new Error(
+      `${name} argument rpcImpl must be readable; value not echoed`);
+  }
+}
+
 /** Owner rotates the agent key (compromised or routine rotation)
  *  without redeploying or resetting the window budget: the new agent
  *  inherits the old agent's spent/tx counts, and a revoked vault
  *  cannot be resurrected by rotating (#1 REVOKED). Rotating to the
  *  owner, token, or vault is #10 INVALID_POLICY. Returns the same
  *  shape as spend: {ok:true,hash,ledger} or {ok:false,denied:{...}}. */
-export async function rotateAgent({ contractId, ownerKeypair, newAgent,
-    rpcUrl, rpcImpl }) {
+export async function rotateAgent(opts, ...rest) {
+  const snap = standaloneOpts("rotateAgent", opts,
+    ["contractId", "ownerKeypair", "newAgent", "rpcUrl", "rpcImpl"], rest);
   return invoke({
-    contractId,
+    contractId: contractIdArg("rotateAgent", snap.contractId),
     method: "rotate_agent",
-    args: [addr(newAgent)],
-    signer: ownerKeypair,
-    rpcImpl: resolveRpc({ rpcUrl, rpcImpl }).rpcImpl,
+    args: [ownerAddr("rotateAgent", "newAgent", snap.newAgent)],
+    signer: ownerKeypairArg("rotateAgent", snap.ownerKeypair),
+    rpcImpl: rpcArg("rotateAgent", snap),
   });
 }
 
@@ -579,14 +708,17 @@ export async function rotateAgent({ contractId, ownerKeypair, newAgent,
  *  eat the whole window. Spends already made this window count
  *  against a newly set/lowered cap. Cap on the agent/owner/vault/
  *  token is #13 SELF_DEALING. Same return shape as rotateAgent. */
-export async function setMerchantCap({ contractId, ownerKeypair, merchant, capXlm,
-    rpcUrl, rpcImpl }) {
+export async function setMerchantCap(opts, ...rest) {
+  const snap = standaloneOpts("setMerchantCap", opts,
+    ["contractId", "ownerKeypair", "merchant", "capXlm",
+     "rpcUrl", "rpcImpl"], rest);
   return invoke({
-    contractId,
+    contractId: contractIdArg("setMerchantCap", snap.contractId),
     method: "set_merchant_cap",
-    args: [addr(merchant), i128(toStroops(capXlm))],
-    signer: ownerKeypair,
-    rpcImpl: resolveRpc({ rpcUrl, rpcImpl }).rpcImpl,
+    args: [ownerAddr("setMerchantCap", "merchant", snap.merchant),
+           i128(ownerAmount("setMerchantCap", "capXlm", snap.capXlm))],
+    signer: ownerKeypairArg("setMerchantCap", snap.ownerKeypair),
+    rpcImpl: rpcArg("setMerchantCap", snap),
   });
 }
 
@@ -724,16 +856,22 @@ export function decodeAllowlist(raw) {
  *  Throws on vaults deployed before merchant caps existed (no such
  *  method) — callers indexing old vaults should catch and treat as
  *  no caps. sourceAccount is any funded public key for the sim tx. */
-export async function getMerchantCap({ contractId, merchant, sourceAccount,
-    rpcUrl, rpcImpl }) {
-  const server = resolveRpc({ rpcUrl, rpcImpl }).rpcImpl;
+export async function getMerchantCap(opts, ...rest) {
+  const snap = standaloneOpts("getMerchantCap", opts,
+    ["contractId", "merchant", "sourceAccount", "rpcUrl", "rpcImpl"],
+    rest);
+  const contractId = contractIdArg("getMerchantCap", snap.contractId);
+  const merchant = ownerAddr("getMerchantCap", "merchant", snap.merchant);
+  const sourceAccount =
+    sourceAccountArg("getMerchantCap", snap.sourceAccount);
+  const server = rpcArg("getMerchantCap", snap);
   const account = await server.getAccount(sourceAccount);
   const contract = new StellarSdk.Contract(contractId);
   const tx = new StellarSdk.TransactionBuilder(account, {
     fee: StellarSdk.BASE_FEE,
     networkPassphrase: StellarSdk.Networks.TESTNET,
   })
-    .addOperation(contract.call("get_merchant_cap", addr(merchant)))
+    .addOperation(contract.call("get_merchant_cap", merchant))
     .setTimeout(60)
     .build();
   const sim = await server.simulateTransaction(tx);
@@ -750,25 +888,29 @@ export async function getMerchantCap({ contractId, merchant, sourceAccount,
  *  denial (budget eaten, merchant removed, paused, revoked #1,
  *  expired #17, unknown id #16) leaves the request queued. Same
  *  return shape as spend. */
-export async function approveSpend({ contractId, ownerKeypair, id,
-    rpcUrl, rpcImpl }) {
+export async function approveSpend(opts, ...rest) {
+  const snap = standaloneOpts("approveSpend", opts,
+    ["contractId", "ownerKeypair", "id", "rpcUrl", "rpcImpl"], rest);
   return invoke({
-    contractId, method: "approve_spend",
-    args: [requestIdArg(id)],
-    signer: ownerKeypair,
-    rpcImpl: resolveRpc({ rpcUrl, rpcImpl }).rpcImpl,
+    contractId: contractIdArg("approveSpend", snap.contractId),
+    method: "approve_spend",
+    args: [requestIdArg(snap.id)],
+    signer: ownerKeypairArg("approveSpend", snap.ownerKeypair),
+    rpcImpl: rpcArg("approveSpend", snap),
   });
 }
 
 /** Owner rejects a queued request (reject_spend): removed, no money
  *  moves. Works while paused/revoked/expired (cleanup). */
-export async function rejectSpend({ contractId, ownerKeypair, id,
-    rpcUrl, rpcImpl }) {
+export async function rejectSpend(opts, ...rest) {
+  const snap = standaloneOpts("rejectSpend", opts,
+    ["contractId", "ownerKeypair", "id", "rpcUrl", "rpcImpl"], rest);
   return invoke({
-    contractId, method: "reject_spend",
-    args: [requestIdArg(id)],
-    signer: ownerKeypair,
-    rpcImpl: resolveRpc({ rpcUrl, rpcImpl }).rpcImpl,
+    contractId: contractIdArg("rejectSpend", snap.contractId),
+    method: "reject_spend",
+    args: [requestIdArg(snap.id)],
+    signer: ownerKeypairArg("rejectSpend", snap.ownerKeypair),
+    rpcImpl: rpcArg("rejectSpend", snap),
   });
 }
 
@@ -839,8 +981,12 @@ export function decodeRequestId(raw) {
  *  expiresLedger}], oldest first. Throws on vaults deployed before
  *  approvals existed (no get_pending) — callers indexing old vaults
  *  should catch and treat as an empty queue. */
-export async function getPending({ contractId, sourceAccount, rpcUrl, rpcImpl }) {
-  const server = resolveRpc({ rpcUrl, rpcImpl }).rpcImpl;
+export async function getPending(opts, ...rest) {
+  const snap = standaloneOpts("getPending", opts,
+    ["contractId", "sourceAccount", "rpcUrl", "rpcImpl"], rest);
+  const contractId = contractIdArg("getPending", snap.contractId);
+  const sourceAccount = sourceAccountArg("getPending", snap.sourceAccount);
+  const server = rpcArg("getPending", snap);
   const account = await server.getAccount(sourceAccount);
   const tx = new StellarSdk.TransactionBuilder(account, {
     fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET,
