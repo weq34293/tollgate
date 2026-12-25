@@ -286,6 +286,53 @@ function jsonTextOrUndefined(pick) {
   try { return JSON.stringify(pick()); } catch { return undefined; }
 }
 
+/** One field of an untrusted RPC response (sent/got status,
+ *  sendError, ledger, returnValue), read once: a throwing getter
+ *  rode the seed itself out of submitAndConfirmTx/invokeContract
+ *  with the tx hash lost, and a stateful status getter showed
+ *  the TRY_AGAIN_LATER and ERROR checks different answers
+ *  (2026-12-25 probe). A throwing read is simply unknown — the
+ *  caller polls on to TX_UNCONFIRMED carrying the hash, like
+ *  ttl.js's sentStatus read — never a hash-less throw. */
+function rpcField(obj, field) {
+  try { return obj?.[field]; } catch { return undefined; }
+}
+
+/** Whether a simulateTransaction answer is an error answer. The
+ *  SDK's isSimulationError is `"error" in sim`, which threw
+ *  unnamed on a null/primitive sim (indexer readCall,
+ *  getMerchantCap/getPending, invoke/checkSpend) and rode a
+ *  proxy `has` trap's seed out (2026-12-25 probe). An unreadable
+ *  or non-object sim is an error answer with no readable text:
+ *  simErrorDenied names it the sanitized unknown error, and
+ *  nothing is signed or submitted on it. Internal: shared with
+ *  the indexer's readCall, not package entry surface. */
+export function isSimError(sim) {
+  try {
+    return !sim || typeof sim !== "object" || "error" in sim;
+  } catch { return true; }
+}
+
+/** Native value of a simulation result. A missing result/retval
+ *  (or a throwing result/retval read, or a retval scValToNative
+ *  chokes on) threw unnamed / rode the seed out of the indexer
+ *  readCall and getMerchantCap/getPending (2026-12-25 probe);
+ *  it names the malformed shape instead, like the decode*
+ *  strict-shape refusals downstream. A primitive retval still
+ *  maps to undefined for those decoders to refuse by field name,
+ *  and an honest ScVal (void included) is unchanged. Internal:
+ *  shared with the indexer's readCall. */
+export function simResultNative(sim) {
+  let retval;
+  try { retval = sim.result?.retval; } catch { retval = undefined; }
+  if (retval === undefined || retval === null)
+    throw new Error("malformed simulation: result has the wrong shape");
+  try { return StellarSdk.scValToNative(retval); }
+  catch {
+    throw new Error("malformed simulation: result has the wrong shape");
+  }
+}
+
 /** Exact contract error code from a failed tx's diagnostic events.
  *  result_xdr only says "trapped"; the code lives in the diagnostic
  *  event topics ("error", Error(Contract, #n)) emitted by the vault,
@@ -519,7 +566,7 @@ async function invokeContractOnce({ contractId, method, args, signer,
     .setTimeout(60)
     .build();
   const sim = await rpcImpl.simulateTransaction(tx);
-  if (StellarSdk.rpc.Api.isSimulationError(sim)) {
+  if (isSimError(sim)) {
     const { denied, text } = simErrorDenied(sim);
     if (denied) return { ok: false, denied };
     throw new Error(`simulation failed: ${sanitizeErrorText(text)}`);
@@ -535,12 +582,17 @@ async function invokeContractOnce({ contractId, method, args, signer,
     // Poll by hash below; never surface a hash-less throw here.
     sent = { status: "PENDING", hash, sendError: e };
   }
-  if (sent.status === "TRY_AGAIN_LATER") {
+  // Status/sendError are untrusted RPC fields, read once via
+  // rpcField: sent=null threw unnamed here and a throwing getter
+  // rode the seed out with the hash lost (2026-12-25 probe). An
+  // unknown status polls on to TX_UNCONFIRMED carrying the hash.
+  const sentStatus = rpcField(sent, "status");
+  if (sentStatus === "TRY_AGAIN_LATER") {
     throw submitError("TRY_AGAIN_LATER", hash,
       `RPC did not accept the tx (TRY_AGAIN_LATER), nothing was submitted; safe to resubmit: ${hash}`,
       { retryable: true });
   }
-  if (sent.status === "ERROR") {
+  if (sentStatus === "ERROR") {
     if (isTxBadSeq(sent)) {
       throw submitError("TX_BAD_SEQ", hash,
         `RPC rejected the tx (tx_bad_seq): the signer sequence moved `
@@ -558,7 +610,7 @@ async function invokeContractOnce({ contractId, method, args, signer,
         jsonTextOrUndefined(() => sent))}`);
   }
   // PENDING or DUPLICATE (or send transport error): confirm by hash.
-  let lastRpcError = sent.sendError ?? null;
+  let lastRpcError = rpcField(sent, "sendError") ?? null;
   for (let i = 0; i < pollAttempts; i++) {
     let got;
     try {
@@ -566,10 +618,12 @@ async function invokeContractOnce({ contractId, method, args, signer,
     } catch (e) {
       lastRpcError = e; // transient RPC failure: tx may have landed
     }
-    if (got?.status === "SUCCESS") {
-      return { ok: true, hash, ledger: got.ledger, returnValue: got.returnValue };
+    const gotStatus = rpcField(got, "status");
+    if (gotStatus === "SUCCESS") {
+      return { ok: true, hash, ledger: rpcField(got, "ledger"),
+        returnValue: rpcField(got, "returnValue") };
     }
-    if (got?.status === "FAILED") {
+    if (gotStatus === "FAILED") {
       const denied = bestEffortDenied(() => deniedFromDiagnostics(
           got.diagnosticEventsXdr ?? got.diagnosticEvents, contractId))
         ?? parseContractError(
@@ -673,12 +727,18 @@ export async function submitAndConfirmTx(tx, opts, ...rest) {
   } catch (e) {
     sent = { status: "PENDING", sendError: e };
   }
-  if (sent?.status === "TRY_AGAIN_LATER") {
+  // Status/sendError read once via rpcField, like invokeContract:
+  // a throwing getter rode the seed out with the hash lost and a
+  // stateful one showed each check a different answer
+  // (2026-12-25 probe). Unknown status polls on to
+  // TX_UNCONFIRMED carrying the hash.
+  const sentStatus = rpcField(sent, "status");
+  if (sentStatus === "TRY_AGAIN_LATER") {
     throw submitError("TRY_AGAIN_LATER", hash,
       `RPC did not accept the tx (TRY_AGAIN_LATER), nothing was submitted; safe to resubmit: ${hash}`,
       { retryable: true });
   }
-  if (sent?.status === "ERROR") {
+  if (sentStatus === "ERROR") {
     // jsonTextOrUndefined, like the invokeContract send-ERROR
     // decode: a circular/BigInt/toJSON-throwing/getter-throwing
     // sent threw unnamed here with the hash lost (or rode the
@@ -687,7 +747,7 @@ export async function submitAndConfirmTx(tx, opts, ...rest) {
       `send rejected: ${sanitizeErrorText(
         jsonTextOrUndefined(() => sent.errorResult ?? sent))}`);
   }
-  let lastRpcError = sent?.sendError ?? null;
+  let lastRpcError = rpcField(sent, "sendError") ?? null;
   for (let i = 0; i < pollAttempts; i++) {
     let got;
     try {
@@ -695,11 +755,12 @@ export async function submitAndConfirmTx(tx, opts, ...rest) {
     } catch (e) {
       lastRpcError = e;
     }
-    if (got?.status === "SUCCESS" || got?.status === "FAILED") {
+    const gotStatus = rpcField(got, "status");
+    if (gotStatus === "SUCCESS" || gotStatus === "FAILED") {
       return {
-        hash, status: got.status, ledger: got.ledger,
-        diagnosticEvents: got.diagnosticEvents,
-        diagnosticEventsXdr: got.diagnosticEventsXdr,
+        hash, status: gotStatus, ledger: rpcField(got, "ledger"),
+        diagnosticEvents: rpcField(got, "diagnosticEvents"),
+        diagnosticEventsXdr: rpcField(got, "diagnosticEventsXdr"),
       };
     }
     if (i + 1 < pollAttempts) await sleepImpl(pollIntervalMs);
@@ -1119,11 +1180,16 @@ export async function getMerchantCap(opts, ...rest) {
     .setTimeout(60)
     .build();
   const sim = await server.simulateTransaction(tx);
-  if (StellarSdk.rpc.Api.isSimulationError(sim)) {
-    throw new Error(`simulation failed: ${sanitizeErrorText(sim.error)}`);
+  if (isSimError(sim)) {
+    // sim.error read once and only as a string, like
+    // simErrorDenied: sanitizeErrorText(sim.error) rode a
+    // throwing getter's seed out and coerced non-strings
+    // (arbitrary toString called, Symbol/array echoed redacted).
+    const { text } = simErrorDenied(sim);
+    throw new Error(`simulation failed: ${sanitizeErrorText(
+      typeof text === "string" ? text : undefined)}`);
   }
-  const capStroops = decodeSimAmount(
-    StellarSdk.scValToNative(sim.result.retval), "merchant cap");
+  const capStroops = decodeSimAmount(simResultNative(sim), "merchant cap");
   return { ok: true, capStroops, capXlm: fromStroops(capStroops) };
 }
 
@@ -1237,10 +1303,13 @@ export async function getPending(opts, ...rest) {
   }).addOperation(new StellarSdk.Contract(contractId).call("get_pending"))
     .setTimeout(60).build();
   const sim = await server.simulateTransaction(tx);
-  if (StellarSdk.rpc.Api.isSimulationError(sim)) {
-    throw new Error(`simulation failed: ${sanitizeErrorText(sim.error)}`);
+  if (isSimError(sim)) {
+    // Only a string sim.error is read, like getMerchantCap.
+    const { text } = simErrorDenied(sim);
+    throw new Error(`simulation failed: ${sanitizeErrorText(
+      typeof text === "string" ? text : undefined)}`);
   }
-  return decodePendingQueue(StellarSdk.scValToNative(sim.result.retval))
+  return decodePendingQueue(simResultNative(sim))
     .map((r) => ({ id: r.id, to: r.to, amountStroops: r.amount,
       amountXlm: fromStroops(r.amount),
       requestedLedger: r.requestedLedger,
@@ -1448,7 +1517,7 @@ export class VaultClient {
       .setTimeout(60)
       .build();
     const sim = await this.rpcImpl.simulateTransaction(tx);
-    if (StellarSdk.rpc.Api.isSimulationError(sim)) {
+    if (isSimError(sim)) {
       const { denied, text } = simErrorDenied(sim);
       if (denied) return { ok: false, denied };
       throw new Error(`simulation failed: ${sanitizeErrorText(text)}`);

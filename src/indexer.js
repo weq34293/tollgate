@@ -13,7 +13,7 @@
 // so the dashboard shows budget remaining as the contract itself sees it.
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { sanitizeErrorText, checkStrKey, echoArg } from "./lint.js";
-import { DENY_REASONS, OWNER_ADMIN_METHODS, SOROBAN_RPC, HORIZON_URL, assertHorizonUrl, extractContractErrorCode, decodePendingQueue, decodeSimAmount, decodePolicyState, decodeWindowState, decodeMerchantWindowState, decodeAllowlist } from "./vault.js";
+import { DENY_REASONS, OWNER_ADMIN_METHODS, SOROBAN_RPC, HORIZON_URL, assertHorizonUrl, extractContractErrorCode, decodePendingQueue, decodeSimAmount, decodePolicyState, decodeWindowState, decodeMerchantWindowState, decodeAllowlist, isSimError, simResultNative } from "./vault.js";
 
 export { extractContractErrorCode };
 
@@ -925,7 +925,7 @@ async function readCall(contractId, method, sourceAccount, args = [], rpcImpl = 
     fee: StellarSdk.BASE_FEE, networkPassphrase: StellarSdk.Networks.TESTNET,
   }).addOperation(new StellarSdk.Contract(contractId).call(method, ...args)).setTimeout(60).build();
   const sim = await rpcImpl.simulateTransaction(tx);
-  if (StellarSdk.rpc.Api.isSimulationError(sim)) {
+  if (isSimError(sim)) {
     // sim.error is untrusted RPC text, read once and only as a
     // string, like the spend paths' simErrorDenied: the raw
     // `new Error(sim.error)` echoed a seed/ANSI/bidi/credentialed
@@ -934,13 +934,18 @@ async function readCall(contractId, method, sourceAccount, args = [], rpcImpl = 
     // object's toString mint the legacy-vault "non-existent
     // contract function" signal fetchVaultState keys on
     // (2026-12-25 probe). Garbage names "unknown error"; an
-    // honest short host error is byte-identical.
+    // honest short host error is byte-identical. isSimError
+    // also covers the sim shape itself: a null/primitive sim
+    // threw unnamed in the SDK's `"error" in sim`.
     let text;
     try { text = sim.error; } catch { text = undefined; }
     throw new Error(typeof text === "string"
       ? sanitizeErrorText(text) : "unknown error");
   }
-  return StellarSdk.scValToNative(sim.result.retval);
+  // Missing result/retval (or throwing reads) names the
+  // malformed shape instead of throwing unnamed / riding a
+  // getter's seed out.
+  return simResultNative(sim);
 }
 
 /** Live contract state for one vault, exactly as the contract reports it.
