@@ -226,30 +226,107 @@ function parseContractError(text) {
  *  mirrored by host_fn_failed. Accepts base64 XDR strings (raw RPC)
  *  or parsed SDK objects. Prefers the vault's own error event over
  *  the host mirror; returns null if absent. (Lives here so the
- *  submission path and the indexer share one decoder.) */
-export function extractContractErrorCode(diagnosticEvents, contractId) {
+ *  submission path and the indexer share one decoder.)
+ *
+ *  Argument trust (2026-12-25 probe): caller arguments refuse
+ *  named like every other entry point — a non-array container
+ *  threw unnamed "(diagnosticEvents ?? []) is not iterable", a
+ *  single XDR string iterated its characters into a silent null,
+ *  an unbounded iterable never returned, a seed/typo/G-address
+ *  contractId silently matched nothing (or, null/empty, matched
+ *  every vault), and extra arguments were ignored. Junk inside
+ *  the diagnostics is untrusted RPC data and is skipped like the
+ *  garbage XDR string already was: Number(code) coerced "0x10"
+ *  to 16 and true to 1, returned -1/1.5/NaN/past-u32 codes that
+ *  shadowed a later valid error (or overwrote the host mirror)
+ *  and exported into the audit denialsByCode, a throwing getter
+ *  anywhere in an element threw the seed itself, an arbitrary
+ *  sym.toString() was called, and a numeric/huge contractId.value
+ *  died in raw Buffer wording. A contract error code is a u32
+ *  in XDR, so only that shape counts; honest XDR/parsed-object
+ *  diagnostics, null/undefined, the no-filter form and code
+ *  0/u32-max are unchanged. */
+export function extractContractErrorCode(diagnosticEvents, contractId, ...rest) {
+  if (rest.length)
+    throw new Error(
+      "extractContractErrorCode takes two arguments "
+      + "(diagnosticEvents, contractId); extra arguments are not accepted");
+  if (contractId !== undefined)
+    kindArg("extractContractErrorCode", "contractId", contractId,
+      "contract", "contract address (C...)");
+  if (diagnosticEvents == null) return null;
+  if (!Array.isArray(diagnosticEvents))
+    throw new Error(
+      "extractContractErrorCode argument diagnosticEvents must be an "
+      + "array of diagnostic events (base64 XDR strings or parsed SDK "
+      + "objects), or null/undefined; value not echoed");
+  let length;
+  try { length = diagnosticEvents.length; } catch {
+    throw new Error(
+      "extractContractErrorCode argument diagnosticEvents must be a "
+      + "readable array; value not echoed");
+  }
+  if (length > 10000)
+    throw new Error(
+      "extractContractErrorCode argument diagnosticEvents must contain "
+      + "at most 10000 diagnostic events; value not echoed");
   let hostCode = null;
-  for (const raw of diagnosticEvents ?? []) {
+  for (let i = 0; i < length; i++) {
     let ev;
     try {
-      ev = typeof raw === "string"
-        ? StellarSdk.xdr.DiagnosticEvent.fromXDR(raw, "base64") : raw;
-    } catch { continue; }
-    const topics = ev?.event?.body?.v0?.topics ?? [];
-    const head = topics[0]?.sym?.toString() ?? topics[0]?.symbol;
-    const code = topics[1]?.error?.contractCode ?? topics[1]?.error?.contract;
-    if (code == null || (head !== "error" && head !== "host_fn_failed")) continue;
-    const cid = ev.event.contractId?.value
-      ? StellarSdk.StrKey.encodeContract(Buffer.from(ev.event.contractId.value))
-      : ev.event.contractId;
-    if (head === "error" && (!contractId || cid === contractId)) return Number(code);
-    if (head === "host_fn_failed") hostCode = Number(code);
+      const raw = diagnosticEvents[i];
+      if (typeof raw === "string") {
+        if (raw.length > 262144) continue;
+        ev = StellarSdk.xdr.DiagnosticEvent.fromXDR(raw, "base64");
+      } else if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        ev = raw;
+      } else continue;
+      const topics = ev.event?.body?.v0?.topics;
+      if (!Array.isArray(topics) || topics.length < 2) continue;
+      const sym = topics[0]?.sym;
+      // Honest sym shapes: SDK XdrString {bytes}, Buffer/string
+      // in hand-built objects. Never an arbitrary toString().
+      const symBytes = sym instanceof Uint8Array ? sym
+        : sym && typeof sym === "object" ? sym.bytes : null;
+      const head = symBytes instanceof Uint8Array && symBytes.length <= 32
+        ? Buffer.from(symBytes).toString()
+        : typeof sym === "string" ? sym
+        : typeof topics[0]?.symbol === "string" ? topics[0].symbol
+        : null;
+      if (head !== "error" && head !== "host_fn_failed") continue;
+      const error = topics[1]?.error;
+      const code = error?.contractCode ?? error?.contract;
+      if (typeof code !== "number" || !Number.isSafeInteger(code)
+          || code < 0 || code > 4294967295) continue;
+      if (head === "host_fn_failed") { hostCode = code; continue; }
+      if (contractId === undefined) return code;
+      const cidRaw = ev.event.contractId;
+      let cid = null;
+      if (typeof cidRaw === "string") cid = cidRaw;
+      else if (cidRaw && typeof cidRaw === "object") {
+        const value = cidRaw.value;
+        const bytes = value instanceof Uint8Array && value.length === 32
+          ? value
+          : Array.isArray(value) && value.length === 32
+              && value.every((b) => Number.isSafeInteger(b)
+                && b >= 0 && b <= 255)
+            ? Uint8Array.from(value) : null;
+        if (bytes) cid = StellarSdk.StrKey.encodeContract(Buffer.from(bytes));
+      }
+      if (cid === contractId) return code;
+    } catch { continue; /* malformed element: skipped, never echoed */ }
   }
   return hostCode;
 }
 
 function deniedFromDiagnostics(events, contractId) {
-  const n = extractContractErrorCode(events, contractId);
+  // Diagnostics are best-effort evidence from an untrusted RPC: a
+  // junk container refuses named at the public boundary, but on
+  // the submission path it must degrade to the parse/SEND_FAILED
+  // fallback carrying the tx hash, never a hash-less throw.
+  let n;
+  try { n = extractContractErrorCode(events, contractId); }
+  catch { return null; }
   return n == null ? null
     : DENY_REASONS[n] ? { errorCode: n, ...DENY_REASONS[n] }
     : { errorCode: n, code: "UNKNOWN", message: `contract error #${n}` };
