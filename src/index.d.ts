@@ -395,6 +395,11 @@ export interface FacilitatorPaymentOpts {
   credentialsVersion?: 1 | 2;
 }
 
+/** Unknown/typo/identity keys, extra arguments, non-object
+ *  shapes, throwing getters, junk addresses/amount/keypair/
+ *  nonce/passphrase refuse named (values never echoed) before
+ *  construction or signing; the signature must verify against
+ *  the agent key. */
 export declare function buildNativeX402AuthEntry(opts: {
   vaultId: string;
   tokenId: string;

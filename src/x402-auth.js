@@ -18,8 +18,44 @@
 // payer is not yet proven live — do not claim it.
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { randomBytes } from "node:crypto";
+import { checkStrKey, echoArg } from "./lint.js";
+import { standaloneOpts, kindArg, keypairArg, seedShaped }
+  from "./opts.js";
 
 const { xdr } = StellarSdk;
+
+/** x402-auth opts discipline (2026-12-25 probe): this entry
+ *  destructured bare — unknown keys (a netwrokPassphrase typo
+ *  believed to pick pubnet while the testnet default signed,
+ *  ownerKeypair/signerKeypair/payer/payTo/secret believed to
+ *  change who pays or signs) and extra arguments were silently
+ *  ignored, null/undefined threw an unnamed destructure
+ *  TypeError, a throwing getter threw the seed itself, a
+ *  huge/checksum-typo vaultId/tokenId and any junk `to`
+ *  (seed/ANSI/credentialed URL/huge) rode the SDK address error
+ *  whole, a seed-string/missing agentKeypair failed unnamed, a
+ *  fake sign() returning 64 zero bytes signed anyway, a sign()
+ *  throwing the seed threw it whole, a non-bigint/over-i64 nonce
+ *  and an over-u32 signatureExpirationLedger failed in raw XDR
+ *  wording, a null nonce silently randomized, a seed/empty/ANSI
+ *  networkPassphrase silently hashed into a wrong-network entry
+ *  (non-strings crashed unnamed in Buffer.from), and an
+ *  over-i128 amountStroops failed in raw SDK wording. Same
+ *  standaloneOpts snapshot + kindArg/keypairArg/seedShaped
+ *  recipes as every other entry; everything validates before
+ *  construction or signing, and the produced signature must
+ *  verify against the declared agent key. Honest fixed-nonce
+ *  bytes (v1/v2), undefined optionals, the testnet default,
+ *  G/M/C payees, i64-edge nonces, i128-max amount and u32-max
+ *  expiration are unchanged. */
+const NAME = "buildNativeX402AuthEntry";
+const FIELDS = ["vaultId", "tokenId", "to", "amountStroops",
+  "agentKeypair", "signatureExpirationLedger", "nonce",
+  "networkPassphrase", "credentialsVersion"];
+const U32_MAX = 4294967295;
+const I64_MIN = -(1n << 63n);
+const I64_MAX = (1n << 63n) - 1n;
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 
 /**
  * Build a signed native-x402 authorization entry for a vault payment.
@@ -41,29 +77,80 @@ const { xdr } = StellarSdk;
  *        The vault accepts both; the host computes the payload.
  * @returns {{entry: object, entryXdrBase64: string, payloadHashHex: string}}
  */
-export function buildNativeX402AuthEntry({
-  vaultId,
-  tokenId,
-  to,
-  amountStroops,
-  agentKeypair,
-  signatureExpirationLedger,
-  nonce,
-  networkPassphrase = StellarSdk.Networks.TESTNET,
-  credentialsVersion = 1,
-}) {
-  if (!vaultId?.startsWith("C")) throw new Error("vaultId must be a C... contract id");
-  if (!tokenId?.startsWith("C")) throw new Error("tokenId must be a C... contract id");
+export function buildNativeX402AuthEntry(opts, ...rest) {
+  const snap = standaloneOpts(NAME, opts, FIELDS, rest, {
+    ownerKeypair: "the signer is agentKeypair (the vault agent)",
+    signerKeypair: "the signer is agentKeypair (the vault agent)",
+    secret: "pass agentKeypair, never a raw seed",
+    seed: "pass agentKeypair, never a raw seed",
+    payer: "the payer is vaultId (the vault contract)",
+    from: "the payer is vaultId (the vault contract)",
+    payTo: "the field is to",
+    merchant: "the field is to",
+    vault: "the field is vaultId",
+    token: "the field is tokenId",
+    amount: "the field is amountStroops (exact BigInt base units)",
+    network: "the field is networkPassphrase",
+  });
+  const vaultId = kindArg(NAME, "vaultId", snap.vaultId,
+    "contract", "contract address (C...)");
+  const tokenId = kindArg(NAME, "tokenId", snap.tokenId,
+    "contract", "contract address (C...)");
+  const to = snap.to;
+  if (typeof to !== "string" || to === "")
+    throw new Error(`${NAME} argument to must be an address ` +
+      `string (G.../M.../C...)`);
+  const toChecked = checkStrKey(to);
+  if (toChecked.kind === "secret")
+    throw new Error(`${NAME} argument to must be an address ` +
+      `(G.../M.../C...), not a secret seed (S...): value not echoed`);
+  if (toChecked.error)
+    throw new Error(`${NAME} argument to ${echoArg(to)} ` +
+      `is not a valid Stellar address (G.../M.../C...)`);
+  const amountStroops = snap.amountStroops;
   if (typeof amountStroops !== "bigint" || amountStroops <= 0n) {
     throw new Error("amountStroops must be a positive BigInt");
   }
+  if (amountStroops > (1n << 127n) - 1n)
+    throw new Error("amountStroops exceeds i128 range");
+  const agentKeypair = keypairArg(NAME, snap.agentKeypair,
+    "agentKeypair");
+  let canSign;
+  try {
+    canSign = typeof agentKeypair.canSign === "function"
+      ? agentKeypair.canSign() : true;
+  } catch { canSign = false; }
+  if (!canSign)
+    throw new Error(`${NAME} argument agentKeypair must be a ` +
+      `signing keypair (secret key available); a public-only ` +
+      `keypair cannot sign — value not echoed`);
+  const signatureExpirationLedger = snap.signatureExpirationLedger;
   if (!Number.isInteger(signatureExpirationLedger) || signatureExpirationLedger <= 0) {
     throw new Error("signatureExpirationLedger must be a positive integer");
   }
+  if (signatureExpirationLedger > U32_MAX)
+    throw new Error("signatureExpirationLedger must be a u32 ledger sequence");
+  const credentialsVersion = snap.credentialsVersion === undefined
+    ? 1 : snap.credentialsVersion;
   if (credentialsVersion !== 1 && credentialsVersion !== 2) {
     throw new Error("credentialsVersion must be 1 or 2");
   }
-  const authNonce = nonce ?? randomNonce();
+  if (snap.nonce !== undefined
+      && (typeof snap.nonce !== "bigint"
+        || snap.nonce < I64_MIN || snap.nonce > I64_MAX))
+    throw new Error("nonce must be a BigInt in i64 range " +
+      "(-9223372036854775808..9223372036854775807)");
+  const authNonce = snap.nonce === undefined
+    ? randomNonce() : snap.nonce;
+  const networkPassphrase = snap.networkPassphrase === undefined
+    ? StellarSdk.Networks.TESTNET : snap.networkPassphrase;
+  if (typeof networkPassphrase !== "string"
+      || networkPassphrase === "" || networkPassphrase.length > 256
+      || CONTROL.test(networkPassphrase)
+      || seedShaped(networkPassphrase))
+    throw new Error(`${NAME} argument networkPassphrase must be a ` +
+      `non-empty string without control characters (and never a ` +
+      `Stellar secret seed); value not echoed`);
 
   const invocation = new xdr.SorobanAuthorizedInvocation({
     function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
@@ -104,7 +191,28 @@ export function buildNativeX402AuthEntry({
   // The vault's Signature type is BytesN<64>: the raw ed25519
   // signature over the payload hash, not the G-account
   // {public_key, signature} map.
-  const signature = agentKeypair.sign(payloadHash);
+  let signature;
+  try {
+    signature = agentKeypair.sign(payloadHash);
+  } catch {
+    throw new Error(`${NAME} argument agentKeypair sign() failed; ` +
+      `value not echoed`);
+  }
+  if (!(signature instanceof Uint8Array) || signature.length !== 64)
+    throw new Error(`${NAME} argument agentKeypair must return a ` +
+      `64-byte signature (BytesN<64>); value not echoed`);
+  // A fake/wrong-key sign() must not mint an entry the vault will
+  // only reject at settlement: the signature has to verify
+  // against the declared agent key before anything is returned.
+  let verified = false;
+  try {
+    verified = StellarSdk.Keypair
+      .fromPublicKey(agentKeypair.publicKey())
+      .verify(payloadHash, signature);
+  } catch { verified = false; }
+  if (!verified)
+    throw new Error(`${NAME} argument agentKeypair signature does ` +
+      `not verify against its publicKey(); value not echoed`);
 
   const addressCredentials = new xdr.SorobanAddressCredentials({
     address: StellarSdk.Address.fromString(vaultId).toScAddress(),
