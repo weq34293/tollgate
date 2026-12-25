@@ -92,7 +92,9 @@ export function assertHorizonUrl(horizonUrl, label = "horizonUrl") {
  *  ambiguous wiring and a malformed rpcImpl is a typo — both fail
  *  named at construction, not mid-spend. Neither set keeps the
  *  public testnet default exactly. */
-function resolveRpc({ rpcUrl, rpcImpl } = {}) {
+function resolveRpc({ rpcUrl, rpcImpl } = {},
+    methods = ["getAccount", "simulateTransaction",
+               "sendTransaction", "getTransaction"]) {
   if (rpcUrl !== undefined && rpcImpl !== undefined) {
     throw new Error(
       "pass rpcUrl or rpcImpl, not both: rpcUrl builds an SDK RPC " +
@@ -100,8 +102,7 @@ function resolveRpc({ rpcUrl, rpcImpl } = {}) {
       "endpoint spends should use");
   }
   if (rpcImpl !== undefined) {
-    for (const m of ["getAccount", "simulateTransaction",
-                     "sendTransaction", "getTransaction"]) {
+    for (const m of methods) {
       if (typeof rpcImpl?.[m] !== "function") {
         throw new Error(
           `rpcImpl must be a Soroban RPC server (missing ${m}()); ` +
@@ -294,9 +295,49 @@ function submitError(code, hash, message, extra = {}) {
  *  one could land — the other dying tx_bad_seq despite the policy
  *  allowing both. Different signers still run in parallel.
  *  rpcImpl/sleepImpl/poll budget are injectable for tests. */
-export function invokeContract(opts) {
-  const key = opts?.signer?.publicKey?.() ?? null;
-  if (!key) return invokeContractOnce(opts);
+export function invokeContract(opts, ...rest) {
+  let snap, key;
+  try {
+    const raw = standaloneOpts("invokeContract", opts,
+      ["contractId", "method", "args", "signer", "rpcImpl",
+       "sleepImpl", "pollAttempts", "pollIntervalMs"], rest, {
+        rpcUrl: "invokeContract takes rpcImpl (a prebuilt RPC " +
+          "server), not rpcUrl — rpcUrl belongs on the " +
+          "VaultClient/OwnerClient constructors",
+        rpcURL: "invokeContract takes rpcImpl (a prebuilt RPC " +
+          "server), not rpcURL",
+        signerKeypair: "the signing key is signer",
+        agentKeypair: "the signing key is signer",
+        ownerKeypair: "the signing key is signer",
+        contractID: "the vault is contractId",
+      });
+    snap = {
+      contractId: contractIdArg("invokeContract", raw.contractId),
+      method: methodArg("invokeContract", raw.method),
+      args: argsArg("invokeContract", raw.args),
+      signer: signerArg("invokeContract", raw.signer),
+      rpcImpl: rpcArg("invokeContract", raw).rpcImpl,
+      ...pollArg("invokeContract", raw, 30),
+    };
+    // Snapshot the validated public key once: getAccount and the
+    // queue key use this, never a re-read a stateful signer
+    // could turn into a seed after validation.
+    key = snap.signer.publicKey();
+    if (typeof key !== "string"
+        || checkStrKey(key).kind !== "account")
+      throw new Error("signer public key changed after validation");
+    snap.signerPub = key;
+  } catch (e) {
+    // Refusals reject, never throw sync: callers chain .catch on
+    // the documented promise.
+    return Promise.reject(
+      /^(unknown invokeContract|invokeContract (takes|arguments|argument)|rpcImpl must be|pass rpcUrl or rpcImpl)/
+        .test(e?.message ?? "") ? e
+        : new Error(
+          "invokeContract argument signer must be readable; " +
+          "value not echoed"));
+  }
+  opts = snap;
   const prev = signerQueues.get(key) ?? Promise.resolve();
   // Chain on settle either way: one failed invoke must not poison
   // the queue for every later spend from this signer.
@@ -318,9 +359,8 @@ export function invokeContract(opts) {
 const signerQueues = new Map();
 
 async function invokeContractOnce({ contractId, method, args, signer,
-    rpcImpl = rpc, sleepImpl = (ms) => new Promise((r) => setTimeout(r, ms)),
-    pollAttempts = 30, pollIntervalMs = 2000 }) {
-  const account = await rpcImpl.getAccount(signer.publicKey());
+    signerPub, rpcImpl, sleepImpl, pollAttempts, pollIntervalMs }) {
+  const account = await rpcImpl.getAccount(signerPub);
   const contract = new StellarSdk.Contract(contractId);
   const tx = new StellarSdk.TransactionBuilder(account, {
     fee: StellarSdk.BASE_FEE,
@@ -410,13 +450,71 @@ async function invokeContractOnce({ contractId, method, args, signer,
  *  budget ends in TX_UNCONFIRMED carrying the hash to check before
  *  retrying. Returns {hash, status, ledger, diagnosticEvents,
  *  diagnosticEventsXdr}. */
-export async function submitAndConfirmTx(tx, {
-  rpcImpl = rpc, signer = null,
-  pollAttempts = 45, pollIntervalMs = 2000,
-  sleepImpl = (ms) => new Promise((r) => setTimeout(r, ms)),
-} = {}) {
-  if (signer) tx.sign(signer);
-  const hash = Buffer.from(tx.hash()).toString("hex");
+export async function submitAndConfirmTx(tx, opts, ...rest) {
+  const raw = standaloneOpts("submitAndConfirmTx",
+    opts === undefined ? {} : opts,
+    ["rpcImpl", "signer", "pollAttempts", "pollIntervalMs",
+     "sleepImpl"], rest, {
+      rpcUrl: "submitAndConfirmTx takes rpcImpl (a prebuilt RPC " +
+        "server), not rpcUrl",
+      rpcURL: "submitAndConfirmTx takes rpcImpl (a prebuilt RPC " +
+        "server), not rpcURL",
+      signerKeypair: "the signing key is signer",
+      agentKeypair: "the signing key is signer",
+      ownerKeypair: "the signing key is signer",
+      contractId: "the envelope is already built; " +
+        "submitAndConfirmTx only signs, submits and confirms it",
+      method: "the envelope is already built; " +
+        "submitAndConfirmTx only signs, submits and confirms it",
+      args: "the envelope is already built; " +
+        "submitAndConfirmTx only signs, submits and confirms it",
+    },
+    "two arguments (tx, the options object {rpcImpl, signer, " +
+    "pollAttempts, pollIntervalMs, sleepImpl})");
+  let signFn, hashFn;
+  try {
+    if (!tx || typeof tx !== "object"
+        || typeof tx.hash !== "function")
+      throw new Error("shape");
+    signFn = tx.sign;
+    hashFn = tx.hash;
+  } catch {
+    throw new Error(
+      "submitAndConfirmTx argument tx must be a built transaction " +
+      "envelope (hash()); value not echoed");
+  }
+  const signer = raw.signer === undefined || raw.signer === null
+    ? null : signerArg("submitAndConfirmTx", raw.signer);
+  if (signer && typeof signFn !== "function")
+    throw new Error(
+      "submitAndConfirmTx argument tx.sign must be a function " +
+      "when signer is given; value not echoed");
+  // Only send/get are needed here; honest two-method test
+  // doubles stay valid (resolveRpc's four-method default is
+  // for the simulate path).
+  const rpcImpl = rpcArg("submitAndConfirmTx", raw,
+    ["sendTransaction", "getTransaction"]).rpcImpl;
+  const { pollAttempts, pollIntervalMs, sleepImpl } =
+    pollArg("submitAndConfirmTx", raw, 45);
+  if (signer) {
+    try { tx.sign(signer); } catch {
+      throw new Error(
+        "submitAndConfirmTx argument tx.sign(signer) failed; " +
+        "value not echoed — nothing was submitted");
+    }
+  }
+  let hashBytes;
+  try { hashBytes = hashFn.call(tx); } catch {
+    throw new Error(
+      "submitAndConfirmTx argument tx.hash() must be readable; " +
+      "value not echoed — nothing was submitted");
+  }
+  if (!(hashBytes instanceof Uint8Array) || hashBytes.length !== 32)
+    throw new Error(
+      "submitAndConfirmTx argument tx.hash() must return the " +
+      "32-byte envelope hash; value not echoed — nothing was " +
+      "submitted");
+  const hash = Buffer.from(hashBytes).toString("hex");
   let sent;
   try {
     sent = await rpcImpl.sendTransaction(tx);
@@ -579,11 +677,13 @@ const ownerAddr = (name, field, value) =>
  *  everything validates before any RPC. Honest zero cap-clear,
  *  digit-string/zero ids, C-address newAgent/merchant and the
  *  request-id refusal bytes are unchanged. */
-function standaloneOpts(name, opts, fields, rest, identity = null) {
+function standaloneOpts(name, opts, fields, rest, identity = null,
+    takes = null) {
   if (rest.length)
     throw new Error(
-      `${name} takes one argument (the options object ` +
-      `{${fields.join(", ")}}); extra arguments are not accepted`);
+      `${name} takes ${takes ??
+        `one argument (the options object {${fields.join(", ")}})`}` +
+      `; extra arguments are not accepted`);
   if (!opts || typeof opts !== "object" || Array.isArray(opts))
     throw new Error(
       `${name} arguments must be an object {${fields.join(", ")}}`);
@@ -675,9 +775,10 @@ function ownerKeypairArg(name, value, field = "ownerKeypair") {
  *  set, junk rpcImpl, credentialed/plaintext rpcUrl) pass
  *  through byte-identical; a throwing rpcImpl method getter
  *  refuses named instead of throwing its seed. */
-function rpcArg(name, snap) {
+function rpcArg(name, snap, methods = undefined) {
   try {
-    return resolveRpc({ rpcUrl: snap.rpcUrl, rpcImpl: snap.rpcImpl });
+    return resolveRpc({ rpcUrl: snap.rpcUrl, rpcImpl: snap.rpcImpl },
+      methods);
   } catch (e) {
     if (/^(pass rpcUrl or rpcImpl|rpcImpl must be|rpcUrl must)/
         .test(e?.message ?? ""))
@@ -685,6 +786,101 @@ function rpcArg(name, snap) {
     throw new Error(
       `${name} argument rpcImpl must be readable; value not echoed`);
   }
+}
+
+/** invokeContract/submitAndConfirmTx opts discipline
+ *  (2026-12-25 probe): both submission entry points
+ *  destructured bare — unknown keys (typo'd rpcURL/rpcUrl
+ *  believed to route to the operator's RPC while the public
+ *  default served, signerKeypair believed to sign) and extra
+ *  positional arguments were silently ignored while the call
+ *  proceeded, string opts on submit silently took every
+ *  default and polled the public RPC, a throwing field getter
+ *  threw the seed itself, contractId rode "Invalid contract
+ *  ID" whole after a getAccount round-trip, a signer whose
+ *  publicKey() returned a seed sent that seed to getAccount,
+ *  a seed-string/no-sign/public-only signer failed unnamed
+ *  only after simulation, method/args junk died in unnamed
+ *  envelope errors, pollAttempts 0/NaN submitted then polled
+ *  zero times, a junk pollIntervalMs rode into sleepImpl, a
+ *  non-function sleepImpl threw hash-less AFTER send (a blind
+ *  retry can double-spend), a junk rpcImpl failed unnamed
+ *  mid-flow or masqueraded as a send transport error, submit
+ *  accepted a seed-string signer as "signed", and a tx.hash()
+ *  returning a seed string minted that seed's bytes as the
+ *  evidence hash. Same standaloneOpts snapshot + recipes;
+ *  everything validates before any RPC or signing. Poll caps
+ *  are generous sanity bounds (honest callers use <=45
+ *  attempts at 2 s), not tuning police. */
+function signerArg(name, value) {
+  const signer = ownerKeypairArg(name, value, "signer");
+  let can;
+  try {
+    can = typeof signer.canSign === "function" ? signer.canSign() : true;
+  } catch { can = false; }
+  if (!can)
+    throw new Error(
+      `${name} argument signer must be a signing keypair (secret ` +
+      `key available); a public-only keypair cannot sign — ` +
+      `value not echoed`);
+  return signer;
+}
+
+function methodArg(name, value) {
+  if (typeof value !== "string"
+      || !/^[A-Za-z_][A-Za-z0-9_]{0,31}$/.test(value))
+    throw new Error(
+      `${name} argument method must be a contract function name ` +
+      `(Symbol, at most 32 chars [A-Za-z0-9_]); value not echoed`);
+  return value;
+}
+
+function argsArg(name, value) {
+  if (!Array.isArray(value))
+    throw new Error(
+      `${name} argument args must be an array of ScVal ` +
+      `(build with nativeToScVal/Address.toScVal)`);
+  const out = [];
+  for (let i = 0; i < value.length; i++) {
+    let el, ok;
+    try {
+      el = value[i];
+      ok = !!el && typeof el === "object"
+        && typeof el.toXDR === "function";
+    } catch { ok = false; }
+    if (!ok)
+      throw new Error(
+        `${name} argument args[${i}] must be an ScVal ` +
+        `(build with nativeToScVal/Address.toScVal); ` +
+        `value not echoed`);
+    out.push(el);
+  }
+  return out;
+}
+
+function pollArg(name, snap, defaultAttempts) {
+  const pollAttempts = snap.pollAttempts === undefined
+    ? defaultAttempts : snap.pollAttempts;
+  if (!Number.isInteger(pollAttempts)
+      || pollAttempts < 1 || pollAttempts > 10000)
+    throw new Error(
+      `${name} argument pollAttempts must be an integer in ` +
+      `[1, 10000]; value not echoed`);
+  const pollIntervalMs = snap.pollIntervalMs === undefined
+    ? 2000 : snap.pollIntervalMs;
+  if (typeof pollIntervalMs !== "number"
+      || !Number.isFinite(pollIntervalMs)
+      || pollIntervalMs < 0 || pollIntervalMs > 600000)
+    throw new Error(
+      `${name} argument pollIntervalMs must be a finite number ` +
+      `in [0, 600000]; value not echoed`);
+  const sleepImpl = snap.sleepImpl === undefined
+    ? (ms) => new Promise((r) => setTimeout(r, ms)) : snap.sleepImpl;
+  if (typeof sleepImpl !== "function")
+    throw new Error(
+      `${name} argument sleepImpl must be a function ` +
+      `(ms) => Promise; value not echoed`);
+  return { pollAttempts, pollIntervalMs, sleepImpl };
 }
 
 /** Owner rotates the agent key (compromised or routine rotation)

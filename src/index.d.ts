@@ -133,7 +133,10 @@ export declare function extractContractErrorCode(
  *  retryable, TX_UNCONFIRMED check-before-retrying). Same-signer
  *  invokes serialize in-process so parallel spends cannot build
  *  txs on the same account sequence; different signers run in
- *  parallel. */
+ *  parallel. Unknown/typo/identity keys, extra arguments, a
+ *  non-C contractId, a junk signer/method/args, a zero/NaN poll
+ *  budget and a non-function sleepImpl refuse named (rejected
+ *  promise) before any RPC. */
 export declare function invokeContract(opts: {
   contractId: string;
   method: string;
@@ -149,7 +152,10 @@ export declare function invokeContract(opts: {
  *  is only SUCCESS/FAILED for the locally computed hash; the RPC's
  *  returned hash is never polled or reported. TRY_AGAIN_LATER
  *  (retryable) / SEND_FAILED / TX_UNCONFIRMED throw carrying the
- *  local hash. */
+ *  local hash. Unknown/typo/identity keys, extra arguments, a
+ *  junk tx/signer, a zero/NaN poll budget and a non-function
+ *  sleepImpl refuse named before signing or sending; signer
+ *  null/undefined submits a pre-signed envelope. */
 export declare function submitAndConfirmTx(tx: {
   sign(signer: Keypair): void;
   hash(): Uint8Array;

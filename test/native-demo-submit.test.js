@@ -17,6 +17,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import * as StellarSdk from "@stellar/stellar-sdk";
 import { submitAndConfirmTx } from "../src/vault.js";
 
 const LOCAL = "c".repeat(64);
@@ -28,7 +29,7 @@ const fakeTx = () => ({
 });
 const noSleep = async () => {};
 const run = (rpcImpl, tx = fakeTx()) => submitAndConfirmTx(tx, {
-  rpcImpl, signer: { publicKey: () => "GSETTLER" },
+  rpcImpl, signer: StellarSdk.Keypair.random(),
   pollAttempts: 3, pollIntervalMs: 0, sleepImpl: noSleep,
 });
 
