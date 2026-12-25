@@ -106,6 +106,12 @@ in `test/scenarios.test.js`):
    it controls to the same traffic; an agent-side JS guard loses
    everything the moment the agent (or its key) stops cooperating.
 
+Copyable starting points for owners 1 and 2: `examples/policy-research.json`
+and `examples/policy-shopping.json` — example templates derived from the
+runnable scenarios above (same caps, sub-budget and approval tiers; not
+user data), lint-clean as shipped; copy one and replace the example
+merchant/owner/agent addresses and amounts with your own.
+
 Who adopts this, in what order, what it costs today (vault funding is
 the budget, not a fee; Tollgate charges nothing — no hosted service, no
 fee switch), the unvalidated hosted-console pricing hypothesis, and the

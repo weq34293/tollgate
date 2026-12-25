@@ -51,7 +51,11 @@ skipping a wrapper, and parallel spends cannot race a stale counter.
    (grid-searches caps from labelled legit/attack traffic), the simulator
    (`src/simulate.js`), and `npm run diff` (previews a later policy change
    as weakening/tightening). The owner sees the worst-case number before
-   any money moves.
+   any money moves. Starting points: `examples/policy-research.json` and
+   `examples/policy-shopping.json` — example templates derived from the
+   runnable scenarios (`examples/scenarios.js`), not user data; copy one
+   and replace the example merchant/owner/agent addresses and amounts
+   with your own, then lint before funding.
 3. **Deploy your own vault.** `npm run deploy-vault -- policy.json
    --token C… --source my-owner --fund 20` is dry-run by default (prints
    the exact stellar CLI sequence, executes nothing); `--execute` runs it.
