@@ -233,7 +233,7 @@ export function buildNativeX402AuthEntry(opts, ...rest) {
     // facilitator decoding the base64 entry would see.
     entry: xdr.SorobanAuthorizationEntry.fromXDR(entryXdrBase64, "base64"),
     entryXdrBase64,
-    payloadHashHex: payloadHash.toString("hex"),
+    payloadHashHex: Buffer.from(payloadHash).toString("hex"),
   };
 }
 

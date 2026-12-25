@@ -83,7 +83,8 @@ for (const credentialsVersion of [1, 2]) {
     const signature = StellarSdk.scValToNative(creds.signature);
     assert.equal(signature.length, 64);
     const payloadHash = payloadHashOf(entry, credentialsVersion);
-    assert.equal(payloadHash.toString("hex"), payloadHashHex);
+    assert.equal(Buffer.from(payloadHash).toString("hex"), payloadHashHex);
+    assert.match(payloadHashHex, /^[0-9a-f]{64}$/);
     assert.ok(agentKeypair.verify(payloadHash, signature));
     // A different key (e.g. the owner) does not verify.
     assert.ok(!StellarSdk.Keypair.random().verify(payloadHash, signature));
