@@ -34,6 +34,22 @@ import { diffPolicies, ceilingRatioText } from "./diff.js";
 // seed/credentialed URL still redacts whole.
 const echoIdentity = (v) => typeof v === "string"
   && /^M[A-Z2-7]{68}$/.test(v) ? v : echoArg(v);
+// Registry got-value echo (2026-12-26 probe): entries come only
+// from JSON.parse of the registry file, so an evil toJSON/BigInt
+// is unreachable — but echoArg(JSON.stringify(entry[field])) on a
+// plain object/array value echoed its JSON whole, and a deeply
+// nested one (~5000 levels, which JSON.parse accepts) crashed
+// JSON.stringify with an unnamed RangeError instead of the named
+// startup refusal. Same primitive gate as lint's showValue, but
+// keeping echoArg's seed-only redaction so a checksum-typo C…/G…
+// got value stays readable for debugging (showValue's sanitize
+// would redact the C… shape too): only string/number/boolean
+// echo, byte-identical to the JSON era; object/array name
+// "(value not echoed)". The duplicate-name echo below needs no
+// gate: name is validated a non-empty string before trim runs.
+const shownEntryValue = (v) => typeof v === "string"
+    || typeof v === "number" || typeof v === "boolean"
+  ? echoArg(JSON.stringify(v)) : "(value not echoed)";
 
 export const DASHBOARD_USAGE =
   "usage: npm run dashboard -- [--registry <vaults.json>]  " +
@@ -129,7 +145,7 @@ export function loadRegistry(registryPath, {
         throw new Error(
           `${where}: ${field} must be a valid ` +
           `${kind === "contract" ? "C…" : "G…"} StrKey` +
-          (entry[field] ? ` (got ${echoArg(JSON.stringify(entry[field]))})` : " (missing)"));
+          (entry[field] ? ` (got ${shownEntryValue(entry[field])})` : " (missing)"));
     }
     if (seen.has(entry.contractId))
       throw new Error(`registry ${shown} has a duplicate contractId ${entry.contractId}`);
@@ -148,12 +164,12 @@ export function loadRegistry(registryPath, {
         if (check.error || check.kind !== "account")
           throw new Error(
             `${where}: ${field} must be a valid G… StrKey ` +
-            `(got ${echoArg(JSON.stringify(entry[field]))})`);
+            `(got ${shownEntryValue(entry[field])})`);
       }
     if (entry.network != null && entry.network !== "testnet")
       throw new Error(
         `${where}: network must be "testnet" (this console reads ` +
-        `testnet only), got ${echoArg(JSON.stringify(entry.network))}`);
+        `testnet only), got ${shownEntryValue(entry.network)}`);
     const name = entry.name?.trim() ?? `vault-${entry.contractId.slice(1, 7)}`;
     if (seenNames.has(name))
       throw new Error(`registry ${shown} has a duplicate entry name ${echoArg(JSON.stringify(name))}`);

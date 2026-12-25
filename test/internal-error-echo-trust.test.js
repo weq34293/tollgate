@@ -16,10 +16,11 @@ import {
 import { simulate } from "../src/simulate.js";
 import { checkIntent, validateIntentPolicy } from "../src/intent.js";
 import { buildAuditReport, parseReportArgs } from "../src/report.js";
-import { parseDashboardArgs } from "../src/dashboard.js";
+import { parseDashboardArgs, loadRegistry } from "../src/dashboard.js";
 import { loadState, parseArgs as parseNotifyArgs } from "../src/notify.js";
 import { parseArgs as parseTtlArgs } from "../src/ttl-keeper.js";
-import { main as deployMain } from "../src/deploy-vault.js";
+import { main as deployMain, buildDeployPlan }
+  from "../src/deploy-vault.js";
 import { recommendPolicy } from "../src/recommend.js";
 
 // The internal e.message direct renders left after the 2026-12-25
@@ -702,4 +703,221 @@ test("internal-echo: sanitize(JSON) honest echoes byte-identical", async () => {
       { env: { TIMEOUT_MS: 9999999999n } })),
     "TIMEOUT_MS must be a decimal integer between 1 and " +
     '2147483647, got "9999999999"; unset it to use the default');
+});
+
+// Residuals from the round above (2026-12-26 probe): dashboard
+// loadRegistry's got-value echoes (contractId/agent, merchant/
+// owner, network) ran echoArg(JSON.stringify(entry[field])) on
+// whatever the registry JSON held. Evil toJSON/BigInt/Symbol are
+// unreachable — entries come only from JSON.parse of the file, no
+// JS-API entry injection exists — but a plain object/array value
+// echoed its JSON whole, and a deeply nested one (~5000 levels,
+// which JSON.parse accepts) crashed JSON.stringify with an unnamed
+// RangeError instead of the named startup refusal. Same primitive
+// gate as showValue, but keeping echoArg's seed-only redaction so a
+// checksum-typo C…/G… got value stays readable for debugging
+// (showValue's sanitize would redact the C… shape too): only
+// string/number/boolean echo, object/array name "(value not
+// echoed)", honest primitives byte-identical. The duplicate-name
+// echo needs no gate and is untouched: name is validated a
+// non-empty string before entry.name?.trim() runs (an evil trim is
+// unreachable — JSON strings are primitives and non-strings refuse
+// named first), so the echoed name is always a plain string
+// (pinned below). deploy-vault's source/network/fund echoes need
+// no gate either: source/network are typeof-string gated (seed
+// shape refused) before the echo, fund reaches its echo only past
+// parseStroops, which accepts number/string only — evil values
+// refuse named with zero user code called (pinned below).
+test("internal-echo: dashboard registry got-value never echoes object/array", async () => {
+  const VAULT = "CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM";
+  const AGENT = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
+  const dir = mkdtempSync(join(tmpdir(), "tollgate-echo-"));
+  let n = 0;
+  const reg = (entries) => {
+    const p = join(dir, `reg${n++}.json`);
+    writeFileSync(p, typeof entries === "string"
+      ? entries : JSON.stringify(entries));
+    return [p, () => loadRegistry(p)];
+  };
+  const base = { contractId: VAULT, agent: AGENT };
+  const seed = "S" + "A".repeat(55);
+  const sites = [
+    ["contractId", "contractId must be a valid C… StrKey"],
+    ["agent", "agent must be a valid G… StrKey"],
+    ["merchant", "merchant must be a valid G… StrKey"],
+    ["owner", "owner must be a valid G… StrKey"],
+    ["network", 'network must be "testnet" (this console reads ' +
+      "testnet only),"],
+  ];
+  for (const [field, what] of sites) {
+    for (const bad of [{ x: MARK }, [MARK], { x: seed },
+        ["https://user:pass@host/x"], { x: "y".repeat(300) }]) {
+      const [p, load] = reg([{ ...base, [field]: bad }]);
+      const sep = field === "network" ? " got " : " (got ";
+      const tail = field === "network" ? "" : ")";
+      assert.equal(await refusal(load),
+        `registry entry 1 in ${p}: ${what}${sep}(value not echoed)${tail}`);
+    }
+    // Deeply nested JSON parses but crashed JSON.stringify unnamed.
+    const deep = "[".repeat(5000) + "1" + "]".repeat(5000);
+    const [p, load] = reg(`[{"contractId":"${VAULT}",` +
+      `"agent":"${AGENT}","${field}":${deep}}]`);
+    const sep = field === "network" ? " got " : " (got ";
+    const tail = field === "network" ? "" : ")";
+    assert.equal(await refusal(load),
+      `registry entry 1 in ${p}: ${what}${sep}(value not echoed)${tail}`);
+  }
+  // Non-string name (incl. an object that would carry an evil trim
+  // in JS) refuses named before any trim, value never echoed.
+  for (const bad of [{ trim: MARK }, [MARK], -5, true, 0, false, ""]) {
+    const [p, load] = reg([{ ...base, name: bad }]);
+    assert.equal(await refusal(load),
+      `registry entry 1 in ${p}: name must be a non-empty string`);
+  }
+});
+
+test("internal-echo: dashboard registry honest echoes byte-identical", async () => {
+  const VAULT = "CAU6QYSKSIGXQWBJOZO3JRMAZX566NVJJ4J24YH6QH4LD273XEEQ67AM";
+  const VAULT2 = "CBTTPAA2YTTNAULWWTENO6PYN32SWSPZNIYSX7VNL5CXWXVXJLZKHOPG";
+  const AGENT = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
+  const dir = mkdtempSync(join(tmpdir(), "tollgate-echo-"));
+  let n = 0;
+  const reg = (entries) => {
+    const p = join(dir, `reg${n++}.json`);
+    writeFileSync(p, JSON.stringify(entries));
+    return [p, () => loadRegistry(p)];
+  };
+  const base = { contractId: VAULT, agent: AGENT };
+  const seed = "S" + "A".repeat(55);
+  const long = `"${"x".repeat(199)}…(302 chars)`;
+  // contractId full primitive table: seed/URL redaction, bidi
+  // escape, echoArg 200-char cap, falsy reads "(missing)".
+  for (const [value, shown] of [["junk", '"junk"'], [seed, '"[strkey]"'],
+      [seed.slice(0, 32), '"[strkey]"'],
+      ["https://user:pass@host/x", '"[url]'],
+      ["ab\u202ecd", '"ab\\x202ecd"'], ["x".repeat(300), long],
+      [-5, "-5"], [true, "true"]]) {
+    const [p, load] = reg([{ ...base, contractId: value }]);
+    assert.equal(await refusal(load),
+      `registry entry 1 in ${p}: contractId must be a valid C… ` +
+      `StrKey (got ${shown})`);
+  }
+  for (const value of [null, 0, false, ""]) {
+    const [p, load] = reg([{ ...base, contractId: value }]);
+    assert.equal(await refusal(load),
+      `registry entry 1 in ${p}: contractId must be a valid C… ` +
+      "StrKey (missing)");
+  }
+  // A checksum-typo C… stays readable (echoArg seed-only redaction).
+  const typo = VAULT.slice(0, -1) + (VAULT.endsWith("A") ? "B" : "A");
+  {
+    const [p, load] = reg([{ ...base, contractId: typo }]);
+    assert.equal(await refusal(load),
+      `registry entry 1 in ${p}: contractId must be a valid C… ` +
+      `StrKey (got "${typo}")`);
+  }
+  for (const [field, what] of [["agent", "agent must be a valid G… StrKey"],
+      ["merchant", "merchant must be a valid G… StrKey"],
+      ["owner", "owner must be a valid G… StrKey"]]) {
+    for (const [value, shown] of [["junk", '"junk"'], [seed, '"[strkey]"'],
+        [-5, "-5"], [true, "true"]]) {
+      const [p, load] = reg([{ ...base, [field]: value }]);
+      assert.equal(await refusal(load),
+        `registry entry 1 in ${p}: ${what} (got ${shown})`);
+    }
+  }
+  // merchant/owner falsy-but-present echoes (only null is absent).
+  for (const [value, shown] of [[0, "0"], [false, "false"], ["", '""']]) {
+    const [p, load] = reg([{ ...base, merchant: value }]);
+    assert.equal(await refusal(load),
+      `registry entry 1 in ${p}: merchant must be a valid G… ` +
+      `StrKey (got ${shown})`);
+  }
+  for (const [value, shown] of [["junk", '"junk"'], [seed, '"[strkey]"'],
+      ["https://user:pass@host/x", '"[url]'], [-5, "-5"],
+      [true, "true"], [0, "0"], [false, "false"], ["", '""'],
+      ["x".repeat(300), long]]) {
+    const [p, load] = reg([{ ...base, network: value }]);
+    assert.equal(await refusal(load),
+      `registry entry 1 in ${p}: network must be "testnet" (this ` +
+      `console reads testnet only), got ${shown}`);
+  }
+  // Duplicate name (untouched echo): trimmed string, seed/URL
+  // redacted, bidi escaped, long capped.
+  for (const [value, shown] of [["dup", '"dup"'], ["  dup  ", '"dup"'],
+      [seed, '"[strkey]"'], ["https://user:pass@host/x", '"[url]'],
+      ["a\u202eb", '"a\\x202eb"'], ["x".repeat(300), long]]) {
+    const [p, load] = reg([{ ...base, name: value },
+      { contractId: VAULT2, agent: AGENT, name: value }]);
+    assert.equal(await refusal(load),
+      `registry ${p} has a duplicate entry name ${shown}`);
+  }
+});
+
+test("internal-echo: deploy source/network/fund evil refused, honest pinned", async () => {
+  const OWNER = "GDXGSGD7I4OGKKDHO4JVKEFXEHDA2UVDOVBBXDUBBIZSZGTNDOP3L62Q";
+  const AG = "GB5U5BMVE5XHB4MNKROKRQ2Q3L7IMRABEGRMSHHFAYEWMOQKDQGCMEFK";
+  const MERCHANT = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";
+  const TOKEN = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+  const policy = { perTxCap: "2", windowLimit: "5", windowLedgers: 17280,
+    maxTxsPerWindow: 20, approvalThreshold: "1", allowlist: [MERCHANT],
+    merchantCaps: { [MERCHANT]: "1.5" }, owner: OWNER, agent: AG };
+  const plan = (opts) => () => buildDeployPlan(policy,
+    { token: TOKEN, source: "my-owner", ...opts });
+  let calls = 0;
+  const evil = { toJSON: () => { calls++; return MARK; },
+    toString: () => { calls++; return MARK; },
+    trim: () => { calls++; return MARK; } };
+  const circ = {}; circ.self = circ;
+  const bads = [evil, { toJSON: () => { calls++; throw new Error(MARK); },
+      toString: () => { calls++; return MARK; } },
+    Symbol(MARK), 5n, -5n, {}, [MARK], [evil], circ, () => MARK,
+    true, NaN, Infinity];
+  for (const bad of [...bads, -5, 0]) {
+    assert.equal(await refusal(plan({ source: bad })),
+      "buildDeployPlan argument source must be the owner's stellar " +
+      "identity name (a string); value not echoed");
+    assert.equal(await refusal(plan({ network: bad })),
+      "buildDeployPlan argument network must be a stellar network " +
+      "name (a string); value not echoed");
+  }
+  // fund -5/0 are honest numbers past parseStroops (echoed below).
+  for (const bad of bads) {
+    assert.equal(await refusal(plan({ fund: bad })),
+      "buildDeployPlan argument fund must be a positive XLM amount " +
+      "(omit --fund to deploy unfunded); value not echoed");
+  }
+  assert.equal(calls, 0, "evil toJSON/toString/trim must not be called");
+  // Honest string echoes (source/network): seed substring and
+  // credentialed URL redact, bidi escapes, whole seed refuses
+  // named before the echo.
+  const seed = "S" + "A".repeat(55);
+  for (const [field, what] of [["source", "stellar identity"],
+      ["network", "stellar network"]]) {
+    for (const [value, shown] of [["bad name!", '"bad name!"'],
+        ["-x", '"-x"'], [`x ${seed}`, '"x [strkey]"'],
+        ["https://user:pass@host/x", '"[url]'],
+        ["ab\u202ecd", '"ab\\x202ecd"']]) {
+      assert.equal(await refusal(plan({ [field]: value })),
+        `${field} ${shown} is not a ${what} name`);
+    }
+  }
+  assert.equal(await refusal(plan({ source: seed })),
+    "source looks like a secret seed (S...): pass the owner's " +
+    "stellar identity name instead, never a secret on the command line");
+  assert.equal(await refusal(plan({ network: seed })),
+    "buildDeployPlan argument network must be a stellar network " +
+    "name, not a secret seed (S...): value not echoed");
+  // Honest fund echoes: only number/string past parseStroops,
+  // non-positive named with the JSON rendering, long zero-string
+  // capped by echoArg+sanitize.
+  for (const [value, shown] of [[0, "0"], [-0, "0"], [-5, "-5"],
+      ["0", '"0"'], ["-5", '"-5"'], [" 0.00 ", '" 0.00 "'],
+      ["0." + "0".repeat(300), `"0.${"0".repeat(197)}`]]) {
+    assert.equal(await refusal(plan({ fund: value })),
+      `fund ${shown} must be positive (omit --fund to deploy unfunded)`);
+  }
+  // fund null/absent and positive values still plan.
+  assert.ok(plan({ fund: null })().commands.length);
+  assert.ok(plan({ fund: "20" })().commands.length);
 });
