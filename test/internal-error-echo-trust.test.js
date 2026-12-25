@@ -274,3 +274,127 @@ test("internal-echo: dashboard/report/notify/ttl argv must be strings", async ()
     { vaults: [], check: true, help: false,
       thresholdLedgers: 120960, extendToLedgers: 518400 });
 });
+
+// Residuals from the round above (2026-12-26 probe): report's
+// remaining show(JSON.stringify(...)) refusal echoes — ledgerOf,
+// u32Of, idOf, txHashOf, atOf, addressOf, approval action, event
+// kind, denial via/reasonSource — called an evil value's toJSON
+// and echoed its marker, echoed a seed-shaped string's 32-char
+// prefix (a 32-char seed whole) and a credentialed URL whole
+// through show() truncation with no redaction, and degraded
+// Symbol/function/BigInt/circular values to the outer unreadable
+// guard (JSON.stringify undefined/throw). Spend via / owner
+// action already redacted seed/URL strings via echoArg(String())
+// but still called an evil toString and echoed its marker, a
+// Symbol description, and a function source. Same discipline as
+// the amount gate: echo only string/number/boolean primitives
+// (null renders null), redaction before show() truncation, and
+// "(value not echoed)" for everything else — no user code runs.
+test("internal-echo: report field gates never call/echo evil value", async () => {
+  const contractId = StellarSdk.StrKey.encodeContract(Buffer.alloc(32, 7));
+  const to = StellarSdk.Keypair.random().publicKey();
+  const ev = (over = {}) => ({ kind: "spend", to, amount: "1", ledger: 1,
+    txHash: "a".repeat(64), at: null, ...over });
+  const den = (over = {}) => ({ ledger: 1, txHash: "a".repeat(64),
+    at: null, amount: null, ...over });
+  const repEv = (e) => () => buildAuditReport({ vaults: [{
+    contractId, name: "v", events: [e], denials: [] }] });
+  const repDen = (d) => () => buildAuditReport({ vaults: [{
+    contractId, name: "v", events: [], denials: [d] }] });
+  const sites = [
+    ["ledger", (v) => repEv(ev({ ledger: v }))],
+    ["approval expiresLedger", (v) => repEv(ev({ kind: "approval",
+      action: "requested", id: 1, expiresLedger: v }))],
+    ["approval id", (v) => repEv(ev({ kind: "approval",
+      action: "requested", id: v }))],
+    ["txHash", (v) => repEv(ev({ txHash: v }))],
+    ["at", (v) => repEv(ev({ at: v }))],
+    ["contractId", (v) => () => buildAuditReport({ vaults: [{
+      contractId: v, name: "v", events: [], denials: [] }] })],
+    ["spend via", (v) => repEv(ev({ via: v }))],
+    ["unknown approval action", (v) => repEv(ev({ kind: "approval",
+      action: v, id: 1 }))],
+    ["unknown owner action", (v) => repEv(ev({ kind: "owner",
+      action: v, amount: null }))],
+    ["unknown event kind", (v) => repEv(ev({ kind: v }))],
+    ["denial via", (v) => repDen(den({ via: v }))],
+    ["denial reasonSource", (v) => repDen(den({ reasonSource: v }))],
+  ];
+  let calls = 0;
+  const evil = { toJSON: () => { calls++; return MARK; },
+    toString: () => { calls++; return MARK; } };
+  const circ = {}; circ.self = circ;
+  for (const [name, make] of sites) {
+    for (const bad of [evil, Symbol(MARK), 5n, {}, [1, 2], circ,
+        () => MARK]) {
+      const msg = await refusal(make(bad));
+      assert.ok(msg.includes(name), `${name}: ${msg}`);
+      assert.ok(msg.includes("(value not echoed)"), `${name}: ${msg}`);
+      assert.ok(!msg.includes("unreadable record"), `${name}: ${msg}`);
+    }
+  }
+  assert.equal(calls, 0, "evil toJSON/toString must not be called");
+  // Seed-shaped / credentialed strings redact before truncation.
+  const seed = "S" + "A".repeat(55);
+  for (const [name, make] of sites) {
+    for (const bad of [seed, seed.slice(0, 32)]) {
+      const msg = await refusal(make(bad));
+      assert.ok(msg.includes('"[strkey]"'), `${name}: ${msg}`);
+      assert.ok(!msg.includes(seed.slice(0, 32)), `${name}: ${msg}`);
+    }
+    const msg = await refusal(make("https://user:pass@host/x"));
+    assert.ok(msg.includes("[url]"), `${name}: ${msg}`);
+    assert.ok(!msg.includes("pass"), `${name}: ${msg}`);
+  }
+});
+
+test("internal-echo: report field honest echoes byte-identical", async () => {
+  const contractId = StellarSdk.StrKey.encodeContract(Buffer.alloc(32, 7));
+  const to = StellarSdk.Keypair.random().publicKey();
+  const ev = (over = {}) => ({ kind: "spend", to, amount: "1", ledger: 1,
+    txHash: "a".repeat(64), at: null, ...over });
+  const repEv = (e) => () => buildAuditReport({ vaults: [{
+    contractId, name: "v", events: [e], denials: [] }] });
+  const tail = "; refusing to export false totals — re-index or " +
+    "fix the record";
+  const head = "audit report input malformed: vault v ";
+  // JSON-flavor sites: strings quoted, numbers/booleans bare,
+  // null/undefined/NaN render null, control chars JSON-escaped,
+  // long strings truncated by show() with the JSON length count.
+  for (const [value, shown] of [["junk", '"junk"'], [-5, "-5"],
+      [true, "true"], [null, "null"], [undefined, "null"],
+      [NaN, "null"], ["12\x1b[31m", '"12\\u001b[31m"'],
+      ["x".repeat(100), `"${"x".repeat(31)}…(102 chars)`]]) {
+    assert.equal(await refusal(repEv(ev({ ledger: value }))),
+      `${head}events[0] ledger ${shown} is not a non-negative ` +
+      `integer${tail}`);
+  }
+  assert.equal(await refusal(repEv(ev({ kind: "approval",
+      action: "junk", id: 1 }))),
+    `${head}unknown approval action "junk" at ledger 1${tail}`);
+  assert.equal(await refusal(repEv(ev({ kind: null }))),
+    `${head}unknown event kind null at ledger 1${tail}`);
+  assert.equal(await refusal(repEv(ev({ at: "junk" }))),
+    `${head}events[0] at "junk" is not an RFC3339 timestamp${tail}`);
+  assert.equal(await refusal(() => buildAuditReport({ vaults: [{
+      contractId: "junk", name: "v", events: [], denials: [] }] })),
+    `${head}contractId "junk" is not a checksum-valid contract ` +
+    `StrKey${tail}`);
+  // String-flavor sites (spend via / owner action): every
+  // primitive quoted via String(), control chars termSafe-escaped
+  // before quoting, missing owner action renders "".
+  for (const [value, shown] of [["junk", '"junk"'], [-5, '"-5"'],
+      [true, '"true"'], [NaN, '"NaN"'],
+      ["12\x1b[31m", '"12\\\\x1b[31m"'],
+      ["x".repeat(100), `"${"x".repeat(31)}…(102 chars)`]]) {
+    assert.equal(await refusal(repEv(ev({ via: value }))),
+      `${head}spend via ${shown} is not spend/transfer at ` +
+      `ledger 1${tail}`);
+  }
+  assert.equal(await refusal(repEv(ev({ kind: "owner",
+      action: null, amount: null }))),
+    `${head}unknown owner action "" at ledger 1${tail}`);
+  assert.equal(await refusal(repEv(ev({ kind: "owner",
+      action: "junk", amount: null }))),
+    `${head}unknown owner action "junk" at ledger 1${tail}`);
+});

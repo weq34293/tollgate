@@ -73,6 +73,32 @@ const isRecord = (x) => x != null && typeof x === "object" && !Array.isArray(x);
 // records are untrusted, and a giant junk value used to echo whole
 // (1M chars) into the refusal.
 const show = (s) => s.length <= 48 ? s : `${s.slice(0, 32)}…(${s.length} chars)`;
+// Refusal echoes of untrusted record fields (2026-12-26 probe):
+// show(JSON.stringify(value)) called an evil value's toJSON and
+// echoed its marker at every field gate (ledger/u32/id/txHash/at/
+// address/approval action/kind/denial via/reasonSource), echoed a
+// seed-shaped string's 32-char prefix (a 32-char seed whole) and a
+// credentialed URL whole with no redaction, and degraded Symbol/
+// function/BigInt/circular values to the outer unreadable guard.
+// The amount gate's discipline, shared: echo only string/number/
+// boolean primitives (no user code runs), echoArg redaction before
+// show() truncation (truncating first leaves a prefix the bounded
+// redaction shape no longer matches), "(value not echoed)" for
+// everything else. shownValue keeps the JSON rendering (strings
+// quoted, numbers/booleans bare, null/NaN as null); shownString
+// keeps spend-via/owner-action's String() rendering (every
+// primitive quoted, control chars termSafe-escaped first) —
+// honest primitive text byte-identical in both.
+const shownValue = (value) => value == null ? "null"
+  : typeof value === "string" || typeof value === "number"
+      || typeof value === "boolean"
+    ? show(echoArg(JSON.stringify(value)))
+    : "(value not echoed)";
+const shownString = (value) =>
+  typeof value === "string" || typeof value === "number"
+      || typeof value === "boolean"
+    ? show(JSON.stringify(echoArg(String(value))))
+    : "(value not echoed)";
 function stroops(value, where, { nullable = false } = {}) {
   if (value == null) {
     if (nullable) return null;
@@ -107,7 +133,7 @@ function stroops(value, where, { nullable = false } = {}) {
 }
 function ledgerOf(rec, where) {
   if (!Number.isInteger(rec.ledger) || rec.ledger < 0)
-    badRecord(where, `ledger ${show(JSON.stringify(rec.ledger ?? null))} is not a non-negative integer`);
+    badRecord(where, `ledger ${shownValue(rec.ledger)} is not a non-negative integer`);
   return rec.ledger;
 }
 // Non-amount numerics the detail text renders as fact (limits tuple,
@@ -116,12 +142,12 @@ function ledgerOf(rec, where) {
 // a foreign -5 / NaN / "3\nfake" used to export as audit fact.
 function u32Of(value, where, what) {
   if (!Number.isInteger(value) || value < 0 || value > 4294967295)
-    badRecord(where, `${what} ${show(JSON.stringify(value ?? null))} is not a u32`);
+    badRecord(where, `${what} ${shownValue(value)} is not a u32`);
   return value;
 }
 function idOf(value, where, what) {
   if (!Number.isSafeInteger(value) || value < 0)
-    badRecord(where, `${what} ${show(JSON.stringify(value ?? null))} is not a non-negative integer id`);
+    badRecord(where, `${what} ${shownValue(value)} is not a non-negative integer id`);
   return value;
 }
 // Structured envelope fields get the indexer discipline at this
@@ -143,7 +169,7 @@ function idOf(value, where, what) {
 const TX_HASH_RE = /^[0-9a-fA-F]{64}$/;
 function txHashOf(rec, where) {
   if (typeof rec.txHash !== "string" || !TX_HASH_RE.test(rec.txHash))
-    badRecord(where, `txHash ${show(JSON.stringify(rec.txHash ?? null))} is not a 64-hex hash`);
+    badRecord(where, `txHash ${shownValue(rec.txHash)} is not a 64-hex hash`);
   return rec.txHash;
 }
 const AT_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
@@ -159,14 +185,14 @@ function atOf(value, where, what = "at") {
       && h <= 23 && mi <= 59 && sec <= 60 && off[0] <= 23 && off[1] <= 59;
   })();
   if (!ok)
-    badRecord(where, `${what} ${show(JSON.stringify(value))} is not an RFC3339 timestamp`);
+    badRecord(where, `${what} ${shownValue(value)} is not an RFC3339 timestamp`);
   return value;
 }
 function addressOf(value, where, what, { kinds = ["account", "contract"], nullable = false } = {}) {
   if (value == null && nullable) return null;
   const check = checkStrKey(value);
   if (check.error || !kinds.includes(check.kind))
-    badRecord(where, `${what} ${show(JSON.stringify(value ?? null))} is not a checksum-valid ${kinds.join("/")} StrKey`);
+    badRecord(where, `${what} ${shownValue(value)} is not a checksum-valid ${kinds.join("/")} StrKey`);
   return value;
 }
 function limitsOf(limits, where) {
@@ -306,7 +332,7 @@ function buildAuditReportInner(input) {
         const amt = stroops(e.amount, `${where} spend at ledger ${e.ledger}`);
         const to = addressOf(e.to, `${where} spend at ledger ${e.ledger}`, "spend to");
         if (e.via != null && e.via !== "transfer" && e.via !== "spend")
-          badRecord(where, `spend via ${show(JSON.stringify(echoArg(String(e.via))))} is not spend/transfer at ledger ${e.ledger}`);
+          badRecord(where, `spend via ${shownString(e.via)} is not spend/transfer at ledger ${e.ledger}`);
         const via = e.via === "transfer" ? "native-x402" : "spend";
         rows.push({ ...base, ledger: e.ledger, at, kind: "spend",
           via, to, ...amountFields(amt),
@@ -319,7 +345,7 @@ function buildAuditReportInner(input) {
         m.stroops += amt; m.spends += 1;
       } else if (e.kind === "approval") {
         if (!["requested", "approved", "rejected"].includes(e.action))
-          badRecord(where, `unknown approval action ${show(JSON.stringify(e.action ?? null))} at ledger ${e.ledger}`);
+          badRecord(where, `unknown approval action ${shownValue(e.action)} at ledger ${e.ledger}`);
         const amt = stroops(e.amount, `${where} approval at ledger ${e.ledger}`);
         idOf(e.id, `${where} approval at ledger ${e.ledger}`, "approval id");
         if (e.expiresLedger != null)
@@ -335,7 +361,7 @@ function buildAuditReportInner(input) {
           txHash, explorer: explorerTx(txHash) });
       } else if (e.kind === "owner") {
         if (!OWNER_EVENTS.has(e.action))
-          badRecord(where, `unknown owner action ${show(JSON.stringify(echoArg(String(e.action ?? ""))))} at ledger ${e.ledger}`);
+          badRecord(where, `unknown owner action ${shownString(e.action ?? "")} at ledger ${e.ledger}`);
         ownerActions += 1;
         // Structured fields from decodeEvent; fall back to the raw
         // data tuple so records indexed before they existed (or
@@ -391,7 +417,7 @@ function buildAuditReportInner(input) {
           detail: "policy revoked by owner",
           txHash, explorer: explorerTx(txHash) });
       } else {
-        badRecord(where, `unknown event kind ${show(JSON.stringify(e.kind ?? null))} at ledger ${e.ledger}`);
+        badRecord(where, `unknown event kind ${shownValue(e.kind)} at ledger ${e.ledger}`);
       }
     }
     for (const [di, d] of (v.denials ?? []).entries()) {
@@ -407,10 +433,10 @@ function buildAuditReportInner(input) {
       if (d.via != null && d.via !== "spend" && d.via !== "request_spend"
           && d.via !== "approve_spend" && d.via !== "reject_spend"
           && !OWNER_ADMIN_METHODS.has(d.via))
-        badRecord(dWhere, `denial via ${show(JSON.stringify(d.via))} is not a known refused method`);
+        badRecord(dWhere, `denial via ${shownValue(d.via)} is not a known refused method`);
       if (d.reasonSource != null
           && !["diagnostic", "replay"].includes(d.reasonSource))
-        badRecord(dWhere, `denial reasonSource ${show(JSON.stringify(d.reasonSource))} is not diagnostic/replay`);
+        badRecord(dWhere, `denial reasonSource ${shownValue(d.reasonSource)} is not diagnostic/replay`);
       if (d.reason != null && (!isRecord(d.reason)
           || (d.reason.code != null && typeof d.reason.code !== "string")))
         badRecord(dWhere, "denial reason is not an object with a string code");
