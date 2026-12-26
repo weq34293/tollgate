@@ -916,10 +916,18 @@ export function parseLintArgs(argv) {
   // path coercion called its toString, and whatever that threw
   // landed in main's catch (2026-12-26 probe); a null element
   // crashed here unnamed.
-  if (!Array.isArray(argv)
-      || argv.some((a) => typeof a !== "string"))
+  // Bounded snapshot first (2026-12-26 spread probe): sparse
+  // huge argv index-walked hang, a custom iterator substituted
+  // the index shape, an element flip crashed unnamed.
+  let argvSnap = null;
+  try {
+    if (Array.isArray(argv))
+      argvSnap = snapshotArray(argv, "parseLintArgs argument argv");
+  } catch { argvSnap = null; }
+  if (!argvSnap || argvSnap.some((a) => typeof a !== "string"))
     throw new Error("parseLintArgs argument argv must be an " +
       "array of strings; value not echoed");
+  argv = argvSnap;
   const out = { file: null, strict: false, json: false, currentLedger: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];

@@ -675,7 +675,14 @@ export function parseReportArgs(argv) {
   // Snapshot elements once: an element flipping string -> object
   // after the typeof scan crashed unnamed on startsWith
   // (2026-12-26 probe). The snapshot is what parses.
-  const args = Array.isArray(argv) ? [...argv] : null;
+  // Bounded snapshot, not [...argv] (2026-12-26 spread probe):
+  // sparse huge argv densified hang, a custom iterator
+  // substituted the index shape, length never converged.
+  let args = null;
+  try {
+    if (Array.isArray(argv))
+      args = snapshotArray(argv, "parseReportArgs argument argv");
+  } catch { args = null; }
   if (!args || args.some((a) => typeof a !== "string"))
     throw new Error("parseReportArgs argument argv must be an " +
       "array of strings; value not echoed");

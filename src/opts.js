@@ -43,6 +43,12 @@ export function standaloneOpts(name, opts, fields, rest, identity = null,
     throw new Error(
       `${name} arguments must be a readable object; value not echoed`);
   }
+  // Field budget (2026-12-26 spread probe): a huge-ownKeys
+  // Proxy walked the unknown-key loop unbounded; honest opts
+  // carry a handful of known fields (snapshotObject bound).
+  if (keys.length > 10_000)
+    throw new Error(
+      `${name} arguments must be a readable object; value not echoed`);
   for (const k of keys) {
     if (identity?.[k] && !fields.includes(k))
       throw new Error(

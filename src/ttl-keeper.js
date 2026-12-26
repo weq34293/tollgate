@@ -31,7 +31,7 @@ import {
 } from "./ttl.js";
 import { assertVaultIds, parseVaultList } from "./notify.js";
 import { rpcFromEnv } from "./vault.js";
-import { checkStrKey, echoArg, sanitizeErrorText } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, snapshotArray } from "./lint.js";
 
 export const HELP = `Tollgate TTL keeper — extend/restore vault storage TTLs before archival.
 
@@ -71,7 +71,12 @@ export function parseArgs(argv, env = {}) {
   // Unvalidated, a null/number/Symbol element crashed unnamed on
   // startsWith and an evil element's startsWith/toString were
   // called and its marker echoed (2026-12-26 probe).
-  const argvSnap = Array.isArray(argv) ? [...argv] : null;
+  // Bounded snapshot, not [...argv] (2026-12-26 spread probe).
+  let argvSnap = null;
+  try {
+    if (Array.isArray(argv))
+      argvSnap = snapshotArray(argv, "parseArgs argument argv");
+  } catch { argvSnap = null; }
   if (!argvSnap || argvSnap.some((a) => typeof a !== "string"))
     throw new Error("parseArgs argument argv must be an " +
       "array of strings; value not echoed");
@@ -215,7 +220,12 @@ export async function runKeeper({
     throw new Error("no vault: pass --vault <contractId> or set " +
       "TOLLGATE_VAULT (runKeeper vaults must be a non-empty array)");
   }
-  const list = [...new Set(vaults)];
+  // Bounded snapshot before the Set (2026-12-26 spread
+  // probe): sparse huge vaults densified hang and an infinite
+  // custom iterator never finished deduping. Budget matches
+  // the fleet registry bound (10,000; honest fleets dozens).
+  const list = [...new Set(
+    snapshotArray(vaults, "runKeeper vaults", 10_000))];
   assertVaultIds(list); // before any check/maintain or JSON line
   if (typeof check !== "boolean")
     throw new Error("runKeeper check must be a boolean");

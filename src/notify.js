@@ -67,7 +67,7 @@ import { fetchVaultEvents } from "./indexer.js";
 import { getPending, fromStroops, rpcFromEnv } from "./vault.js";
 import { parseDemoJson, validateVaultDeployment } from "./demo-env.js";
 import { checkStrKey, echoArg, sanitizeErrorText,
-  snapshotObject } from "./lint.js";
+  snapshotObject, snapshotArray } from "./lint.js";
 
 export const DEFAULT_INTERVAL_SEC = 15;
 /** Re-notify a pending request this many ledgers before it expires
@@ -114,6 +114,15 @@ export function parseVaultList(value) {
  *  landed in the approve hint. Refuse named at the boundary, and
  *  never echo the value — it may be the secret seed itself. */
 export function assertVaultIds(ids, label = "vault id") {
+  // Bounded snapshot before the walk (2026-12-26 spread
+  // probe): an infinite custom iterator of valid ids hung
+  // the for-of; a string/Set/generator shape is not the
+  // array callers checked. Honest fleets are dozens.
+  if (!Array.isArray(ids))
+    throw new Error(
+      `${label} must be a readable array of vault contract ids; ` +
+      `value not echoed in case a secret seed was pasted`);
+  ids = snapshotArray(ids, label);
   for (const id of ids) {
     const check = checkStrKey(id);
     if (check.error || check.kind !== "contract") {
@@ -355,17 +364,20 @@ const isObjectElement = (v) =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 function assertContainer(label, value, max, { allowNull = true } = {}) {
   if (value == null && allowNull) return [];
-  // Index loop, not .some: holes are skipped by iteration helpers,
-  // so a sparse pending crashed unnamed and a sparse events/seen
-  // silently vanished (2026-12-25 probe).
-  let holes = false;
-  if (Array.isArray(value))
-    for (let i = 0; i < value.length; i++)
-      if (!(i in value) || !isObjectElement(value[i])) holes = true;
-  if (!Array.isArray(value) || value.length > max || holes)
+  // Bounded snapshot before the hole/object walk (2026-12-26
+  // spread probe): the index loop ran ahead of the length
+  // bound, so a sparse huge events list walked hang, and the
+  // raw array was re-read by the caller's .map (element flip).
+  // Holes densify to undefined in the snapshot and refuse as
+  // non-objects, as the hole check refused them before.
+  let snap = null;
+  try {
+    if (Array.isArray(value)) snap = snapshotArray(value, label, max);
+  } catch { snap = null; }
+  if (!snap || snap.some((e) => !isObjectElement(e)))
     fieldRefusal(label,
       `an array of at most ${max} objects${allowNull ? " or null" : ""}`);
-  return value;
+  return snap;
 }
 const SEEN_KEY_RE =
   /^(requested|expiring|expired|approved|rejected):(0|[1-9]\d*)$/;
@@ -473,8 +485,27 @@ export function parseWebhookMap(value, label = "--webhook") {
  *  for an unwatched vault is a config error, not a silent no-op. */
 export function normalizeWebhookByVault(webhookByVault, vaults = null) {
   if (!webhookByVault) return {};
-  const entries = webhookByVault instanceof Map
-    ? [...webhookByVault.entries()] : Object.entries(webhookByVault);
+  // Bounded entries (2026-12-26 spread probe): a Map with an
+  // overridden entries() yielded forever into the spread, a
+  // huge-ownKeys object hung Object.entries, and an infinite
+  // vaults iterator hung new Set(vaults) below. The intrinsic
+  // Map iterator reads the real entries; budgets match
+  // snapshotObject's field bound (honest routes: one per
+  // watched vault, dozens).
+  let entries;
+  if (webhookByVault instanceof Map) {
+    if (webhookByVault.size > 10_000)
+      throw new Error("webhookByVault must be a readable object " +
+        "of at most 10000 fields; value not echoed");
+    entries = [...Map.prototype.entries.call(webhookByVault)];
+  } else if (typeof webhookByVault === "object"
+      && !Array.isArray(webhookByVault)) {
+    entries = Object.entries(snapshotObject(webhookByVault,
+      "webhookByVault"));
+  } else {
+    throw new Error("webhookByVault must be a readable object; " +
+      "value not echoed");
+  }
   const map = {};
   for (const [vault, url] of entries) {
     // Checksum shape, value never echoed: the key may be a pasted
@@ -483,7 +514,10 @@ export function normalizeWebhookByVault(webhookByVault, vaults = null) {
     map[vault] = assertWebhookUrl(url, `dedicated webhook for vault ${vault}`);
   }
   if (vaults) {
-    const watched = new Set(vaults);
+    if (!Array.isArray(vaults))
+      throw new Error("vaults must be a readable array of vault " +
+        "contract ids; value not echoed");
+    const watched = new Set(snapshotArray(vaults, "vaults", 10_000));
     const unknown = Object.keys(map).filter((v) => !watched.has(v));
     if (unknown.length) {
       throw new Error(
@@ -537,7 +571,12 @@ export function parseArgs(argv, env = process.env) {
   // unnamed in next(), and a startsWith/trim object in --state
   // value position was accepted as the state path itself
   // (2026-12-26 probe).
-  const argvSnap = Array.isArray(argv) ? [...argv] : null;
+  // Bounded snapshot, not [...argv] (2026-12-26 spread probe).
+  let argvSnap = null;
+  try {
+    if (Array.isArray(argv))
+      argvSnap = snapshotArray(argv, "parseArgs argument argv");
+  } catch { argvSnap = null; }
   if (!argvSnap || argvSnap.some((a) => typeof a !== "string"))
     throw new Error("parseArgs argument argv must be an " +
       "array of strings; value not echoed");
@@ -802,19 +841,26 @@ export function saveState(statePath, state) {
   // Validate and write the same snapshot (2026-12-26 probe): a
   // seen getter flipped a seed between validation and the
   // JSON.stringify that persisted it. Key order preserved.
+  // Bounded snapshots, not bare spreads (2026-12-26 spread
+  // probe): {...state} walked a huge-ownKeys Proxy and
+  // [...copy.seen] densified/iterated a sparse/infinite seen
+  // before isSeenList could bound either. Seen budget is
+  // MAX_SEEN_ACCEPTED, the same bound validation enforces.
   let snap;
   try {
-    snap = { ...state };
+    snap = snapshotObject(state, "notify state");
     delete snap.toJSON;
     if (isObjectElement(snap.vaults)) {
-      snap.vaults = { ...snap.vaults };
+      snap.vaults = snapshotObject(snap.vaults, "notify state vaults");
       delete snap.vaults.toJSON;
       for (const k of Object.keys(snap.vaults)) {
         const v = snap.vaults[k];
         if (isObjectElement(v)) {
-          const copy = { ...v };
+          const copy = snapshotObject(v, "notify state vault");
           delete copy.toJSON;
-          if (Array.isArray(copy.seen)) copy.seen = [...copy.seen];
+          if (Array.isArray(copy.seen))
+            copy.seen = snapshotArray(copy.seen,
+              "notify state seen", MAX_SEEN_ACCEPTED);
           snap.vaults[k] = copy;
         }
       }
@@ -1695,8 +1741,18 @@ export async function runOnce({
       && !WEBHOOK_FORMATS.includes(webhookFormat))
     fieldRefusal("runOnce webhookFormat",
       `one of ${WEBHOOK_FORMATS.join("|")} or null`);
-  const list = [...new Set(
-    (vaults ?? (vault ? [vault] : [])).flatMap(parseVaultList))];
+  // Bounded snapshot before flatMap (2026-12-26 spread
+  // probe): a sparse huge vaults list index-walked hang and
+  // a non-string element's toString ran inside parseVaultList.
+  let vaultsSnap = vaults ?? (vault ? [vault] : []);
+  try {
+    vaultsSnap = snapshotArray(vaultsSnap, "runOnce vaults", 10_000);
+  } catch {
+    fieldRefusal("runOnce vaults", "an array of vault contract ids");
+  }
+  if (vaultsSnap.some((v) => typeof v !== "string"))
+    fieldRefusal("runOnce vaults", "an array of vault contract ids");
+  const list = [...new Set(vaultsSnap.flatMap(parseVaultList))];
   if (list.length === 0) {
     throw new Error("no vault: pass --vault <contractId> or set TOLLGATE_VAULT");
   }

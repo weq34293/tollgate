@@ -36,7 +36,7 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { lintPolicy, parseStroops, fmtStroops, showValue, termSafe, echoArg,
-  sanitizeErrorText, errorMessageOf, snapshotPolicy }
+  sanitizeErrorText, errorMessageOf, snapshotPolicy, snapshotArray }
   from "./lint.js";
 
 const KNOWN = new Set(["perTxCap", "windowLimit", "windowLedgers",
@@ -438,10 +438,18 @@ export function parseDiffArgs(argv) {
   // element object with startsWith() => false became the file and
   // `${f}: ${e.message}` called its toString in main's catch
   // (2026-12-26 probe); a null element crashed here unnamed.
-  if (!Array.isArray(argv)
-      || argv.some((a) => typeof a !== "string"))
+  // Bounded snapshot first (2026-12-26 spread probe): the
+  // for-of below ran a custom iterator in place of the index
+  // shape some() had checked.
+  let argvSnap = null;
+  try {
+    if (Array.isArray(argv))
+      argvSnap = snapshotArray(argv, "parseDiffArgs argument argv");
+  } catch { argvSnap = null; }
+  if (!argvSnap || argvSnap.some((a) => typeof a !== "string"))
     throw new Error("parseDiffArgs argument argv must be an " +
       "array of strings; value not echoed");
+  argv = argvSnap;
   const out = { oldFile: null, newFile: null, json: false, strict: false };
   for (const a of argv) {
     if (a === "--json") out.json = true;

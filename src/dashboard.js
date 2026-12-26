@@ -26,7 +26,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { indexFleet } from "./indexer.js";
 import { fromStroops, explorerTx, explorerContract, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
-import { lintPolicy, fmtStroops, checkStrKey, echoArg, sanitizeErrorText, isNamedError, jsonSafeValue, snapshotArray } from "./lint.js";
+import { lintPolicy, fmtStroops, checkStrKey, echoArg, sanitizeErrorText, isNamedError, jsonSafeValue, snapshotArray, snapshotObject } from "./lint.js";
 import { diffPolicies, ceilingRatioText } from "./diff.js";
 // Identity echo that preserves a muxed (M…) address: echoArg's seed
 // shape matches inside the 69-char muxed form and would hide the
@@ -83,10 +83,16 @@ export function parseDashboardArgs(argv, env = {}) {
   // and its marker echoed, and a startsWith()=>false object in
   // --registry value position was accepted as the path itself
   // (2026-12-26 probe).
-  if (!Array.isArray(argv)
-      || argv.some((a) => typeof a !== "string"))
+  // Bounded snapshot first (2026-12-26 spread probe).
+  let argvSnap = null;
+  try {
+    if (Array.isArray(argv))
+      argvSnap = snapshotArray(argv, "parseDashboardArgs argument argv");
+  } catch { argvSnap = null; }
+  if (!argvSnap || argvSnap.some((a) => typeof a !== "string"))
     throw new Error("parseDashboardArgs argument argv must be an " +
       "array of strings; value not echoed");
+  argv = argvSnap;
   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h"))
     return { registryPath: null, help: true };
   let registryPath = env.TOLLGATE_REGISTRY?.trim() || null;
@@ -277,6 +283,16 @@ export function policyFromState(v) {
     if (!Array.isArray(allowlist)
         || typeof merchantCaps !== "object" || Array.isArray(merchantCaps))
       return null;
+    // Bounded snapshots before .map/Object.entries (2026-12-26
+    // spread probe): a sparse huge allowlist and a huge-ownKeys
+    // merchantCaps hung here, ahead of buildPreview's spreads
+    // of the plain result. Over-budget is state-unavailable
+    // (null), like every other malformed shape; honest chain
+    // shapes (<=64 merchants) are far inside both budgets.
+    const allowlistSnap = snapshotArray(allowlist,
+      "dashboard state allowlist");
+    const merchantCapsSnap = snapshotObject(merchantCaps,
+      "dashboard state merchantCaps");
     // Stroop amounts are bigint/number/string shape; an object
     // amount reached fromStroops' String() error echo and ran
     // its toString before state-unavailable (2026-12-26 probe).
@@ -296,9 +312,9 @@ export function policyFromState(v) {
       // whole. echoArg keeps honest G/C ids byte-identical and a
       // redacted entry still fails lint as malformed. Non-string
       // slots placeholder via identitySlot (2026-12-26 probe).
-      allowlist: allowlist.map((a) => identitySlot(a)),
+      allowlist: allowlistSnap.map((a) => identitySlot(a)),
       merchantCaps: Object.fromEntries(
-        Object.entries(merchantCaps)
+        Object.entries(merchantCapsSnap)
           .map(([merchant, cap]) => [echoIdentity(merchant), fmtState(cap)])),
       balance: fmtState(v.state.balance ?? 0n),
       // Kill-switch state rides along: dropping it previewed a paused
@@ -653,8 +669,20 @@ function vaultCard(v) {
   // History is untrusted decoded shape: a non-array events/denials
   // or non-object rows label the card history-malformed instead of
   // TypeErroring the fleet page; well-formed rows still render.
-  const rawEvents = Array.isArray(v.events) ? v.events : null;
-  const rawDenials = Array.isArray(v.denials) ? v.denials : null;
+  // Bounded snapshots before .filter (2026-12-26 spread
+  // probe): a sparse huge events list index-walked hang; the
+  // [...events, ...denials] spread below only ever sees the
+  // filtered snapshot. Budget matches summarizeFleet's
+  // retention-scale 1,000,000; over-budget labels the history
+  // malformed like a non-array does.
+  const snapHistory = (raw) => {
+    if (!Array.isArray(raw)) return null;
+    try {
+      return snapshotArray(raw, "dashboard vault history", 1_000_000);
+    } catch { return null; }
+  };
+  const rawEvents = snapHistory(v.events);
+  const rawDenials = snapHistory(v.denials);
   const events = (rawEvents ?? []).filter((e) => e && typeof e === "object");
   const denials = (rawDenials ?? []).filter((d) => d && typeof d === "object");
   // Ledger is only a sort key, never rendered — but a Symbol/object
@@ -744,6 +772,10 @@ export function renderFleetPage(data) {
         || !totals || typeof totals !== "object"
         || Array.isArray(totals))
       throw new Error("vaults/totals shape");
+    // Bounded snapshot before .map/.filter (2026-12-26 spread
+    // probe): sparse huge vaults index-walked hang. Budget
+    // matches annotateFleet/indexFleet registry (10,000).
+    vaults = snapshotArray(vaults, "dashboard fleet vaults", 10_000);
   } catch (e) {
     return `<!doctype html><meta charset=utf-8><title>Tollgate fleet</title>`
       + `${STYLE}<h1>🛂 Tollgate fleet</h1>`
@@ -771,10 +803,14 @@ export function renderFleetPage(data) {
   // Fleet spent per asset (sorted for determinism), never summed
   // across assets; legacy totals without spentByAsset show nothing
   // rather than an invented zero.
-  const spentEntries = Object.entries(
-      totals.spentByAsset && typeof totals.spentByAsset === "object"
-        && !Array.isArray(totals.spentByAsset)
-        ? totals.spentByAsset : {})
+  let spentByAsset = {};
+  try {
+    if (totals.spentByAsset && typeof totals.spentByAsset === "object"
+        && !Array.isArray(totals.spentByAsset))
+      spentByAsset = snapshotObject(totals.spentByAsset,
+        "dashboard fleet spentByAsset");
+  } catch { spentByAsset = {}; }
+  const spentEntries = Object.entries(spentByAsset)
     .sort(([a], [b]) => a.localeCompare(b));
   const spentSegment = spentEntries.length
     ? " · spent " + spentEntries

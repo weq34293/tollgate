@@ -36,7 +36,7 @@
 // restore is attempted and a simulation failure (never existed /
 // wrong contract id) is reported, never sent.
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { checkStrKey, echoArg, sanitizeErrorText, sanitizeRpcErrorText } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, sanitizeRpcErrorText, snapshotArray } from "./lint.js";
 
 export const SOROBAN_RPC_URL = "https://soroban-testnet.stellar.org";
 
@@ -61,9 +61,17 @@ const KNOWN_STATUSES = new Set(
  *  reads. */
 export const MAX_DISCOVERED_MERCHANTS = 64;
 
-const hasHole = (arr) => {
-  for (let i = 0; i < arr.length; i++) if (!(i in arr)) return true;
-  return false;
+// Bounded snapshot for direct-feed entry/merchant lists
+// (2026-12-26 spread probe): hasHole + .map walked a Proxy
+// reporting huge length with has()->true forever, and the
+// fan-out bounds were checked after that walk or not at all.
+// Holes densify to undefined in the snapshot and refuse as
+// non-objects/non-strings downstream, as hasHole refused
+// them. Returns null on any unreadable/over-budget shape.
+const snapList = (value, label, max) => {
+  if (!Array.isArray(value)) return null;
+  try { return snapshotArray(value, label, max); }
+  catch { return null; }
 };
 const isU32Ledger = (v) =>
   Number.isInteger(v) && v >= 0 && v <= 0xffffffff;
@@ -95,6 +103,8 @@ function snapshotOpts(opts, allowed, name) {
   try { keys = Object.keys(opts); } catch {
     throw new Error(`${name} options must be a readable object; value not echoed`);
   }
+  if (keys.length > 10_000)
+    throw new Error(`${name} options must be a readable object; value not echoed`);
   for (const k of keys) {
     if (!allowed.includes(k))
       throw new Error(
@@ -288,10 +298,11 @@ export function assessTtl(entries, { latestLedger, thresholdLedgers } = {}) {
   // Snapshot known fields (2026-12-25 probe): a seed kind/label
   // echoed whole in refusals, unknown extra fields rode the
   // assessed entry into reports, holes/null crashed unnamed.
-  if (!Array.isArray(entries) || hasHole(entries))
+  entries = snapList(entries, "assessTtl entries", MAX_REPORT_ENTRIES);
+  if (!entries)
     throw new Error("assessTtl entries must be an array of entry objects");
   return entries.map((e, i) => {
-    if (!(i in entries) || !e || typeof e !== "object" || Array.isArray(e))
+    if (!e || typeof e !== "object" || Array.isArray(e))
       throw new Error("assessTtl entries must be an array of entry objects");
     let kind, label, merchant, liveUntilLedgerSeq, ledgerKey;
     try {
@@ -331,10 +342,12 @@ export function assessTtl(entries, { latestLedger, thresholdLedgers } = {}) {
 }
 
 export function summarizeTtl(assessed) {
-  if (!Array.isArray(assessed) || hasHole(assessed))
+  assessed = snapList(assessed, "summarizeTtl assessed",
+    MAX_REPORT_ENTRIES);
+  if (!assessed)
     throw new Error("summarizeTtl assessed must be an array of assessed entries");
   const snapshot = assessed.map((e, i) => {
-    if (!(i in assessed) || !e || typeof e !== "object" || Array.isArray(e))
+    if (!e || typeof e !== "object" || Array.isArray(e))
       throw new Error("summarizeTtl assessed must be an array of assessed entries");
     let status, remainingLedgers;
     try { ({ status, remainingLedgers } = e); } catch {
@@ -653,24 +666,30 @@ export async function checkVaultTtl(opts = {}) {
   if (tokenContractId !== null)
     assertAddress("tokenContractId", tokenContractId, ["contract"],
       "C... contract");
-  const rawMerchants = o.merchants === undefined ? [] : o.merchants;
-  if (!Array.isArray(rawMerchants) || hasHole(rawMerchants))
+  // Bounded snapshot before the walk (2026-12-26 spread
+  // probe): hasHole ran ahead of the fan-out bound and a
+  // Proxy has()/length shape walked forever; the Set spread
+  // below only ever sees the validated merchantList.
+  const rawMerchants = snapList(
+    o.merchants === undefined ? [] : o.merchants,
+    "merchants", MAX_EXPLICIT_MERCHANTS);
+  if (!rawMerchants) {
+    let got = null;
+    try {
+      const ld = Array.isArray(o.merchants)
+        ? Object.getOwnPropertyDescriptor(o.merchants, "length") : null;
+      if (ld && "value" in ld && Number.isInteger(ld.value))
+        got = ld.value;
+    } catch { got = null; }
+    if (got !== null && got > MAX_EXPLICIT_MERCHANTS)
+      throw new Error(
+        `merchants must name at most ${MAX_EXPLICIT_MERCHANTS} explicit ` +
+        `merchants (fan-out bound), got ${got}`);
     throw new Error("merchants must be an array of merchant addresses");
-  if (rawMerchants.length > MAX_EXPLICIT_MERCHANTS)
-    throw new Error(
-      `merchants must name at most ${MAX_EXPLICIT_MERCHANTS} explicit ` +
-      `merchants (fan-out bound), got ${rawMerchants.length}`);
-  // Index loop, not .map: map reads each element before the callback
-  // runs, so a throwing element getter would throw the seed itself.
-  const merchantList = [];
-  for (let i = 0; i < rawMerchants.length; i++) {
-    let v;
-    try { v = rawMerchants[i]; } catch {
-      throw new Error("merchants entry must be readable; value not echoed");
-    }
-    merchantList.push(assertAddress(`merchants[${i}]`, v,
-      ["account", "contract"], "G.../C... merchant"));
   }
+  const merchantList = rawMerchants.map((v, i) =>
+    assertAddress(`merchants[${i}]`, v,
+      ["account", "contract"], "G.../C... merchant"));
   const merchants = [...new Set(merchantList)];
   const rpcImpl = assertRpc(
     o.rpcImpl === undefined
@@ -770,9 +789,10 @@ export function ttlReportJson(report, depth = 0) {
     return v;
   };
   const textList = (v, what, clean) => {
-    if (!Array.isArray(v) || hasHole(v)) bad(what);
-    return v.map((x, i) => {
-      if (!(i in v) || typeof x !== "string") bad(what);
+    const snap = snapList(v, what, 10_000);
+    if (!snap) bad(what);
+    return snap.map((x) => {
+      if (typeof x !== "string") bad(what);
       return clean(x);
     });
   };
@@ -853,30 +873,29 @@ export function ttlReportJson(report, depth = 0) {
       case "discoveryProblems": case "entryProblems":
         try { v = report[k]; } catch { bad(k); }
         out[k] = textList(v, k, sanitizeErrorText); break;
-      case "entries":
+      case "entries": {
         try { v = report.entries; } catch { bad("entries"); }
-        if (!Array.isArray(v) || hasHole(v)) bad("entries");
-        out.entries = v.map((e, i) => {
-          if (!(i in v)) bad("entries");
-          return entryJson(e);
-        });
+        const snap = snapList(v, "entries", MAX_REPORT_ENTRIES);
+        if (!snap) bad("entries");
+        out.entries = snap.map((e) => entryJson(e));
         break;
+      }
       case "summary":
         try { v = report.summary; } catch { bad("summary"); }
         out.summary = summaryJson(v); break;
-      case "restored": case "extended":
+      case "restored": case "extended": {
         try { v = report[k]; } catch { bad(k); }
-        if (!Array.isArray(v) || hasHole(v)) bad(k);
-        out[k] = v.map((t, i) => {
-          if (!(i in v)) bad(k);
-          return txJson(t);
-        });
+        const snap = snapList(v, k, MAX_REPORT_ENTRIES);
+        if (!snap) bad(k);
+        out[k] = snap.map((t) => txJson(t));
         break;
+      }
       case "restoreFailures": {
         try { v = report.restoreFailures; } catch { bad(k); }
-        if (!Array.isArray(v) || hasHole(v)) bad(k);
-        out.restoreFailures = v.map((f, i) => {
-          if (!(i in v) || !isObj(f)) bad(k);
+        const snap = snapList(v, k, MAX_REPORT_ENTRIES);
+        if (!snap) bad(k);
+        out.restoreFailures = snap.map((f) => {
+          if (!isObj(f)) bad(k);
           let entries, error;
           try { ({ entries, error } = f); } catch { bad(k); }
           return { entries: textList(entries, "restoreFailure entries",
@@ -916,12 +935,23 @@ function snapshotReport(report, name) {
   try { ({ entries, extendToLedgers } = report); } catch {
     throw new Error(`${name} report must be readable; value not echoed`);
   }
-  if (!Array.isArray(entries) || hasHole(entries))
+  const entriesSnap = snapList(entries, `${name} report entries`,
+    MAX_REPORT_ENTRIES);
+  if (!entriesSnap) {
+    let got = null;
+    try {
+      const ld = Array.isArray(entries)
+        ? Object.getOwnPropertyDescriptor(entries, "length") : null;
+      if (ld && "value" in ld && Number.isInteger(ld.value))
+        got = ld.value;
+    } catch { got = null; }
+    if (got !== null && got > MAX_REPORT_ENTRIES)
+      throw new Error(
+        `${name} report entries must name at most ${MAX_REPORT_ENTRIES} ` +
+        `entries (fan-out bound), got ${got}`);
     throw new Error(`${name} report entries must be an array of entry objects`);
-  if (entries.length > MAX_REPORT_ENTRIES)
-    throw new Error(
-      `${name} report entries must name at most ${MAX_REPORT_ENTRIES} ` +
-      `entries (fan-out bound), got ${entries.length}`);
+  }
+  entries = entriesSnap;
   const seenKeys = new Set();
   const snapshot = [];
   for (let i = 0; i < entries.length; i++) {
@@ -929,7 +959,7 @@ function snapshotReport(report, name) {
     try { raw = entries[i]; } catch {
       throw new Error(`${name} report entry must be readable; value not echoed`);
     }
-    if (!(i in entries) || !raw || typeof raw !== "object" || Array.isArray(raw))
+    if (!raw || typeof raw !== "object" || Array.isArray(raw))
       throw new Error(`${name} report entries must be an array of entry objects`);
     let kind, label, merchant, status, ledgerKey;
     try { ({ kind, label, merchant, status, ledgerKey } = raw); } catch {

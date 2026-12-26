@@ -17,7 +17,7 @@
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { buildNativeX402AuthEntry } from "./x402-auth.js";
 import { checkIntent, validateIntentPolicy } from "./intent.js";
-import { checkStrKey, echoArg, sanitizeErrorText, isNamedError, errorMessageOf } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, isNamedError, errorMessageOf, snapshotObject } from "./lint.js";
 import { standaloneOpts, kindArg, keypairArg, seedShaped }
   from "./opts.js";
 
@@ -928,11 +928,16 @@ export async function payViaFacilitator(opts, ...rest) {
   // stroops being paid; the resource host defaults to the URL in
   // the quote being paid for.
   if (intentPolicy !== undefined) {
-    const declared = intent && typeof intent === "object" &&
-        !Array.isArray(intent) && intent.resourceUrl === undefined &&
-        resourceDeclared && typeof payment.resource?.url === "string"
-      ? { ...intent, resourceUrl: payment.resource.url }
-      : intent;
+    // Bounded snapshot, not {...intent} (2026-12-26 spread
+    // probe): the bare spread walked a huge-ownKeys intent
+    // and ran every getter before checkIntent's own snapshot.
+    let declared = intent;
+    if (intent && typeof intent === "object"
+        && !Array.isArray(intent) && intent.resourceUrl === undefined
+        && resourceDeclared && typeof payment.resource?.url === "string") {
+      declared = snapshotObject(intent, "payment.intent");
+      declared.resourceUrl = payment.resource.url;
+    }
     const verdict = intentPolicyCall(() => checkIntent(intentPolicy, {
       to: payment.payTo,
       amountStroops: payment.amountStroops,

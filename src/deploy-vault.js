@@ -33,7 +33,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { parseStroops } from "./amount.js";
-import { lintPolicy, checkStrKey, echoArg, termSafe, sanitizeErrorText } from "./lint.js";
+import { lintPolicy, checkStrKey, echoArg, termSafe, sanitizeErrorText, snapshotArray, snapshotObject } from "./lint.js";
 import { standaloneOpts, seedShaped } from "./opts.js";
 
 export const DEFAULT_WASM =
@@ -100,35 +100,20 @@ export function buildDeployPlan(policy, opts = {}, ...rest) {
         "misspelling would deploy with no allowlist at all",
       merchantCap: "the field is merchantCaps (plural)",
     }, "a policy object");
-  // Snapshot the two containers lint/commands iterate, so a
-  // throwing element/value getter refuses named instead of
-  // throwing its seed through lint.
-  if (Array.isArray(p.allowlist)) {
-    const copy = [];
-    for (let i = 0; i < p.allowlist.length; i++) {
-      try { copy.push(p.allowlist[i]); } catch {
-        throw new Error("buildDeployPlan policy argument " +
-          `allowlist[${i}] must be readable; value not echoed`);
-      }
-    }
-    p.allowlist = copy;
-  }
+  // Bounded snapshots of the two containers lint/commands
+  // iterate (2026-12-26 spread probe): the hand copy loops
+  // densified a sparse huge allowlist and walked a
+  // huge-ownKeys merchantCaps before lint's own snapshot
+  // could bound them; [...new Set(p.allowlist)] below only
+  // ever sees the snapshot. A throwing element/value getter
+  // still refuses named instead of throwing its seed.
+  if (Array.isArray(p.allowlist))
+    p.allowlist = snapshotArray(p.allowlist,
+      "buildDeployPlan policy argument allowlist");
   if (p.merchantCaps && typeof p.merchantCaps === "object"
-      && !Array.isArray(p.merchantCaps)) {
-    const copy = {};
-    let keys;
-    try { keys = Object.keys(p.merchantCaps); } catch {
-      throw new Error("buildDeployPlan policy argument " +
-        "merchantCaps must be a readable object; value not echoed");
-    }
-    for (const k of keys) {
-      try { copy[k] = p.merchantCaps[k]; } catch {
-        throw new Error("buildDeployPlan policy argument " +
-          "merchantCaps values must be readable; value not echoed");
-      }
-    }
-    p.merchantCaps = copy;
-  }
+      && !Array.isArray(p.merchantCaps))
+    p.merchantCaps = snapshotObject(p.merchantCaps,
+      "buildDeployPlan policy argument merchantCaps");
   for (const field of SIMULATE_ONLY)
     if (p[field] != null)
       throw new Error(
@@ -383,10 +368,16 @@ export function parseDeployArgs(argv, ...rest) {
   if (rest.length)
     throw new Error("parseDeployArgs takes one argument (the argv " +
       "array); extra arguments are not accepted");
-  if (!Array.isArray(argv)
-      || argv.some((a) => typeof a !== "string"))
+  // Bounded snapshot first (2026-12-26 spread probe).
+  let argvSnap = null;
+  try {
+    if (Array.isArray(argv))
+      argvSnap = snapshotArray(argv, "parseDeployArgs argument argv");
+  } catch { argvSnap = null; }
+  if (!argvSnap || argvSnap.some((a) => typeof a !== "string"))
     throw new Error("parseDeployArgs argument argv must be an " +
       "array of strings; value not echoed");
+  argv = argvSnap;
   const out = { file: null, execute: false };
   const value = (flag, i) => {
     if (argv[i + 1] == null) throw new Error(`${flag} needs a value`);
