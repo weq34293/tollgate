@@ -37,7 +37,7 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { lintPolicy, parseStroops, fmtStroops, showValue, termSafe, echoArg,
   sanitizeErrorText, errorMessageOf, snapshotPolicy, snapshotArgv,
-  isRealmObjectPrototype }
+  isRealmObjectPrototype, guardJsonTree }
   from "./lint.js";
 
 const KNOWN = new Set(["perTxCap", "windowLimit", "windowLedgers",
@@ -171,14 +171,14 @@ export function diffPolicies(oldPolicy, newPolicy) {
         if (f.severity === "error")
           errors.push(`${side} policy lint ${f.code} (${f.field}): ${f.message}`);
   if (!o || !n || errors.length)
-    return { ok: false,
+    return guardJsonTree({ ok: false,
       // Errors interpolate policy-derived names (merchantCaps keys);
       // termSafe so the CLI ERROR lines cannot be forged.
       errors: [...new Set(errors.map(termSafe))], changes: [],
       ceiling: null,
       verdict: { level: "invalid", safeWithoutReview: false,
         weakening: 0, tightening: 0, neutral: 0, worst: null,
-        summary: "invalid policy input — diff not trustworthy, do not apply" } };
+        summary: "invalid policy input — diff not trustworthy, do not apply" } });
 
   const changes = [];
   // field/detail interpolate policy-derived names (unknown field
@@ -411,7 +411,7 @@ export function diffPolicies(oldPolicy, newPolicy) {
     : weakening.length && tightening.length ? "mixed"
     : weakening.length ? "weakening"
     : tightening.length ? "tightening" : "neutral";
-  return {
+  return guardJsonTree({
     ok: true, errors: [], changes, ceiling,
     verdict: {
       level,
@@ -428,7 +428,7 @@ export function diffPolicies(oldPolicy, newPolicy) {
           : `${tightening.length} tightening change(s), no weakening; ` +
             `effective window ceiling ${ceiling.oldXlm} -> ${ceiling.newXlm} XLM`,
     },
-  };
+  });
 }
 
 const USAGE = `usage: npm run diff -- [--json] [--strict] old.json new.json

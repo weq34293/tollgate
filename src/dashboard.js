@@ -26,7 +26,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { indexFleet } from "./indexer.js";
 import { fromStroops, explorerTx, explorerContract, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
-import { lintPolicy, fmtStroops, checkStrKey, echoArg, sanitizeErrorText, isNamedError, jsonSafeValue, snapshotArray, snapshotArgv, snapshotObject } from "./lint.js";
+import { lintPolicy, fmtStroops, checkStrKey, echoArg, sanitizeErrorText, isNamedError, jsonSafeValue, snapshotArray, snapshotArgv, snapshotObject, guardJsonTree } from "./lint.js";
 import { diffPolicies, ceilingRatioText } from "./diff.js";
 // Identity echo that preserves a muxed (M…) address: echoArg's seed
 // shape matches inside the 69-char muxed form and would hide the
@@ -291,7 +291,7 @@ export function policyFromState(v) {
     const fmtState = (x) => typeof x === "bigint"
         || typeof x === "number" || typeof x === "string"
       ? fmtStroops(x) : (() => { throw new Error("non-stroops amount"); })();
-    return {
+    return guardJsonTree({
       perTxCap: fmtState(p.per_tx_cap),
       windowLimit: fmtState(p.window_limit),
       windowLedgers: u32State(p.window_ledgers, 1),
@@ -317,7 +317,7 @@ export function policyFromState(v) {
       agent: identitySlot(p.agent),
       vault: identitySlot(v.contractId, echoArg),
       token: identitySlot(p.token),
-    };
+    });
   } catch { return null; }
 }
 

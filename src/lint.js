@@ -31,6 +31,7 @@
 import { readFileSync } from "node:fs";
 import { types } from "node:util";
 import { parseStroops, fromStroops } from "./amount.js";
+import { termSafe } from "./term-safe.js";
 import { pathToFileURL } from "node:url";
 
 const U32_MAX = 4294967295;
@@ -132,19 +133,11 @@ export const showValue = (v) =>
     : "(value not echoed)";
 
 // Render a policy-derived string (unknown field name, merchantCaps
-// key, address) into a human line without terminal injection:
-// those strings are arbitrary JSON text, and a raw newline/CR/ANSI
-// ESC interpolated into a CLI line forges verdict lines or clears
-// and overwrites the real one in the owner's terminal (the
-// dashboard esc()s for HTML; text sinks need the same discipline).
-// Control chars render as visible \xNN escapes; honest names and
-// StrKeys are printable and pass through byte-identical. Bidi and
-// zero-width format chars escape too (same set report.js's CSV
-// renderer uses): they carry no glyph but reorder/hide the line
-// they ride in, which is the same forgery with quieter bytes.
-export const termSafe = (s) => String(s).replace(
-  /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g,
-  (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
+// key, address) into a human line without terminal injection.
+// The recipe lives in term-safe.js, shared with amount.js's
+// error echo (one escape set, no drifting copy); re-exported
+// here where every consumer already imports it from.
+export { termSafe };
 
 // Redact the secret shapes from rendered text: URLs (a pasted
 // credentialed webhook/RPC URL leaks its password) and StrKey
@@ -220,21 +213,40 @@ export const fieldValue = (obj, key) => {
   return undefined;
 };
 
-// Shadow Object.prototype pollution on a plain copy: every
-// non-standard own key of Object.prototype (pollution present
-// at snapshot time) becomes a non-enumerable undefined own
-// field, so absent fields read absent and a polluted toJSON
-// never runs in a later stringify — without reading the
-// polluted value/getter. Clean environment: no shadows, copy
-// byte- and prototype-identical (a null-prototype copy broke
-// deepStrictEqual consumers; pollution added only after the
-// snapshot is the residual). Standard keys stay inherited.
+// Shadow Object.prototype pollution on a plain copy/array:
+// every non-standard own key of Object.prototype (pollution
+// present at snapshot time) becomes a non-enumerable undefined
+// own field, so absent fields read absent — without reading
+// the polluted value/getter. toJSON is pre-shadowed by
+// default, pollution or not (2026-12-26 post-snapshot probe):
+// it is the one key JSON.stringify consults through the
+// prototype chain, so a toJSON polluted only AFTER construction
+// hijacked every returned payload/result at the caller's later
+// stringify, and a facilitator request array under pre-existing
+// pollution sent the polluted shape. The shadow is invisible
+// to JSON bytes, keys, spread, inspect and deepStrictEqual
+// (pinned); an own enumerable toJSON data field is honest JSON
+// data and is never shadowed over. The one exception is
+// snapshotObject's internal boundary copy (preShadow=false):
+// its ownKeys shape is pinned by the field-budget boundary and
+// field-whitelist consumers, and its consumers guard at their
+// own JSON boundary (notify payload walk, facilitator
+// null-prototype copy, jsonSafeValue) — a direct stringify of
+// the raw snapshot under later pollution is the documented
+// bound. Arbitrary absent fields
+// cannot be pre-shadowed (infinite vocabulary; a null-prototype
+// copy broke deepStrictEqual consumers) — verdict reads use
+// fieldValue at read time, which future pollution cannot flip.
+// Standard keys stay inherited.
 const STANDARD_PROTO_KEYS = new Set(["constructor", "__proto__",
   "__defineGetter__", "__defineSetter__", "__lookupGetter__",
   "__lookupSetter__", "hasOwnProperty", "isPrototypeOf",
   "propertyIsEnumerable", "toString", "valueOf",
   "toLocaleString"]);
-export const shadowPollution = (out) => {
+export const shadowPollution = (out, preShadow = true) => {
+  if (preShadow && !Object.hasOwn(out, "toJSON"))
+    Object.defineProperty(out, "toJSON", { value: undefined,
+      enumerable: false, writable: true, configurable: true });
   for (const k of Reflect.ownKeys(Object.prototype)) {
     if (STANDARD_PROTO_KEYS.has(k) || Object.hasOwn(out, k))
       continue;
@@ -242,6 +254,30 @@ export const shadowPollution = (out) => {
       enumerable: false, writable: true, configurable: true });
   }
   return out;
+};
+// Pre-shadow toJSON on every plain node of a tree WE constructed
+// (report/dashboard/lint/diff results, notify slack/discord
+// payloads, MCP envelopes): the caller stringifies it later,
+// possibly after Object.prototype pollution lands. Only plain
+// objects/arrays are touched — class instances and caller-owned
+// identity objects keep their shape; accessor slots are never
+// read. Cycle/DAG-safe; honest bytes unchanged (see above).
+export const guardJsonTree = (v, seen = new Set()) => {
+  if (!v || typeof v !== "object" || seen.has(v)) return v;
+  let proto;
+  try { proto = Object.getPrototypeOf(v); } catch { return v; }
+  if (!Array.isArray(v) && proto !== null
+      && !isRealmObjectPrototype(proto))
+    return v;
+  seen.add(v);
+  try { shadowPollution(v); } catch { return v; }
+  for (const k of Reflect.ownKeys(v)) {
+    let d;
+    try { d = Object.getOwnPropertyDescriptor(v, k); }
+    catch { continue; }
+    if (d && "value" in d) guardJsonTree(d.value, seen);
+  }
+  return v;
 };
 
 // JSON-safe copy of a direct-feed value for a JSON twin surface
@@ -326,7 +362,7 @@ export const jsonSafeValue = (v) => {
             : "(value not echoed)";
         }
         if (ld.value > len) out.push("(array truncated; not echoed)");
-        return out;
+        return shadowPollution(out);
       }
       const keys = Reflect.ownKeys(x);
       if (keys.length > 10_000 || !spend(keys.length))
@@ -347,7 +383,10 @@ export const jsonSafeValue = (v) => {
         const val = walk(d.value, seen, depth + 1);
         if (val !== undefined) put(val);
       }
-      return out;
+      // Pre-shadowed toJSON: the caller stringifies this copy
+      // later (MCP/dashboard immediately, embedders whenever),
+      // and pollution landing in between must not hijack it.
+      return shadowPollution(out);
     } catch { return "(value not echoed)"; }
     finally { seen.delete(x); }
   };
@@ -578,8 +617,9 @@ export const snapshotObject = (value, label) => {
     }
     // Absent fields must not read Object.prototype pollution
     // (2026-12-26 probe: snap.paused read the pollution, its
-    // getter executed in lint).
-    return shadowPollution(snap);
+    // getter executed in lint). No toJSON pre-shadow here: see
+    // shadowPollution — this copy's ownKeys shape is pinned.
+    return shadowPollution(snap, false);
   } catch (e) {
     if (refusals.has(e)) throw e;
     throw new Error(`${label} must be a readable object; value not echoed`);
@@ -651,7 +691,9 @@ export const snapshotArray = (value, label,
       // read them (a hole still sees an inherited index).
       out[i] = desc && "value" in desc ? desc.value : value[i];
     }
-    return out;
+    // The array itself pre-shadows toJSON (elements keep
+    // identity — caller objects are never mutated).
+    return shadowPollution(out);
   } catch (e) {
     if (refusals.has(e)) throw e;
     throw new Error(`${label} must be a readable array; value not echoed`);
@@ -1009,7 +1051,7 @@ export function lintPolicy(policy, opts = {}) {
       "top up the vault or lower perTxCap", 9);
 
   const errors = findings.filter((f) => f.severity === "error").length;
-  return {
+  return guardJsonTree({
     ok: errors === 0,
     errors,
     warnings: findings.length - errors,
@@ -1020,7 +1062,7 @@ export function lintPolicy(policy, opts = {}) {
       effectiveWindowCeilingStroops: ceiling?.toString() ?? null,
       allowlistSize: allowlist.length,
     },
-  };
+  });
 }
 
 const USAGE = `usage: npm run lint -- [policy.json] [--strict] [--json]

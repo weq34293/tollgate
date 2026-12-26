@@ -66,5 +66,8 @@ export declare function main(
 export declare const isRealmObjectPrototype: (proto: unknown) => boolean;
 /** Read a known field without Object.prototype pollution. */
 export declare const fieldValue: (obj: unknown, key: string) => unknown;
-/** Shadow non-standard Object.prototype keys on a plain copy. */
+/** Shadow non-standard Object.prototype keys on a plain copy,
+ *  and always pre-shadow toJSON against later pollution. */
 export declare const shadowPollution: <T extends object>(out: T) => T;
+/** Pre-shadow toJSON on every plain node of a constructed tree. */
+export declare const guardJsonTree: <T>(v: T) => T;

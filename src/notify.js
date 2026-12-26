@@ -69,7 +69,7 @@ import { getPending, fromStroops, rpcFromEnv } from "./vault.js";
 import { parseDemoJson, validateVaultDeployment } from "./demo-env.js";
 import { checkStrKey, echoArg, sanitizeErrorText,
   snapshotObject, snapshotArray, snapshotArgv, fieldValue,
-  shadowPollution } from "./lint.js";
+  shadowPollution, guardJsonTree } from "./lint.js";
 
 export const DEFAULT_INTERVAL_SEC = 15;
 /** Re-notify a pending request this many ledgers before it expires
@@ -250,7 +250,10 @@ function assertHandBuiltNotification(input) {
   // string: a non-enumerable extra rode the returned snapshot
   // past the enumerable-only check (2026-12-26 probe).
   for (const k of Reflect.ownKeys(n))
-    if (!NOTIFICATION_FIELDS.has(k))
+    // toJSON is snapshotObject's pre-shadow (non-enumerable
+    // undefined; a supplied toJSON never rides the snapshot),
+    // not a carried field.
+    if (k !== "toJSON" && !NOTIFICATION_FIELDS.has(k))
       fieldRefusal("notification",
         "only the fields buildNotification produces");
   assertVaultId(n.vault, "notification vault");
@@ -764,7 +767,8 @@ export function deploymentDefaults(demoDir = null) {
 // ---- state (dedupe) -------------------------------------------------
 
 export function loadState(statePath) {
-  if (!existsSync(statePath)) return { version: 1, vaults: {} };
+  if (!existsSync(statePath))
+    return guardJsonTree({ version: 1, vaults: {} });
   let text;
   try {
     text = readFileSync(statePath, "utf8");
@@ -822,7 +826,7 @@ export function loadState(statePath) {
     if (state.cursorLedger !== undefined && !isCursorLedger(state.cursorLedger))
       throw badShape();
   }
-  return parsed;
+  return guardJsonTree(parsed);
 }
 
 export function saveState(statePath, state) {
@@ -916,7 +920,7 @@ export function buildNotification(input) {
       + "non-negative stroops amount; value not echoed");
   const cli = (fn) =>
     `stellar contract invoke --id ${vault} --source <owner-key> --network testnet -- ${fn} --id ${id}`;
-  return {
+  return shadowPollution({
     type: "tollgate.approval",
     event: action, // requested | expiring | expired | approved | rejected
     vault,
@@ -955,7 +959,7 @@ export function buildNotification(input) {
       rejectHint: cli("reject_spend"),
       jsHint: `rejectSpend({ contractId: "${vault}", ownerKeypair, id: ${id} }) from src/vault.js`,
     } : {}),
-  };
+  });
 }
 
 /** Decide what to notify this poll. Pure: events/pending are the
@@ -1115,7 +1119,7 @@ export function planNotifications(input) {
       }));
     }
   }
-  return { notifications, markSeen, seededNow: !seeded };
+  return guardJsonTree({ notifications, markSeen, seededNow: !seeded });
 }
 
 // ---- delivery --------------------------------------------------------
@@ -1220,7 +1224,7 @@ function snapshotGenericPayload(top) {
         const out = new Array(len);
         for (let i = 0; i < len; i++)
           if (i in v) out[i] = walk(v[i], seen, depth + 1);
-        return out;
+        return shadowPollution(out);
       }
       const proto = Object.getPrototypeOf(v);
       const keys = Reflect.ownKeys(v);
@@ -1290,7 +1294,10 @@ export function formatWebhookPayload(notification, format = "json") {
       return snapshotGenericPayload(n);
     const snap = snapshotNotification(n);
     if (snap.vault !== undefined)
-      return assertHandBuiltNotification(snap);
+      // The validated snapshot IS the payload here; pre-shadow
+      // toJSON at this JSON boundary (snapshotObject itself
+      // carries no pre-shadow — lint.js).
+      return shadowPollution(assertHandBuiltNotification(snap));
     // Claiming our type without a vault is an approval shape
     // evading validation (vault flipping undefined->valid at
     // stringify time, or the claim carried on the prototype),
@@ -1313,7 +1320,7 @@ export function formatWebhookPayload(notification, format = "json") {
   const fields = notificationFields(snap);
   const commands = commandLines(snap).join("\n");
   if (format === "slack") {
-    return {
+    return guardJsonTree({
       text: `${snap.message}\n` +
         fields.map(([k, v]) => `${k}: ${v}`).join("\n") +
         (snap.event === "expired"
@@ -1341,10 +1348,10 @@ export function formatWebhookPayload(notification, format = "json") {
           text: { type: "mrkdwn", text: `*Approve / reject:*\n\`\`\`\n${commands}\n\`\`\`` },
         },
       ],
-    };
+    });
   }
   if (format === "discord") {
-    return {
+    return guardJsonTree({
       content: snap.message,
       embeds: [{
         title: snap.event === "requested"
@@ -1361,7 +1368,7 @@ export function formatWebhookPayload(notification, format = "json") {
         ],
         footer: { text: `tollgate.approval · ${snap.event} · via ${snap.source}` },
       }],
-    };
+    });
   }
   throw new Error(`webhook format must be one of ${WEBHOOK_FORMATS.join("|")}, got ${echoArg(format)}`);
 }
@@ -1523,7 +1530,7 @@ export async function deliverWebhook(url, notification, {
           || ok !== (status >= 200 && status < 300))
         throw new Error("malformed webhook response (expected an HTTP " +
           "status 100..599 with a matching ok flag); value not echoed");
-      if (ok) return { attempts: attempt, status, format, eventId };
+      if (ok) return shadowPollution({ attempts: attempt, status, format, eventId });
       // Drain the body (bounded) so the connection can be
       // reused/closed cleanly and Discord's retry_after read.
       const bodyText = await readWebhookBody(res);
@@ -1668,8 +1675,8 @@ async function pollVault(vaultState, {
     pending: pending.length, pendingError,
     notified: delivered, failures: failures.length, seededNow,
   };
-  errLog(JSON.stringify(summary));
-  return { ...summary, notifications, failureDetails: failures, newVaultState };
+  errLog(JSON.stringify(shadowPollution(summary)));
+  return guardJsonTree({ ...summary, notifications, failureDetails: failures, newVaultState });
 }
 
 /** Poll once: fetch approval events + pending queue per vault,
@@ -1826,7 +1833,7 @@ export async function runOnce({
   saveState(statePath, state);
 
   const sum = (k) => perVault.reduce((acc, r) => acc + r[k], 0);
-  return {
+  return guardJsonTree({
     type: "tollgate.notify.summary",
     vault: list[0], vaults: list,
     approvalEvents: sum("approvalEvents"),
@@ -1840,7 +1847,7 @@ export async function runOnce({
     perVault: perVault.map(({ notifications, failureDetails, ...s }) => s),
     vaultFailures: vaultErrors.length,
     vaultErrors,
-  };
+  });
 }
 
 // ---- CLI ---------------------------------------------------------------

@@ -42,7 +42,7 @@ import { fileURLToPath } from "node:url";
 import { fromStroops, explorerTx, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
 import { loadRegistry } from "./dashboard.js";
 import { OWNER_EVENTS } from "./indexer.js";
-import { termSafe, echoArg, checkStrKey, sanitizeErrorText, isNamedError, snapshotArray, snapshotArgv } from "./lint.js";
+import { termSafe, echoArg, checkStrKey, sanitizeErrorText, isNamedError, snapshotArray, snapshotArgv, guardJsonTree } from "./lint.js";
 
 const amountFields = (amount) => amount == null
   ? { amountStroops: null, amount: null }
@@ -574,7 +574,7 @@ function buildAuditReportInner(input) {
 
   rows.sort((a, b) => a.ledger - b.ledger
     || String(a.txHash).localeCompare(String(b.txHash)));
-  return {
+  return guardJsonTree({
     indexedAt, coverage, rows, vaults: vaultSummaries,
     totalsByAsset: Object.fromEntries(Object.entries(totalsByAsset)
       .map(([asset, t]) => [asset, {
@@ -583,7 +583,7 @@ function buildAuditReportInner(input) {
         withdrawnStroops: t.withdrawn.toString(), withdrawn: fromStroops(t.withdrawn),
         spends: t.spends, nativeX402Spends: t.nativeX402Spends,
         denials: t.denials, vaults: t.vaults }])),
-  };
+  });
 }
 
 const CSV_COLUMNS = ["ledger", "at", "vault", "contractId", "asset", "kind",

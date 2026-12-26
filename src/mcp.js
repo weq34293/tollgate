@@ -50,7 +50,7 @@ import { VaultClient, rpcUrlFromEnv } from "./vault.js";
 import { simulate } from "./simulate.js";
 import { recommendPolicy } from "./recommend.js";
 import { guardNoArgs } from "./no-args.js";
-import { lintPolicy, sanitizeErrorText, checkStrKey, jsonSafeValue, echoArg, shadowPollution } from "./lint.js";
+import { lintPolicy, sanitizeErrorText, checkStrKey, jsonSafeValue, echoArg, shadowPollution, guardJsonTree } from "./lint.js";
 import { diffPolicies } from "./diff.js";
 import { validateIntentPolicy } from "./intent.js";
 
@@ -464,11 +464,11 @@ export const TOOLS = [
 // Data-descriptor walk only; honest results byte-identical.
 const text = (obj, isError = false) => {
   const safe = jsonSafeValue(obj);
-  return {
+  return guardJsonTree({
     content: [{ type: "text", text: JSON.stringify(safe, null, 2) }],
     structuredContent: safe,
     ...(isError ? { isError: true } : {}),
-  };
+  });
 };
 
 // Generic failures (bad args, missing config, network) carry NO
@@ -479,7 +479,7 @@ const text = (obj, isError = false) => {
 // carries the same {error} JSON. Typed denials and lint/diff
 // ok:false results DO conform to their schemas, so they keep
 // structuredContent (see result() and the lint/diff branches).
-const errorText = (message) => ({
+const errorText = (message) => guardJsonTree({
   content: [{ type: "text",
     text: JSON.stringify(jsonSafeValue({ error: message }), null, 2) }],
   isError: true,
@@ -684,7 +684,7 @@ function snapshotArgs(value, depth = 0, seen = new WeakSet(),
       for (let i = 0; i < value.length; i++)
         if (i in value)
           out[i] = snapshotArgs(value[i], depth + 1, seen, budget);
-      return out;
+      return shadowPollution(out);
     }
     const keys = Object.keys(value);
     if ((budget.left -= keys.length) < 0)
@@ -775,7 +775,7 @@ const isPlainObject = (v) =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 const isValidId = (id) => typeof id === "string" || typeof id === "number";
 const rpcError = (id, code, message) =>
-  ({ jsonrpc: "2.0", id, error: { code, message } });
+  guardJsonTree({ jsonrpc: "2.0", id, error: { code, message } });
 
 /** One JSON-RPC message -> response object, or null for notifications.
  *  A batch array -> array of responses (notifications omitted), or
@@ -788,7 +788,7 @@ export async function handleMessage(msg, deps = {}) {
       const res = await handleMessage(item, deps);
       if (res) replies.push(res);
     }
-    return replies.length ? replies : null;
+    return replies.length ? shadowPollution(replies) : null;
   }
   // Envelope fields read once (2026-12-26 probe): params.name
   // flipped check_spend -> spend between the known-tool check
@@ -804,21 +804,22 @@ export async function handleMessage(msg, deps = {}) {
   // notification-shaped tools/call must not move money silently.
   if (msgId === undefined) return null;
   if (!isValidId(msgId)) return rpcError(null, -32600, "invalid request");
-  const reply = (result) => ({ jsonrpc: "2.0", id: msgId, result });
+  const reply = (result) =>
+    shadowPollution({ jsonrpc: "2.0", id: msgId, result });
   switch (msgMethod) {
     case "initialize": {
       const requested = msgParams?.protocolVersion;
-      return reply({
+      return reply(guardJsonTree({
         protocolVersion: SUPPORTED_PROTOCOL_VERSIONS.includes(requested)
           ? requested : SUPPORTED_PROTOCOL_VERSIONS[0],
         capabilities: { tools: {} },
         serverInfo: { name: "tollgate", version: "1.0.0" },
-      });
+      }));
     }
     case "ping":
-      return reply({});
+      return reply(shadowPollution({}));
     case "tools/list":
-      return reply({ tools: TOOLS });
+      return reply(shadowPollution({ tools: TOOLS }));
     case "tools/call": {
       // Structural problems are protocol errors (-32602); domain
       // problems inside a well-formed call stay isError results.

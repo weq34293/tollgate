@@ -17,7 +17,7 @@
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { buildNativeX402AuthEntry } from "./x402-auth.js";
 import { checkIntent, validateIntentPolicy } from "./intent.js";
-import { checkStrKey, echoArg, sanitizeErrorText, isNamedError, errorMessageOf, snapshotObject, isRealmObjectPrototype } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, isNamedError, errorMessageOf, snapshotObject, isRealmObjectPrototype, shadowPollution, guardJsonTree } from "./lint.js";
 import { standaloneOpts, kindArg, keypairArg, seedShaped }
   from "./opts.js";
 
@@ -319,8 +319,8 @@ export function buildFacilitatorPayment(opts, ...rest) {
     accepted: paymentRequirements,
     payload: { transaction: tx.toXDR() },
   };
-  return { paymentPayload, paymentRequirements,
-    signatureExpirationLedger };
+  return guardJsonTree({ paymentPayload, paymentRequirements,
+    signatureExpirationLedger });
 }
 
 const LOOPBACK_HOST = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
@@ -540,7 +540,11 @@ export async function facilitatorPost(opts, ...rest) {
                 || typeof d.value === "symbol"
               ? null : snapshot(d.value, seen, depth + 1);
           }
-          return out;
+          // Arrays pre-shadow toJSON like the null-prototype
+          // objects: a polluted Object.prototype.toJSON ran on
+          // request arrays and rewrote the sent shape
+          // (2026-12-26 probe).
+          return shadowPollution(out);
         }
         const keys = Reflect.ownKeys(v);
         spend(keys.length);
@@ -746,20 +750,24 @@ export async function facilitatorPost(opts, ...rest) {
       // A deeply nested facilitator body must not RangeError the
       // scrub unnamed; past the cap nothing is handed back.
       if (depth >= 100) return "(value nested too deep; not echoed)";
-      if (Array.isArray(v)) return v.map((x) => scrub(x, depth + 1));
+      if (Array.isArray(v))
+        return shadowPollution(v.map((x) => scrub(x, depth + 1)));
       if (v && typeof v === "object") {
         const out = {};
         for (const [k, val] of Object.entries(v))
           Object.defineProperty(out, scrubKey(k),
             { value: scrub(val, depth + 1), enumerable: true,
               writable: true, configurable: true });
-        return out;
+        // Pre-shadowed toJSON: the caller stringifies the
+        // returned body later; pollution landing in between
+        // must not hijack it (2026-12-26 probe).
+        return shadowPollution(out);
       }
       return v;
     };
     parsed = scrub(parsed);
   }
-  return { status, body: parsed };
+  return shadowPollution({ status, body: parsed });
 }
 
 /**
@@ -814,12 +822,12 @@ export function facilitatorSettleVerdict(resp, ...rest) {
         && body.transaction.length > 0
         && !CONTROL.test(body.transaction)
         && !SEED_SHAPE.test(body.transaction)) {
-      return { outcome: "settled", transaction: body.transaction };
+      return shadowPollution({ outcome: "settled", transaction: body.transaction });
     }
     if (httpOk && body?.success === false)
-      return { outcome: "refused" };
+      return shadowPollution({ outcome: "refused" });
   } catch { /* untrusted response: fail closed below */ }
-  return { outcome: "unknown" };
+  return shadowPollution({ outcome: "unknown" });
 }
 
 /**
@@ -964,11 +972,11 @@ export async function payViaFacilitator(opts, ...rest) {
     }
     // Malformed check result: fail closed with a typed denial rather
     // than crashing on r.ok or returning denied:undefined.
-    return {
+    return shadowPollution({
       code: "POLICY_CHECK_MALFORMED",
       message: "policy check returned a malformed result; refusing to pay",
       fix: "make check() return {ok:true} or {ok:false, denied:{code,message,fix}} (VaultClient.checkSpend does)",
-    };
+    });
   };
   const reasonOf = (...candidates) => {
     for (const c of candidates) {
@@ -1004,13 +1012,13 @@ export async function payViaFacilitator(opts, ...rest) {
       intent: declared,
     }));
     if (!verdict.ok) {
-      return { ok: false, stage: "intent", denied: verdict.denied };
+      return shadowPollution({ ok: false, stage: "intent", denied: verdict.denied });
     }
   }
 
   if (check) {
     const denied = await gate();
-    if (denied) return { ok: false, stage: "preflight", denied };
+    if (denied) return shadowPollution({ ok: false, stage: "preflight", denied });
   }
   const { paymentPayload, paymentRequirements, signatureExpirationLedger } =
     buildFacilitatorPayment(payment);
@@ -1027,24 +1035,24 @@ export async function payViaFacilitator(opts, ...rest) {
 
   const verify = await post("/verify");
   if (!facilitatorVerifyAccepted(verify)) {
-    return {
+    return shadowPollution({
       ok: false,
       stage: "verify",
       reason:
         reasonOf(verify.body?.invalidReason, verify.body?.error) ??
         `HTTP ${verify.status}`,
       verify,
-    };
+    });
   }
   if (check) {
     const denied = await gate();
-    if (denied) return { ok: false, stage: "pre-settle", denied, verify };
+    if (denied) return shadowPollution({ ok: false, stage: "pre-settle", denied, verify });
   }
   let settle;
   try {
     settle = await post("/settle");
   } catch (err) {
-    return {
+    return shadowPollution({
       ok: false,
       stage: "settle",
       outcomeUnknown: true,
@@ -1052,30 +1060,30 @@ export async function payViaFacilitator(opts, ...rest) {
         `settle outcome unknown (${reasonOf(errorMessageOf(err)) ?? "transport error"}): ` +
         "the payment may have landed — reconcile before retrying, a blind retry can double-pay",
       verify,
-    };
+    });
   }
   const body = settle.body;
   const verdict = facilitatorSettleVerdict(settle);
   if (verdict.outcome === "settled") {
-    return {
+    return shadowPollution({
       ok: true,
       stage: "settled",
       transaction: verdict.transaction,
       signatureExpirationLedger,
       verify,
       settle,
-    };
+    });
   }
   if (verdict.outcome === "refused") {
-    return {
+    return shadowPollution({
       ok: false,
       stage: "settle",
       reason: reasonOf(body.errorReason, body.error) ?? `HTTP ${settle.status}`,
       verify,
       settle,
-    };
+    });
   }
-  return {
+  return shadowPollution({
     ok: false,
     stage: "settle",
     outcomeUnknown: true,
@@ -1085,5 +1093,5 @@ export async function payViaFacilitator(opts, ...rest) {
       "the payment may have landed — reconcile before retrying, a blind retry can double-pay",
     verify,
     settle,
-  };
+  });
 }
