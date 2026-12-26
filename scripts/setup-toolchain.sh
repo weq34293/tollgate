@@ -10,6 +10,17 @@ set -euo pipefail
 # fetches pin https end-to-end (--proto-redir stops a redirect
 # downgrading to plaintext; the stellar installer curl previously
 # followed redirects with no proto/TLS floor at all).
+# Checksum/commit pin evaluated 2026-12-27, deliberately not pinned:
+# neither upstream publishes a stable verification value for the script
+# itself -- sh.rustup.rs downloads rustup-init without checking its
+# adjacent .sha256 (same-origin, and RUSTUP_VERSION pinning would freeze
+# an aging installer), and stellar-cli install.sh (main branch) has no
+# checksum/signature at all and itself fetches the *latest* release
+# tarball unverified, so pinning its commit would go stale without
+# verifying the binary that matters. Hardcoding per-arch hashes here
+# would be a brittle, expiring pin; https-locked complete-download-
+# then-execute (below) is the current floor. Revisit if upstream ships
+# signed/checksummed installer releases.
 fetch_installer() { # $1=url; echoes temp file path
   local tmp
   tmp=$(mktemp) || return 1

@@ -734,6 +734,11 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const text = args.format === "csv"
     ? reportToCsv(report) : JSON.stringify(report, null, 2) + "\n";
   if (args.out) {
+    // Deliberately a raw write (2026-12-27 classification): --out is an
+    // explicit one-shot operator-chosen destination, shell `>` caliber
+    // (--out /dev/stdout must keep working), unlike the fixed in-repo
+    // evidence paths that go through src/safe-write.js. The operator
+    // naming the path is the trust decision.
     writeFileSync(args.out, text);
     console.error(`wrote ${report.rows.length} rows to ${echoArg(args.out)}`);
   } else process.stdout.write(text);

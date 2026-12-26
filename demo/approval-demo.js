@@ -9,12 +9,13 @@
 // demo/vaults.json so the dashboard shows the approval trail.
 // Secrets via env only: TOLLGATE_OWNER_SECRET / TOLLGATE_AGENT_SECRET,
 // plus TOLLGATE_CONTRACT / TOLLGATE_MERCHANT / TOLLGATE_TOKEN.
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { VaultClient, approveSpend, rejectSpend, getPending, rpcFromEnv, explorerContract, submitAndConfirmTx } from "../src/vault.js";
 import { guardNoArgs } from "../src/no-args.js";
 import { guardJsonTree } from "../src/lint.js";
 import { demoSimAssemble } from "../src/demo-sim.js";
+import { assertWriteTargetNoFollow, writeFileNoFollow } from "../src/safe-write.js";
 import { assertEnvPresent, needSecret, parseDemoJson, validateFleetRegistry, validateVaultDeployment } from "../src/demo-env.js";
 
 guardNoArgs("usage: node demo/approval-demo.js  (no arguments; env: TOLLGATE_CONTRACT/MERCHANT/TOKEN/OWNER_SECRET/AGENT_SECRET, optional TOLLGATE_RPC_URL own RPC provider — running it spends testnet funds and rewrites demo evidence JSON)");
@@ -42,6 +43,13 @@ validateVaultDeployment({ contractId, merchant, token },
   "approval demo env (TOLLGATE_CONTRACT/TOLLGATE_MERCHANT/TOLLGATE_TOKEN)",
   { require: ["contractId", "merchant", "token"] });
 const registryPath = new URL("./vaults.json", import.meta.url);
+// Evidence/registry writes happen after the spends land, so preflight
+// the fixed targets now: a symlinked evidence file or demo/ dir (a
+// malicious checkout redirecting the write, e.g. to ~/.bashrc) refuses
+// named before any secret is read or money moves.
+for (const f of ["approval-deployment.json", "vault-deployment.json", "vaults.json"])
+  assertWriteTargetNoFollow(new URL(`./${f}`, import.meta.url), `demo/${f}`,
+    { parentMustNotBeSymlink: true });
 const registry = validateFleetRegistry(parseDemoJson(
   readFileSync(registryPath, "utf8"), "demo/vaults.json"))
   .filter((v) => v.name !== "approval-agent");
@@ -139,16 +147,19 @@ const afterReject = await getPending({ contractId, sourceAccount: owner.publicKe
 must("queue empty after rejection", afterReject.length === 0);
 
 evidence.deployedAt = new Date().toISOString();
-writeFileSync(new URL("./approval-deployment.json", import.meta.url),
-  JSON.stringify(guardJsonTree(evidence), null, 2) + "\n");
-writeFileSync(new URL("./vault-deployment.json", import.meta.url), JSON.stringify(guardJsonTree({
+writeFileNoFollow(new URL("./approval-deployment.json", import.meta.url),
+  JSON.stringify(guardJsonTree(evidence), null, 2) + "\n",
+  "demo/approval-deployment.json", { parentMustNotBeSymlink: true });
+writeFileNoFollow(new URL("./vault-deployment.json", import.meta.url), JSON.stringify(guardJsonTree({
   network: "testnet", contractId, token,
   owner: owner.publicKey(), agent: agent.publicKey(), merchant,
   policy: { ...evidence.policy, merchantCapStroops: 0 },
   explorer: evidence.explorer, deployedAt: evidence.deployedAt,
-}), null, 2) + "\n");
+}), null, 2) + "\n", "demo/vault-deployment.json",
+  { parentMustNotBeSymlink: true });
 // Register for the dashboard/indexer (replace any prior approval
 // vault; registry was read + validated before any spend, above).
 registry.push({ name: "approval-agent", contractId, agent: agent.publicKey(), asset: "XLM", merchant });
-writeFileSync(registryPath, JSON.stringify(guardJsonTree(registry), null, 2) + "\n");
+writeFileNoFollow(registryPath, JSON.stringify(guardJsonTree(registry), null, 2) + "\n",
+  "demo/vaults.json", { parentMustNotBeSymlink: true });
 console.log("wrote demo/approval-deployment.json, demo/vault-deployment.json, demo/vaults.json");

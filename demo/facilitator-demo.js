@@ -28,13 +28,14 @@
 //
 // Evidence (ids, responses, tx hashes — no secrets) is appended to
 // demo/facilitator-evidence.json after every step.
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { rpcFromEnv, explorerTx, fromStroops } from "../src/vault.js";
 import {
   buildFacilitatorPayment, facilitatorPost,
   facilitatorVerifyAccepted, facilitatorSettleVerdict,
 } from "../src/facilitator.js";
 import { guardNoArgs } from "../src/no-args.js";
+import { appendFileNoFollow, assertWriteTargetNoFollow, writeFileNoFollow } from "../src/safe-write.js";
 import { sanitizeErrorText, guardJsonTree } from "../src/lint.js";
 import {
   envBigInt, envInt, needEnv, needSecret,
@@ -67,6 +68,14 @@ const evidence = existsSync(evidenceUrl)
       readFileSync(evidenceUrl, "utf8"), "demo/facilitator-evidence.json"),
       deployment)
   : { network: "testnet", vault: deployment.contractId, attempts: [] };
+// Preflight the fixed evidence target (and the operator-set checkpoint
+// log, if any) before the secret is read: a symlinked evidence file or
+// demo/ dir refuses named up front instead of collecting the payment
+// first and corrupting the link target after (see src/safe-write.js).
+assertWriteTargetNoFollow(evidenceUrl, "demo/facilitator-evidence.json",
+  { parentMustNotBeSymlink: true });
+if (process.env.CHECKPOINT_LOG)
+  assertWriteTargetNoFollow(process.env.CHECKPOINT_LOG, "CHECKPOINT_LOG");
 const agentKeypair = needSecret("TOLLGATE_AGENT_SECRET", process.env,
   "see header of demo/facilitator-demo.js");
 if (agentKeypair.publicKey() !== deployment.agent) {
@@ -79,13 +88,18 @@ const apiKey = process.env.FACILITATOR_API_KEY || undefined;
 // Guard the whole evidence tree at write time: nested
 // attempt/step/policy literals are plain nodes toJSON
 // pollution would hijack in the evidence file (2026-12-27).
-const save = () => writeFileSync(evidenceUrl, JSON.stringify(guardJsonTree(evidence), null, 2) + "\n");
+const save = () => writeFileNoFollow(evidenceUrl,
+  JSON.stringify(guardJsonTree(evidence), null, 2) + "\n",
+  "demo/facilitator-evidence.json", { parentMustNotBeSymlink: true });
 // Optional append-only checkpoint log (CHECKPOINT_LOG=/path): intent is
 // appended BEFORE each request and the raw response right after it
 // returns, so a client-process death cannot lose a facilitator answer.
 const checkpoint = (line) => {
   if (process.env.CHECKPOINT_LOG) {
-    appendFileSync(process.env.CHECKPOINT_LOG, `- ${new Date().toISOString()} ${line}\n`);
+    // No-follow append: checkpoint lines must never land in a
+    // symlinked target (e.g. a shell rc) via a planted link.
+    appendFileNoFollow(process.env.CHECKPOINT_LOG,
+      `- ${new Date().toISOString()} ${line}\n`, "CHECKPOINT_LOG");
   }
 };
 

@@ -26,13 +26,13 @@
 // never written to disk; evidence (ids + tx hashes only) is written
 // incrementally to demo/native-x402-deployment.json so a mid-run
 // failure cannot lose hashes already on-chain.
-import { writeFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { rpcFromEnv, DENY_REASONS, fromStroops, explorerTx, explorerContract, submitAndConfirmTx, decodeSimAmount, decodeWindowState } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { extractContractErrorCode } from "../src/indexer.js";
 import { demoSimAssemble, demoSimResultNative, demoSimDenialOrOk } from "../src/demo-sim.js";
 import { guardNoArgs } from "../src/no-args.js";
+import { writeFileNoFollow } from "../src/safe-write.js";
 import { guardJsonTree } from "../src/lint.js";
 import { assertEnvPresent, needSecret } from "../src/demo-env.js";
 
@@ -82,7 +82,11 @@ const evidenceUrl = new URL("./native-x402-deployment.json", import.meta.url);
 // Guard the whole evidence tree at write time: nested
 // attempt/step/policy literals are plain nodes toJSON
 // pollution would hijack in the evidence file (2026-12-27).
-const save = () => writeFileSync(evidenceUrl, JSON.stringify(guardJsonTree(evidence), null, 2) + "\n");
+// No-follow write: a symlinked evidence file/demo dir refuses named
+// at this first save, before any spend (see src/safe-write.js).
+const save = () => writeFileNoFollow(evidenceUrl,
+  JSON.stringify(guardJsonTree(evidence), null, 2) + "\n",
+  "demo/native-x402-deployment.json", { parentMustNotBeSymlink: true });
 save();
 
 const addr = (a) => StellarSdk.Address.fromString(a).toScVal();

@@ -23,13 +23,14 @@
 //   AMOUNT_STROOPS            default 5000000 (0.5 XLM)
 //   TIMEOUT_MS                default 120000
 //   MAX_TIMEOUT_SECONDS       default 600
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { rpcFromEnv, DENY_REASONS, fromStroops, explorerTx, explorerContract, submitAndConfirmTx, decodeSimAmount, decodePolicyState, decodeWindowState, decodeAllowlist } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { buildFacilitatorPayment, facilitatorPost, facilitatorVerifyAccepted, facilitatorSettleVerdict } from "../src/facilitator.js";
 import { demoSimAssemble, demoSimResultNative, demoSimDenialOrOk } from "../src/demo-sim.js";
 import { guardNoArgs } from "../src/no-args.js";
+import { writeFileNoFollow } from "../src/safe-write.js";
 import { sanitizeErrorText, guardJsonTree } from "../src/lint.js";
 import { envBigInt, envInt, needSecret, parseDemoJson, validateFleetRegistry, validateVaultDeployment } from "../src/demo-env.js";
 
@@ -89,7 +90,11 @@ const evidenceUrl = new URL("./fleet-native-evidence.json", import.meta.url);
 // Guard the whole evidence tree at write time: nested
 // attempt/step/policy literals are plain nodes toJSON
 // pollution would hijack in the evidence file (2026-12-27).
-const save = () => writeFileSync(evidenceUrl, JSON.stringify(guardJsonTree(evidence), null, 2) + "\n");
+// No-follow write: a symlinked evidence file/demo dir refuses named
+// at this first save, before any spend (see src/safe-write.js).
+const save = () => writeFileNoFollow(evidenceUrl,
+  JSON.stringify(guardJsonTree(evidence), null, 2) + "\n",
+  "demo/fleet-native-evidence.json", { parentMustNotBeSymlink: true });
 save();
 
 const addr = (a) => StellarSdk.Address.fromString(a).toScVal();

@@ -60,13 +60,14 @@
 //     --webhook C…=https://hooks.slack.com/…  # dedicated webhook per vault
 //     --webhook https://example.test/hook     # global fallback for the rest
 import { types } from "node:util";
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
+import { readFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { fetchVaultEvents } from "./indexer.js";
 import { getPending, fromStroops, rpcFromEnv } from "./vault.js";
 import { parseDemoJson, validateVaultDeployment } from "./demo-env.js";
+import { writeNewFileNoFollow } from "./safe-write.js";
 import { checkStrKey, echoArg, sanitizeErrorText,
   snapshotObject, snapshotArray, snapshotArgv, fieldValue,
   shadowPollution, guardJsonTree, guardFrozenTree } from "./lint.js";
@@ -891,7 +892,13 @@ export function saveState(statePath, state) {
   }
   mkdirSync(dirname(statePath), { recursive: true });
   const tmp = `${statePath}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n");
+  // The tmp name is predictable: a pre-planted symlink there must never
+  // be written through (it would overwrite the link target with state
+  // JSON, and the rename would leave statePath itself a symlink to the
+  // victim). O_EXCL create-new; stale/planted tmp is unlinked, not
+  // followed (see src/safe-write.js).
+  writeNewFileNoFollow(tmp, JSON.stringify(state, null, 2) + "\n",
+    "notify state tmp");
   renameSync(tmp, statePath); // atomic: a crash never half-writes state
 }
 
