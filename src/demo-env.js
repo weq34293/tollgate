@@ -22,7 +22,8 @@
 import { readFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { checkStrKey, echoArg, sanitizeErrorText, termSafe,
-  errorMessageOf, showValue } from "./lint.js";
+  errorMessageOf, showValue, guardJsonTree, shadowPollution }
+  from "./lint.js";
 
 const I128_MAX = 2n ** 127n - 1n;
 // Node timers overflow above 2^31-1 ms (warning + clamped to 1 ms),
@@ -147,7 +148,9 @@ const got = showValue;
 
 export function parseDemoJson(text, label) {
   try {
-    return JSON.parse(text);
+    // Direct-return guard (2026-12-27 probe): the parsed tree
+    // is fresh JSON data; readOptionalDemoJson rides this.
+    return guardJsonTree(JSON.parse(text));
   } catch {
     // No V8 detail: its excerpt echoes the file's first bytes (a
     // seed prefix rode it), as mcp intent policy already learned.
@@ -376,7 +379,9 @@ export function fleetNativeSettleStep(fev) {
 // absent file may SKIP.
 export function facilitatorSettleAttempts(fev, vaultId) {
   const attempts = Array.isArray(fev?.attempts) ? fev.attempts : [];
-  return attempts.filter((a) =>
+  // Array shadow (2026-12-27 probe); elements stay caller
+  // identity, as fleetNativeSettleStep's step does.
+  return shadowPollution(attempts.filter((a) =>
     a && typeof a === "object" && !Array.isArray(a)
     && a.payer === vaultId
     && a.settle?.body?.success === true
@@ -386,7 +391,7 @@ export function facilitatorSettleAttempts(fev, vaultId) {
       || a.settle.body.payer === vaultId)
     && (a.settle.status === undefined
       || (Number.isInteger(a.settle.status)
-        && a.settle.status >= 200 && a.settle.status < 300)));
+        && a.settle.status >= 200 && a.settle.status < 300))));
 }
 
 // Native x402 steps selection (2026-12-23 probe): verify-live
@@ -425,7 +430,10 @@ export function nativeX402EvidenceSteps(ev) {
     if (boundTx) txSteps.push(s);
     else if (!simOnly) unbound.push(s);
   }
-  return { txSteps, unbound };
+  // Wrapper/array shadows (2026-12-27 probe); step elements
+  // stay caller identity.
+  return shadowPollution({ txSteps: shadowPollution(txSteps),
+    unbound: shadowPollution(unbound) });
 }
 
 // force-denials plan (2026-12-22 probe): entries without merchant,
@@ -445,11 +453,14 @@ export function forceDenialPlan(fleet, attemptsFor) {
       problems.push(`${sanitizeErrorText(termSafe(entry.name))} has no merchant in demo/vaults.json, so its denied spends cannot be planned`);
       continue;
     }
-    planned.push({ entry, attempts: attemptsFor(entry.merchant)[entry.name] });
+    // Element shadow (2026-12-27 probe); entry/attempts stay
+    // caller identity.
+    planned.push(shadowPollution(
+      { entry, attempts: attemptsFor(entry.merchant)[entry.name] }));
   }
   if (problems.length)
     throw new Error(`demo/vaults.json is not usable for force-denials: ${problems.join("; ")}; fix or regenerate it before running the demo (nothing was submitted)`);
   if (!planned.length)
     throw new Error(`no fleet entries to force denials for in demo/vaults.json (expected at least one of ${known.join(", ")} with a merchant); refusing to exit green having submitted nothing`);
-  return planned;
+  return shadowPollution(planned);
 }

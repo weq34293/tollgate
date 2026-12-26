@@ -31,7 +31,7 @@ import {
 } from "./ttl.js";
 import { assertVaultIds, parseVaultList } from "./notify.js";
 import { rpcFromEnv } from "./vault.js";
-import { checkStrKey, echoArg, sanitizeErrorText, snapshotArray, snapshotArgv } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, snapshotArray, snapshotArgv, guardJsonTree, shadowPollution } from "./lint.js";
 
 export const HELP = `Tollgate TTL keeper — extend/restore vault storage TTLs before archival.
 
@@ -138,7 +138,10 @@ export function parseArgs(argv, env = {}) {
   // config: a junk env id refuses even beside a good --vault.
   assertVaultIds(opts.vaults, "--vault / TOLLGATE_VAULT entry");
   validateTtlParams(opts);
-  return opts;
+  // Direct-return guard (2026-12-27 probe): the opts wrapper
+  // stringified through a polluted Object.prototype.toJSON
+  // (the vaults array was already guarded by parseVaultList).
+  return guardJsonTree(opts);
 }
 
 // Fleet registry got-value echo (2026-12-26 probe): entries come
@@ -192,7 +195,8 @@ export function fleetVaults(
         (contractId ? ` (got ${shownEntryValue(contractId)})` : " (missing)"));
     return contractId;
   });
-  return [...new Set(ids)];
+  // Direct-return guard (2026-12-27 probe).
+  return shadowPollution([...new Set(ids)]);
 }
 
 /** One keeper pass over every vault; per-vault failures are isolated
@@ -252,17 +256,25 @@ export async function runKeeper({
         throw new Error("malformed ttl report from " +
           `${check ? "check" : "maintain"} (expected a boolean healthy)`);
       const { healthy: _reportHealthy, ...rest } = json;
-      const line = { type: "tollgate.ttl",
-        mode: check ? "check" : "maintain", healthy, ...rest };
+      // The spread drops ttlReportJson's toJSON shadow: under
+      // pre-existing pollution the cron log line itself was the
+      // polluted shape (2026-12-27 probe). Shadow the line and
+      // the result wrappers; report stays injected identity.
+      const line = shadowPollution({ type: "tollgate.ttl",
+        mode: check ? "check" : "maintain", healthy, ...rest });
       log(JSON.stringify(line));
-      results.push({ contractId, healthy, report });
+      results.push(shadowPollution({ contractId, healthy, report }));
     } catch (e) {
       const error = sanitizeErrorText(e);
-      log(JSON.stringify({ type: "tollgate.ttl.error", contractId, error }));
-      results.push({ contractId, healthy: false, error });
+      log(JSON.stringify(shadowPollution(
+        { type: "tollgate.ttl.error", contractId, error })));
+      results.push(shadowPollution(
+        { contractId, healthy: false, error }));
     }
   }
-  return { healthy: results.every((r) => r.healthy), results };
+  return shadowPollution(
+    { healthy: results.every((r) => r.healthy),
+      results: shadowPollution(results) });
 }
 
 export async function main(argv = process.argv.slice(2), env = process.env) {
@@ -283,7 +295,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   main().then(
     (code) => { process.exitCode = code; },
     (e) => {
-      console.error(JSON.stringify({ type: "tollgate.ttl.fatal", error: sanitizeErrorText(e) }));
+      console.error(JSON.stringify(shadowPollution(
+        { type: "tollgate.ttl.fatal", error: sanitizeErrorText(e) })));
       process.exitCode = 1;
     },
   );

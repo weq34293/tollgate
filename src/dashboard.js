@@ -26,7 +26,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { indexFleet } from "./indexer.js";
 import { fromStroops, explorerTx, explorerContract, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
-import { lintPolicy, fmtStroops, checkStrKey, echoArg, sanitizeErrorText, isNamedError, jsonSafeValue, snapshotArray, snapshotArgv, snapshotObject, guardJsonTree } from "./lint.js";
+import { lintPolicy, fmtStroops, checkStrKey, echoArg, sanitizeErrorText, isNamedError, jsonSafeValue, snapshotArray, snapshotArgv, snapshotObject, guardJsonTree, shadowPollution } from "./lint.js";
 import { diffPolicies, ceilingRatioText } from "./diff.js";
 // Identity echo that preserves a muxed (M…) address: echoArg's seed
 // shape matches inside the 69-char muxed form and would hide the
@@ -86,7 +86,7 @@ export function parseDashboardArgs(argv, env = {}) {
   // Bounded snapshot first (2026-12-26 spread probe).
   argv = snapshotArgv(argv, "parseDashboardArgs argument argv");
   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h"))
-    return { registryPath: null, help: true };
+    return shadowPollution({ registryPath: null, help: true });
   let registryPath = env.TOLLGATE_REGISTRY?.trim() || null;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -99,7 +99,8 @@ export function parseDashboardArgs(argv, env = {}) {
       throw new Error(`unknown argument: ${echoArg(a)}\n${DASHBOARD_USAGE}`);
     }
   }
-  return { registryPath, help: false };
+  // Direct-return guard (2026-12-27 probe).
+  return shadowPollution({ registryPath, help: false });
 }
 
 /** Load + validate a fleet registry. Explicit path: must exist and
@@ -142,7 +143,9 @@ export function loadRegistry(registryPath, {
     throw new Error(`registry ${shown} names no vaults (empty array)`);
   const seen = new Set();
   const seenNames = new Set();
-  return parsed.map((entry, i) => {
+  // Direct-return guard (2026-12-27 probe): the registry tree
+  // is JSON.parse output plus our spread — guard every node.
+  return guardJsonTree(parsed.map((entry, i) => {
     const where = `registry entry ${i + 1} in ${shown}`;
     if (!entry || typeof entry !== "object" || Array.isArray(entry))
       throw new Error(`${where} must be an object {contractId, agent, name?, asset?}`);
@@ -187,7 +190,7 @@ export function loadRegistry(registryPath, {
       name,
       asset: entry.asset?.trim() ?? "unknown",
     };
-  });
+  }));
 }
 // A full index scan takes ~1 minute against the public RPC's
 // getEvents limits (src/indexer.js), so cache for 5 minutes — the
@@ -232,7 +235,9 @@ export function createFleetCache({ load, ttlMs = 300_000,
     }
     return inflight ?? startRefresh();
   }
-  return { fleet };
+  // Wrapper shadow (2026-12-27 probe); fleet() data stays the
+  // injected loader's identity.
+  return shadowPollution({ fleet });
 }
 
 /**
@@ -893,18 +898,21 @@ ${findings}
  *  and no-referrer keeps preview URLs (proposed policy) from
  *  leaking to the explorer links. */
 export function dashboardHeaders() {
-  return {
+  // Direct-return guard (2026-12-27 probe).
+  return shadowPollution({
     "x-content-type-options": "nosniff",
     "content-security-policy":
       "default-src 'none'; style-src 'unsafe-inline'; " +
       "form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
     "cache-control": "no-store",
     "referrer-policy": "no-referrer",
-  };
+  });
 }
-const respond = (status, contentType, body) => ({ status,
-  contentType: `${contentType}; charset=utf-8`,
-  headers: dashboardHeaders(), body });
+// Wrapper shadow (2026-12-27 probe): headers/body bytes were
+// already guarded, the response wrapper was not.
+const respond = (status, contentType, body) => shadowPollution(
+  { status, contentType: `${contentType}; charset=utf-8`,
+    headers: dashboardHeaders(), body });
 // The JSON twin of the hardened HTML page (2026-12-26 probe):
 // bare JSON.stringify over direct-feed fleet/preview data ran
 // evil toJSON/getters, echoed seed/credentialed-URL fields whole
@@ -918,8 +926,8 @@ const json = (status, value) => {
       JSON.stringify(jsonSafeValue(value), null, 2));
   } catch (e) {
     return respond(500, "application/json", JSON.stringify(
-      { error: `response could not be serialized ` +
-          `(${sanitizeErrorText(e)})` }, null, 2));
+      shadowPollution({ error: `response could not be serialized ` +
+          `(${sanitizeErrorText(e)})` }), null, 2));
   }
 };
 
@@ -998,7 +1006,8 @@ export function listenConfig(env = process.env) {
   const raw = env.PORT ?? "4020";
   if (!/^\d+$/.test(String(raw)) || Number(raw) < 1 || Number(raw) > 65535)
     throw new Error(`PORT must be an integer in [1, 65535], got ${echoArg(raw)}`);
-  return { host: host.trim(), port: Number(raw) };
+  // Direct-return guard (2026-12-27 probe).
+  return shadowPollution({ host: host.trim(), port: Number(raw) });
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

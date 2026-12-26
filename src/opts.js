@@ -4,7 +4,7 @@
 // second, drifting copy of the unknown-key / extra-argument /
 // throwing-getter discipline. Internal module: not part of the
 // curated package API.
-import { checkStrKey, echoArg, fieldValue } from "./lint.js";
+import { checkStrKey, echoArg, fieldValue, shadowPollution } from "./lint.js";
 
 /** Standalone exported-function opts discipline (2026-12-25
  *  probe): rotateAgent/setMerchantCap/getMerchantCap/
@@ -78,7 +78,9 @@ export function standaloneOpts(name, opts, fields, rest, identity = null,
         `${name} argument ${k} must be readable; value not echoed`);
     }
   }
-  return snap;
+  // Snapshot shadow (2026-12-27 probe): the wrapper is ours,
+  // the field values stay caller identity.
+  return shadowPollution(snap);
 }
 
 /** Kind-checked StrKey field (contractId/vaultId/tokenId are

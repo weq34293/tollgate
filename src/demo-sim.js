@@ -25,7 +25,7 @@ import {
   isSimError, assertSimSuccess, assertSimRetval, simResultNative,
   extractContractErrorCode,
 } from "./vault.js";
-import { sanitizeErrorText } from "./lint.js";
+import { sanitizeErrorText, shadowPollution } from "./lint.js";
 
 export { isSimError as demoSimIsError,
   assertSimSuccess as demoSimAssertSuccess };
@@ -84,7 +84,8 @@ export function demoSimResultNative(sim) {
 export function demoSimDenialOrOk(sim, contractId) {
   if (!isSimError(sim)) {
     assertSimRetval(assertSimSuccess(sim));
-    return { ok: true };
+    // Direct-return guard (2026-12-27 probe), both branches.
+    return shadowPollution({ ok: true });
   }
   let events;
   try { events = sim.events ?? sim.diagnosticEvents; }
@@ -103,6 +104,6 @@ export function demoSimDenialOrOk(sim, contractId) {
       break;
     }
   }
-  return { ok: false, errorCode,
-    error: text === undefined ? "unknown error" : sanitizeErrorText(text) };
+  return shadowPollution({ ok: false, errorCode,
+    error: text === undefined ? "unknown error" : sanitizeErrorText(text) });
 }
