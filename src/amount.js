@@ -30,14 +30,26 @@ const MAX_AMOUNT_DIGITS = 128;
 // sanitizeErrorText redacted but raw surfaces (buildNotification,
 // fmtStroops, this module's public API) echoed verbatim
 // (2026-12-26 probe). The length suffix still names the original
-// input size, so sanitized downstream text is byte-identical.
+// input size.
 // Honest amount text (digits/sign/dot/exponent, short junk) never
 // matches either shape and passes through unchanged.
+// Control/bidi/zero-width chars escape termSafe-style (same set
+// as lint.js termSafe; duplicated because lint imports this
+// module): they rode the raw error verbatim — ANSI ESC, NUL/BEL,
+// a forged log line after \n, CR overwrite, bidi override —
+// into every surface that prints the message unsanitized
+// (this module's public API, fmtStroops, buildNotification)
+// (2026-12-26 probe). The length cap applies to the escaped
+// text so a control-heavy input cannot expand past it; the
+// suffix still names the original input size.
 const showAmount = (s) => {
   const r = s.replace(/https?:\/\/\S+/gi, "[url]")
     .replace(/\/\/[^\s/@]+:[^\s/@]+@\S+/g, "[url]")
-    .replace(/S[A-Z2-7]{31,}/g, "[strkey]");
-  return s.length <= 48 ? r : `${r.slice(0, 32)}…(${s.length} chars)`;
+    .replace(/S[A-Z2-7]{31,}/g, "[strkey]")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g,
+      (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
+  return s.length <= 48 && r.length <= 48
+    ? r : `${r.slice(0, 32)}…(${s.length} chars)`;
 };
 
 /** Signed XLM decimal -> stroops BigInt, exact. Accepts exponent

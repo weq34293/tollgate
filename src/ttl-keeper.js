@@ -31,7 +31,7 @@ import {
 } from "./ttl.js";
 import { assertVaultIds, parseVaultList } from "./notify.js";
 import { rpcFromEnv } from "./vault.js";
-import { checkStrKey, echoArg, sanitizeErrorText, snapshotArray } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, snapshotArray, snapshotArgv } from "./lint.js";
 
 export const HELP = `Tollgate TTL keeper — extend/restore vault storage TTLs before archival.
 
@@ -72,15 +72,7 @@ export function parseArgs(argv, env = {}) {
   // startsWith and an evil element's startsWith/toString were
   // called and its marker echoed (2026-12-26 probe).
   // Bounded snapshot, not [...argv] (2026-12-26 spread probe).
-  let argvSnap = null;
-  try {
-    if (Array.isArray(argv))
-      argvSnap = snapshotArray(argv, "parseArgs argument argv");
-  } catch { argvSnap = null; }
-  if (!argvSnap || argvSnap.some((a) => typeof a !== "string"))
-    throw new Error("parseArgs argument argv must be an " +
-      "array of strings; value not echoed");
-  argv = argvSnap;
+  argv = snapshotArgv(argv, "parseArgs argument argv");
   // Env fields read once (TOLLGATE_VAULT flipped between the
   // set-but-empty check and the vault list build).
   const envSnap = {};

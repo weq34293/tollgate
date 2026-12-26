@@ -46,6 +46,10 @@ export declare const snapshotObject: <T extends object>(
   value: T, label: string) => T;
 export declare const snapshotArray: <T>(
   value: readonly T[], label: string) => T[];
+/** CLI argv snapshot: an array of strings frozen once, refusing
+ *  named otherwise; entry mains snapshot before any help check. */
+export declare const snapshotArgv: (
+  argv: unknown, label: string) => string[];
 export declare const snapshotPolicy: <T extends object>(
   policy: T, label?: string) => T;
 export declare function parseLintArgs(argv: string[]): {

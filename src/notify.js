@@ -67,7 +67,7 @@ import { fetchVaultEvents } from "./indexer.js";
 import { getPending, fromStroops, rpcFromEnv } from "./vault.js";
 import { parseDemoJson, validateVaultDeployment } from "./demo-env.js";
 import { checkStrKey, echoArg, sanitizeErrorText,
-  snapshotObject, snapshotArray } from "./lint.js";
+  snapshotObject, snapshotArray, snapshotArgv } from "./lint.js";
 
 export const DEFAULT_INTERVAL_SEC = 15;
 /** Re-notify a pending request this many ledgers before it expires
@@ -572,15 +572,7 @@ export function parseArgs(argv, env = process.env) {
   // value position was accepted as the state path itself
   // (2026-12-26 probe).
   // Bounded snapshot, not [...argv] (2026-12-26 spread probe).
-  let argvSnap = null;
-  try {
-    if (Array.isArray(argv))
-      argvSnap = snapshotArray(argv, "parseArgs argument argv");
-  } catch { argvSnap = null; }
-  if (!argvSnap || argvSnap.some((a) => typeof a !== "string"))
-    throw new Error("parseArgs argument argv must be an " +
-      "array of strings; value not echoed");
-  argv = argvSnap;
+  argv = snapshotArgv(argv, "parseArgs argument argv");
   // Env fields read once: TOLLGATE_VAULT flipped between the
   // set-but-empty check and the vault list build.
   const envSnap = {};

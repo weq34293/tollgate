@@ -36,7 +36,7 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { lintPolicy, parseStroops, fmtStroops, showValue, termSafe, echoArg,
-  sanitizeErrorText, errorMessageOf, snapshotPolicy, snapshotArray }
+  sanitizeErrorText, errorMessageOf, snapshotPolicy, snapshotArgv }
   from "./lint.js";
 
 const KNOWN = new Set(["perTxCap", "windowLimit", "windowLedgers",
@@ -441,15 +441,7 @@ export function parseDiffArgs(argv) {
   // Bounded snapshot first (2026-12-26 spread probe): the
   // for-of below ran a custom iterator in place of the index
   // shape some() had checked.
-  let argvSnap = null;
-  try {
-    if (Array.isArray(argv))
-      argvSnap = snapshotArray(argv, "parseDiffArgs argument argv");
-  } catch { argvSnap = null; }
-  if (!argvSnap || argvSnap.some((a) => typeof a !== "string"))
-    throw new Error("parseDiffArgs argument argv must be an " +
-      "array of strings; value not echoed");
-  argv = argvSnap;
+  argv = snapshotArgv(argv, "parseDiffArgs argument argv");
   const out = { oldFile: null, newFile: null, json: false, strict: false };
   for (const a of argv) {
     if (a === "--json") out.json = true;
@@ -465,6 +457,7 @@ export function parseDiffArgs(argv) {
 }
 
 export async function main(argv = process.argv.slice(2)) {
+  argv = snapshotArgv(argv, "parseDiffArgs argument argv");
   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
     console.log(USAGE);
     return null;

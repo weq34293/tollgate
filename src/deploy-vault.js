@@ -33,7 +33,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { parseStroops } from "./amount.js";
-import { lintPolicy, checkStrKey, echoArg, termSafe, sanitizeErrorText, snapshotArray, snapshotObject } from "./lint.js";
+import { lintPolicy, checkStrKey, echoArg, termSafe, sanitizeErrorText, snapshotArray, snapshotArgv, snapshotObject } from "./lint.js";
 import { standaloneOpts, seedShaped } from "./opts.js";
 
 export const DEFAULT_WASM =
@@ -369,15 +369,7 @@ export function parseDeployArgs(argv, ...rest) {
     throw new Error("parseDeployArgs takes one argument (the argv " +
       "array); extra arguments are not accepted");
   // Bounded snapshot first (2026-12-26 spread probe).
-  let argvSnap = null;
-  try {
-    if (Array.isArray(argv))
-      argvSnap = snapshotArray(argv, "parseDeployArgs argument argv");
-  } catch { argvSnap = null; }
-  if (!argvSnap || argvSnap.some((a) => typeof a !== "string"))
-    throw new Error("parseDeployArgs argument argv must be an " +
-      "array of strings; value not echoed");
-  argv = argvSnap;
+  argv = snapshotArgv(argv, "parseDeployArgs argument argv");
   const out = { file: null, execute: false };
   const value = (flag, i) => {
     if (argv[i + 1] == null) throw new Error(`${flag} needs a value`);
@@ -408,6 +400,7 @@ export async function main(argv = process.argv.slice(2), ...rest) {
   if (rest.length)
     throw new Error("deploy-vault main takes one argument (the " +
       "argv array); extra arguments are not accepted");
+  argv = snapshotArgv(argv, "parseDeployArgs argument argv");
   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
     console.log(USAGE);
     return null;

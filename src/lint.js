@@ -556,6 +556,27 @@ export const snapshotArray = (value, label,
     throw new Error(`${label} must be a readable array; value not echoed`);
   }
 };
+// argv snapshot for every CLI entry: an array of strings, frozen
+// once through snapshotArray, refusing named otherwise. The
+// parse*Args functions each hand-copied this; the sole---help
+// mains and guardNoArgs read argv.length/argv[0] BEFORE their
+// parse snapshot ran, so null crashed unnamed, a fake array-like
+// {length:1,0:"--help"} took the help exit without passing the
+// array-of-strings check, and an accessor [0]/length threw its
+// seed bare (2026-12-26 probe). One recipe now: mains snapshot
+// first, help-check the snapshot, and hand the snapshot to parse
+// (re-snapshotting plain strings is byte-identical).
+export const snapshotArgv = (argv, label) => {
+  let snap = null;
+  try {
+    if (Array.isArray(argv)) snap = snapshotArray(argv, label);
+  } catch { snap = null; }
+  if (!snap || snap.some((a) => typeof a !== "string"))
+    throw new Error(`${label} must be an array of strings; ` +
+      "value not echoed");
+  return snap;
+};
+
 /** Policy-shaped snapshot: the object plus its allowlist array
  *  and merchantCaps map when they carry those shapes (invalid
  *  shapes pass through for the caller's own finding/refusal). */
@@ -919,15 +940,7 @@ export function parseLintArgs(argv) {
   // Bounded snapshot first (2026-12-26 spread probe): sparse
   // huge argv index-walked hang, a custom iterator substituted
   // the index shape, an element flip crashed unnamed.
-  let argvSnap = null;
-  try {
-    if (Array.isArray(argv))
-      argvSnap = snapshotArray(argv, "parseLintArgs argument argv");
-  } catch { argvSnap = null; }
-  if (!argvSnap || argvSnap.some((a) => typeof a !== "string"))
-    throw new Error("parseLintArgs argument argv must be an " +
-      "array of strings; value not echoed");
-  argv = argvSnap;
+  argv = snapshotArgv(argv, "parseLintArgs argument argv");
   const out = { file: null, strict: false, json: false, currentLedger: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -954,6 +967,7 @@ export async function main(argv = process.argv.slice(2)) {
   // Sole --help/-h is help (dashboard/deploy-vault convention):
   // answered before any file or stdin read, so a first-time
   // adopter never hangs on a silent stdin wait or an ENOENT "-h".
+  argv = snapshotArgv(argv, "parseLintArgs argument argv");
   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
     console.log(USAGE);
     return null;

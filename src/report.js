@@ -42,7 +42,7 @@ import { fileURLToPath } from "node:url";
 import { fromStroops, explorerTx, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
 import { loadRegistry } from "./dashboard.js";
 import { OWNER_EVENTS } from "./indexer.js";
-import { termSafe, echoArg, checkStrKey, sanitizeErrorText, isNamedError, snapshotArray } from "./lint.js";
+import { termSafe, echoArg, checkStrKey, sanitizeErrorText, isNamedError, snapshotArray, snapshotArgv } from "./lint.js";
 
 const amountFields = (amount) => amount == null
   ? { amountStroops: null, amount: null }
@@ -678,15 +678,7 @@ export function parseReportArgs(argv) {
   // Bounded snapshot, not [...argv] (2026-12-26 spread probe):
   // sparse huge argv densified hang, a custom iterator
   // substituted the index shape, length never converged.
-  let args = null;
-  try {
-    if (Array.isArray(argv))
-      args = snapshotArray(argv, "parseReportArgs argument argv");
-  } catch { args = null; }
-  if (!args || args.some((a) => typeof a !== "string"))
-    throw new Error("parseReportArgs argument argv must be an " +
-      "array of strings; value not echoed");
-  argv = args;
+  argv = snapshotArgv(argv, "parseReportArgs argument argv");
   const out = { format: "json", out: null, registry: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -716,6 +708,7 @@ export function parseReportArgs(argv) {
 
 export async function main(argv = process.argv.slice(2), env = process.env) {
   // Sole --help/-h before any registry read or chain indexing.
+  argv = snapshotArgv(argv, "parseReportArgs argument argv");
   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
     console.log(USAGE);
     return null;
