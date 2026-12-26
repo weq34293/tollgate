@@ -102,7 +102,8 @@ test("build/format: null and vaultless non-JSON refuse named; generic JSON uncha
     { message: EVIL, event: "requested", requestId: 1 }, "discord"),
     "vaultless discord");
   const generic = { x: 1 };
-  assert.equal(formatWebhookPayload(generic, "json"), generic);
+  assert.deepEqual(formatWebhookPayload(generic, "json"), generic); // snapshot, not identity (2026-12-26)
+  assert.equal(JSON.stringify(formatWebhookPayload(generic, "json")), JSON.stringify(generic));
   const n = buildNotification({ vault: VAULT, action: "requested", id: 7,
     to: MERCHANT, amount: 20000000n, expiresLedger: 17380, ledger: 100,
     txHash: "ab".repeat(32), at: "2026-12-14T00:00:00Z", source: "event" });

@@ -221,8 +221,26 @@ function snapshotNotification(input) {
   delete snap.toJSON;
   return snap;
 }
+// The exact field set buildNotification produces. An unknown
+// extra field rode the json payload — and the deliverWebhook
+// POST — unvalidated (a seed, a nested seed object) while every
+// known field was shape-checked (2026-12-26 probe); refuse
+// named, field name never echoed (it may be the seed itself).
+const NOTIFICATION_FIELDS = new Set([
+  "type", "event", "vault", "requestId", "amountStroops",
+  "amountXlm", "merchant", "expiresLedger", "ledgersRemaining",
+  "ledger", "txHash", "at", "source", "message", "approveHint",
+  "rejectHint", "jsHint",
+]);
 function assertHandBuiltNotification(input) {
   const n = snapshotNotification(input);
+  for (const k of Object.keys(n))
+    if (!NOTIFICATION_FIELDS.has(k))
+      fieldRefusal("notification",
+        "only the fields buildNotification produces");
+  if (Object.getOwnPropertySymbols(n).length)
+    fieldRefusal("notification",
+      "only the fields buildNotification produces");
   assertVaultId(n.vault, "notification vault");
   if (n.type !== undefined && n.type !== "tollgate.approval")
     fieldRefusal("notification type", "tollgate.approval");
@@ -1086,17 +1104,42 @@ const commandLines = (n) => n.event === "expired"
 
 /** Render one notification in the endpoint's native payload shape:
  *  Slack text/blocks, Discord content/embeds, or the generic JSON
- *  notification unchanged. */
+ *  notification as its validated snapshot. */
 export function formatWebhookPayload(notification, format = "json") {
   const n = notification;
   if (format === "json") {
-    // A hand-built notification's fields ride the payload; a
-    // vaultless generic payload stays generic (unchanged).
-    let vault;
-    try { vault = n?.vault; } catch {
-      fieldRefusal("notification", "a readable notification object"); }
-    if (vault !== undefined) assertHandBuiltNotification(n);
-    return n;
+    // The validated snapshot is the payload, never the caller's
+    // object by identity (2026-12-26 probe): identity let a flip
+    // getter or own/prototype toJSON put a seed into the caller's
+    // later JSON.stringify, after the assert had seen honest
+    // values. Honest plain data stringifies byte-identical from
+    // the snapshot; identity alone is gone. A vaultless generic
+    // plain payload snapshots the same way (getters freeze,
+    // toJSON drops); non-object and exotic generic payloads
+    // (null, number, string, array, Date) keep identity — they
+    // carry no fields to validate.
+    if (!isObjectElement(n)) {
+      let vault;
+      try { vault = n?.vault; } catch {
+        fieldRefusal("notification",
+          "a readable notification object"); }
+      if (vault !== undefined)
+        fieldRefusal("notification",
+          "an approval notification object");
+      return n;
+    }
+    const snap = snapshotNotification(n);
+    if (snap.vault !== undefined)
+      return assertHandBuiltNotification(snap);
+    // Claiming our type without a vault is an approval shape
+    // evading validation (vault flipping undefined->valid at
+    // stringify time), not a generic payload.
+    if (snap.type === "tollgate.approval")
+      fieldRefusal("notification vault",
+        "a valid C… contract id (checksum StrKey)");
+    let proto;
+    try { proto = Object.getPrototypeOf(n); } catch { proto = null; }
+    return proto === Object.prototype || proto === null ? snap : n;
   }
   // Slack/Discord shapes are approval notifications, never generic:
   // a vaultless seed message rode them verbatim (2026-12-25 probe).
@@ -1278,7 +1321,8 @@ export async function deliverWebhook(url, notification, {
   // A vault notification is asserted and posted from one snapshot:
   // format + event-id + stringify each re-read the original, so a
   // message flipping after the asserts posted a seed. A vaultless
-  // generic payload stays the caller's object, unchanged.
+  // generic plain payload posts from formatWebhookPayload's
+  // snapshot; exotic generic payloads post unchanged.
   let vaultField;
   try { vaultField = notification?.vault; } catch {
     fieldRefusal("notification", "a readable notification object"); }

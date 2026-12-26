@@ -146,12 +146,14 @@ test("formatWebhookPayload: hand-built junk fields refuse in every format; hones
       noEcho(() => formatWebhookPayload(handBuilt(over), fmt),
         `hand-built ${Object.keys(over)[0]}`);
   const n = build();
-  assert.equal(formatWebhookPayload(n, "json"), n); // identity, as before
+  assert.deepEqual(formatWebhookPayload(n, "json"), n); // snapshot, not identity (2026-12-26)
+  assert.equal(JSON.stringify(formatWebhookPayload(n, "json")), JSON.stringify(n));
   assert.ok(formatWebhookPayload(n, "slack").text.includes(`Merchant: ${MERCHANT}`));
   assert.ok(formatWebhookPayload(handBuilt(), "discord")
     .embeds[0].fields.some((f) => f.name === "Merchant" && f.value === MERCHANT));
   const generic = { x: 1 };
-  assert.equal(formatWebhookPayload(generic, "json"), generic);
+  assert.deepEqual(formatWebhookPayload(generic, "json"), generic); // snapshot, not identity (2026-12-26)
+  assert.equal(JSON.stringify(formatWebhookPayload(generic, "json")), JSON.stringify(generic));
 });
 
 test("notificationEventId/deliverWebhook: junk event/id never mint or post; honest exact", async () => {
@@ -192,7 +194,8 @@ test("hand-built message/amount/hints: junk refuses, honest derived fields exact
   // in every format, hints included.
   for (const action of ["requested", "expiring", "expired", "approved", "rejected"]) {
     const n = build({ action, ledgersRemaining: action === "expiring" ? 5 : null });
-    assert.equal(formatWebhookPayload(n, "json"), n);
+    assert.deepEqual(formatWebhookPayload(n, "json"), n); // snapshot, not identity (2026-12-26)
+    assert.equal(JSON.stringify(formatWebhookPayload(n, "json")), JSON.stringify(n));
     assert.ok(formatWebhookPayload(n, "slack").text.includes(n.message));
     assert.ok(JSON.stringify(formatWebhookPayload(n, "discord")).includes("approve_spend")
       || action === "expired");

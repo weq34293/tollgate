@@ -95,14 +95,16 @@ test("formatWebhookPayload: hand-built junk vault refuses in every format; hones
       noEcho(() => formatWebhookPayload(handBuilt(bad), fmt));
   }
   const n = build(VAULT);
-  assert.equal(formatWebhookPayload(n, "json"), n); // identity, as before
+  assert.deepEqual(formatWebhookPayload(n, "json"), n); // snapshot, not identity (2026-12-26)
+  assert.equal(JSON.stringify(formatWebhookPayload(n, "json")), JSON.stringify(n));
   assert.ok(formatWebhookPayload(n, "slack").text.includes(`Vault: ${VAULT}`));
   const discord = formatWebhookPayload(n, "discord");
   assert.ok(discord.embeds[0].fields.some(
     (f) => f.name === "Vault" && f.value === VAULT));
   // A vaultless generic payload stays generic (deliverWebhook {x:1}).
   const generic = { x: 1 };
-  assert.equal(formatWebhookPayload(generic, "json"), generic);
+  assert.deepEqual(formatWebhookPayload(generic, "json"), generic); // snapshot, not identity (2026-12-26)
+  assert.equal(JSON.stringify(formatWebhookPayload(generic, "json")), JSON.stringify(generic));
 });
 
 test("notificationEventId/deliverWebhook: junk vault never mints an id or posts", async () => {

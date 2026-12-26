@@ -336,9 +336,10 @@ test("Discord payload: content + embed fields carry every key field and both com
   assert.ok(embed.fields.some((f) => f.name === "Merchant" && f.value === MERCHANT));
 });
 
-test("generic payload is the notification unchanged; resolved events still get commands", () => {
+test("generic payload is the notification snapshot, bytes unchanged; resolved events still get commands", () => {
   const n = sampleNotification();
-  assert.equal(formatWebhookPayload(n, "json"), n);
+  assert.deepEqual(formatWebhookPayload(n, "json"), n); // snapshot, not identity (2026-12-26)
+  assert.equal(JSON.stringify(formatWebhookPayload(n, "json")), JSON.stringify(n));
   const resolved = buildNotification({
     vault: VAULT, action: "rejected", id: 7, to: MERCHANT,
     amount: 20000000n, expiresLedger: null, ledger: 101,

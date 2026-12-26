@@ -190,7 +190,14 @@ export const echoArg = (v) => {
 // echoArg's 200-char argv cap). Shared (DAG) references serialize
 // at each site, holes/undefined/function/Symbol keep JSON's
 // omit-in-object / null-in-array shape, and honest plain data is
-// byte-identical. A Proxy trap may still throw; callers sanitize.
+// byte-identical. Only plain objects (Object or null prototype)
+// and arrays walk: an exotic object (Date/Map/Set/class instance/
+// String/Buffer/typed array/…) rendered a misleading {} masking
+// its real content, echoed class marker fields, or fragmented a
+// seed char-/byte-wise past the string redaction, reconstructable
+// whole (2026-12-26 probe) — it labels "(value not echoed)"
+// instead, as does a revoked Proxy whose prototype read throws.
+// A Proxy trap may still throw on descriptors; callers sanitize.
 export const jsonSafeValue = (v) => {
   const walk = (x, seen, depth) => {
     if (typeof x === "bigint") return x.toString();
@@ -204,6 +211,13 @@ export const jsonSafeValue = (v) => {
     if (x === null || typeof x === "number"
         || typeof x === "boolean") return x;
     if (typeof x !== "object") return undefined;
+    try {
+      if (!Array.isArray(x)) {
+        const proto = Object.getPrototypeOf(x);
+        if (proto !== Object.prototype && proto !== null)
+          return "(value not echoed)";
+      }
+    } catch { return "(value not echoed)"; }
     if (seen.has(x)) return "(circular value not echoed)";
     if (depth >= 100) return "(value nested too deep; not echoed)";
     seen.add(x);

@@ -164,9 +164,11 @@ test("notify: hand-built notification snapshot is what renders/posts", async () 
       fetchFn: async (u, o) => { body = o.body;
         return { ok: true, status: 200 }; }, retries: 1 });
   assert.ok(clean(body));
-  // Honest identity pin for the json format stays.
+  // Honest json bytes pin stays; identity gave way to the
+  // validated snapshot (2026-12-26, flip/toJSON at stringify).
   const honest = notif();
-  assert.equal(formatWebhookPayload(honest, "json"), honest);
+  assert.deepEqual(formatWebhookPayload(honest, "json"), honest); // snapshot, not identity (2026-12-26)
+  assert.equal(JSON.stringify(formatWebhookPayload(honest, "json")), JSON.stringify(honest));
 });
 
 test("notify: state save, webhook response, argv/env flips", async () => {
