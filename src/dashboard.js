@@ -34,6 +34,16 @@ import { diffPolicies, ceilingRatioText } from "./diff.js";
 // seed/credentialed URL still redacts whole.
 const echoIdentity = (v) => typeof v === "string"
   && /^M[A-Z2-7]{68}$/.test(v) ? v : echoArg(v);
+// Identity/label slot from untrusted state (2026-12-26 probe):
+// non-string values passed through by reference, so HTML label()
+// ran their toString and reflected its marker, and a flip getter
+// (object on the typeof read, seed-shaped string on the echo
+// read) landed the seed whole in the policy. One read decides:
+// strings echo-redact as before, absent stays absent (lint's
+// optional-field shape), anything else names "(value not
+// echoed)" — still a malformed address to lint, no user code.
+const identitySlot = (v, echo = echoIdentity) => v == null ? v
+  : typeof v === "string" ? echo(v) : "(value not echoed)";
 // Registry got-value echo (2026-12-26 probe): entries come only
 // from JSON.parse of the registry file, so an evil toJSON/BigInt
 // is unreachable — but echoArg(JSON.stringify(entry[field])) on a
@@ -267,33 +277,38 @@ export function policyFromState(v) {
     if (!Array.isArray(allowlist)
         || typeof merchantCaps !== "object" || Array.isArray(merchantCaps))
       return null;
+    // Stroop amounts are bigint/number/string shape; an object
+    // amount reached fromStroops' String() error echo and ran
+    // its toString before state-unavailable (2026-12-26 probe).
+    const fmtState = (x) => typeof x === "bigint"
+        || typeof x === "number" || typeof x === "string"
+      ? fmtStroops(x) : (() => { throw new Error("non-stroops amount"); })();
     return {
-      perTxCap: fmtStroops(p.per_tx_cap),
-      windowLimit: fmtStroops(p.window_limit),
+      perTxCap: fmtState(p.per_tx_cap),
+      windowLimit: fmtState(p.window_limit),
       windowLedgers: u32State(p.window_ledgers, 1),
       maxTxsPerWindow: u32State(p.max_txs_per_window === undefined ? 0 : p.max_txs_per_window, 0),
-      approvalThreshold: fmtStroops(p.approval_threshold ?? 0n),
+      approvalThreshold: fmtState(p.approval_threshold ?? 0n),
       expiresLedger: u32State(p.expires_ledger === undefined ? 0 : p.expires_ledger, 0),
       // Identity/label slots redact at this boundary (2026-12-25
       // probe): a seed pasted as owner/agent/allowlist entry/
       // merchant-cap key rode the preview JSON and the edit form
       // whole. echoArg keeps honest G/C ids byte-identical and a
-      // redacted entry still fails lint as malformed.
-      allowlist: allowlist.map((a) =>
-        typeof a === "string" ? echoIdentity(a) : a),
+      // redacted entry still fails lint as malformed. Non-string
+      // slots placeholder via identitySlot (2026-12-26 probe).
+      allowlist: allowlist.map((a) => identitySlot(a)),
       merchantCaps: Object.fromEntries(
         Object.entries(merchantCaps)
-          .map(([merchant, cap]) => [echoIdentity(merchant), fmtStroops(cap)])),
-      balance: fmtStroops(v.state.balance ?? 0n),
+          .map(([merchant, cap]) => [echoIdentity(merchant), fmtState(cap)])),
+      balance: fmtState(v.state.balance ?? 0n),
       // Kill-switch state rides along: dropping it previewed a paused
       // vault as a clean spendable policy. Non-boolean chain shape is
       // state-unavailable (caught below), never truthy-coerced.
       paused: boolState(p.paused), revoked: boolState(p.revoked),
-      owner: typeof p.owner === "string" ? echoIdentity(p.owner) : p.owner,
-      agent: typeof p.agent === "string" ? echoIdentity(p.agent) : p.agent,
-      vault: typeof v.contractId === "string"
-        ? echoArg(v.contractId) : v.contractId,
-      token: typeof p.token === "string" ? echoIdentity(p.token) : p.token,
+      owner: identitySlot(p.owner),
+      agent: identitySlot(p.agent),
+      vault: identitySlot(v.contractId, echoArg),
+      token: identitySlot(p.token),
     };
   } catch { return null; }
 }
@@ -435,17 +450,34 @@ export function buildPreview(v, params) {
   if (!current) return null;
   const get = (k) => params instanceof URLSearchParams
     ? params.get(k) : (params?.[k] ?? null);
+  // Plain-object params are direct-feed (2026-12-26 probe):
+  // String() on an object value ran its toString into the
+  // proposed policy, and check-then-read let a flip getter swap
+  // the value after the null check. Each field reads once;
+  // string/number/boolean keep their text, anything else is the
+  // placeholder lint/diff reject. URLSearchParams (the HTTP
+  // path) only ever yields strings, byte-identical.
+  const paramText = (k) => {
+    const raw = get(k);
+    if (raw == null) return null;
+    return typeof raw === "string" ? raw
+      : typeof raw === "number" || typeof raw === "boolean"
+        ? String(raw) : "(value not echoed)";
+  };
   const proposed = { ...current, allowlist: [...current.allowlist],
     merchantCaps: { ...current.merchantCaps } };
-  for (const f of ["perTxCap", "windowLimit", "approvalThreshold"])
-    if (get(f) != null)
+  for (const f of ["perTxCap", "windowLimit", "approvalThreshold"]) {
+    const text = paramText(f);
+    if (text != null)
       // echoArg: a seed pasted as an amount reflected whole in the
       // preview JSON; the redacted text still fails lint closed.
-      proposed[f] = echoArg(String(get(f)).trim())
+      proposed[f] = echoArg(text.trim())
         || (f === "approvalThreshold" ? "0" : "");
-  for (const f of ["windowLedgers", "maxTxsPerWindow", "expiresLedger"])
-    if (get(f) != null) {
-      const raw = String(get(f)).trim();
+  }
+  for (const f of ["windowLedgers", "maxTxsPerWindow", "expiresLedger"]) {
+    const text = paramText(f);
+    if (text != null) {
+      const raw = text.trim();
       // Strict decimal (as lint --current-ledger / ttl-keeper /
       // notify): bare Number() silently reinterprets 0x14, 0b10100,
       // 2e1 and 20.0 as the current 20, previewing unchanged /
@@ -456,14 +488,19 @@ export function buildPreview(v, params) {
       // number; empty still means removing the guard (0).
       proposed[f] = raw === "" ? 0 : /^\d+$/.test(raw) ? Number(raw) : raw;
     }
-  for (const f of ["owner", "agent"])
-    if (get(f) != null) proposed[f] = echoIdentity(String(get(f)).trim());
-  if (get("allowlist") != null)
-    proposed.allowlist = String(get("allowlist"))
+  }
+  for (const f of ["owner", "agent"]) {
+    const text = paramText(f);
+    if (text != null) proposed[f] = echoIdentity(text.trim());
+  }
+  const allowlistText = paramText("allowlist");
+  if (allowlistText != null)
+    proposed.allowlist = allowlistText
       .split(/[\n,]+/).map((a) => echoIdentity(a.trim())).filter(Boolean);
-  if (get("merchantCaps") != null) {
+  const merchantCapsText = paramText("merchantCaps");
+  if (merchantCapsText != null) {
     proposed.merchantCaps = {};
-    for (const line of String(get("merchantCaps")).split(/\n+/)) {
+    for (const line of merchantCapsText.split(/\n+/)) {
       const trimmed = line.trim();
       if (!trimmed) continue;
       const parts = trimmed.split(/[\s=,]+/).filter(Boolean);
@@ -478,10 +515,9 @@ export function buildPreview(v, params) {
     }
   }
   return {
-    vault: { name: typeof v.name === "string" ? echoArg(v.name) : v.name,
-      contractId: typeof v.contractId === "string"
-        ? echoArg(v.contractId) : v.contractId,
-      asset: typeof v.asset === "string" ? echoArg(v.asset) : v.asset },
+    vault: { name: identitySlot(v.name, echoArg),
+      contractId: identitySlot(v.contractId, echoArg),
+      asset: identitySlot(v.asset, echoArg) },
     current, proposed,
     lint: lintPolicy(proposed),
     diff: diffPolicies(current, proposed),
@@ -493,8 +529,15 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) =>
 // Fleet direct-feed labels (2026-12-25 probe): esc() alone reflected
 // a seed/credentialed URL/ANSI/bidi/huge name, asset, stateError,
 // action or reason code whole on the unauthenticated page. label()
-// is esc over echoArg — honest labels byte-identical.
-const label = (s) => esc(echoArg(s ?? ""));
+// is esc over echoArg — honest labels byte-identical. Primitive
+// gate (2026-12-26 probe): echoArg's String() ran a direct-feed
+// object's toString and reflected its marker; only
+// string/number/boolean/bigint render, anything else (object,
+// Symbol, function) names "(value not echoed)", absent stays "".
+const label = (s) => s == null ? ""
+  : typeof s === "string" || typeof s === "number"
+      || typeof s === "boolean" || typeof s === "bigint"
+    ? esc(echoArg(s)) : esc("(value not echoed)");
 const txHref = (h) => typeof h === "string" && /^[0-9a-fA-F]{1,64}$/.test(h)
   ? esc(explorerTx(h)) : "#";
 const contractHref = (id) => {
@@ -557,8 +600,8 @@ function lintSection(v) {
     `<p class="row finding ${label(f.severity)}">${f.severity === "error" ? "⛔" : "⚠️"} ` +
     `<b>${label(f.code)}</b> (${label(f.field)}): ${label(f.message)}<br>fix: ${label(f.fix)}</p>`)
     .join("");
-  const field = (name, label, value, hint) =>
-    `<label>${label} <input name="${name}" value="${esc(echoArg(value ?? ""))}" size="10"></label>` +
+  const field = (name, caption, value, hint) =>
+    `<label>${caption} <input name="${name}" value="${label(value ?? "")}" size="10"></label>` +
     (hint ? ` <span class=hint>${hint}</span>` : "");
   return `<div class=lint>
   <p>${head} · effective window ceiling <b>${ceiling == null ? "—" : `${fmtStroops(ceiling)} ${label(v.asset)}`}</b>` +
@@ -577,8 +620,8 @@ function lintSection(v) {
   <p><label>allowlist (one merchant per line)<br>
   <textarea name="allowlist" rows="3" cols="60">${current.allowlist.map((a) => label(a)).join("\n")}</textarea></label></p>
   <p><label>merchant sub-budgets (one <code>address cap</code> per line, cap in ${label(v.asset)})<br>
-  <textarea name="merchantCaps" rows="3" cols="60">${esc(Object.entries(current.merchantCaps)
-    .map(([merchant, cap]) => `${merchant} ${cap}`).join("\n"))}</textarea></label></p>
+  <textarea name="merchantCaps" rows="3" cols="60">${Object.entries(current.merchantCaps)
+    .map(([merchant, cap]) => `${label(merchant)} ${label(cap)}`).join("\n")}</textarea></label></p>
   <p><label>owner <input name="owner" value="${label(current.owner ?? "")}" size="60"></label></p>
   <p><label>agent <input name="agent" value="${label(current.agent ?? "")}" size="60"></label></p>
   <p class=hint>Changing owner/agent previews a trust-boundary rotation and the diff
@@ -759,10 +802,13 @@ ${vaults.map((v) => {
 export function renderPreviewPage(preview) {
   const { vault: v, lint, diff } = preview;
   const icon = { weakening: "🔴", tightening: "🟢", neutral: "🟡" };
-  const changes = diff.changes.map((c) =>
-    `<p class="change ${label(c.direction)}">${icon[c.direction] ?? ""} ` +
-    `<b>${label(String(c.direction ?? "").toUpperCase())}</b> ${label(c.field)}: ${label(c.detail)}</p>`)
-    .join("");
+  const changes = diff.changes.map((c) => {
+    // icon[...] key coercion and String() both ran a direct-feed
+    // direction object's toString (2026-12-26 probe).
+    const dir = typeof c.direction === "string" ? c.direction : "";
+    return `<p class="change ${label(dir)}">${icon[dir] ?? ""} ` +
+    `<b>${label(dir.toUpperCase())}</b> ${label(c.field)}: ${label(c.detail)}</p>`;
+  }).join("");
   const errors = (diff.errors ?? []).map((e) =>
     `<p class="change weakening">⛔ ${label(e)}</p>`).join("");
   const findings = lint.findings.map((f) =>

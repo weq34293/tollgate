@@ -411,22 +411,87 @@ export async function facilitatorPost(opts, ...rest) {
     ?? 120_000;
   const fetchImpl = fetchArg("facilitatorPost", snap.fetchImpl)
     ?? fetch;
-  // Payload/requirements snapshot through JSON before any
-  // network call: a circular/BigInt/getter-throwing value
-  // refuses named here instead of throwing its seed at
-  // stringify mid-send, and a seed-shaped string anywhere in
-  // the body refuses instead of being transmitted. The parsed
-  // snapshot serializes byte-identical for honest JSON values.
+  // Payload/requirements snapshot before any network call: a
+  // circular/BigInt value refuses named here instead of
+  // throwing its seed at stringify mid-send, and a seed-shaped
+  // string anywhere in the body refuses instead of being
+  // transmitted. The snapshot walks own enumerable DATA
+  // descriptors only (2026-12-26 probe): JSON.stringify ran
+  // accessor getters and toJSON, so a toJSON rewrote the
+  // amount/payTo actually sent away from the data properties a
+  // caller inspected before sending, and the seed scan below
+  // only ever saw the rewritten shape. Accessor/toJSON shapes
+  // (own or inherited — Date, Buffer, class instances with
+  // toJSON) refuse named; no user code runs. Honest plain JSON
+  // (buildFacilitatorPayment's output) snapshots byte-identical:
+  // undefined/function/Symbol omit in objects and null in
+  // arrays, symbol keys and non-enumerables drop, shared (DAG)
+  // references copy at each site, as JSON.stringify did.
   const bodyArg = (field, value) => {
     if (!value || typeof value !== "object" || Array.isArray(value))
       throw new Error(`facilitatorPost argument ${field} must be ` +
         `an object (build one with buildFacilitatorPayment)`);
-    let text;
-    try { text = JSON.stringify(value); } catch {
+    const bad = () => {
       throw new Error(`facilitatorPost argument ${field} must be ` +
-        `JSON-serializable; value not echoed`);
+        `JSON-serializable plain data (no accessor or toJSON ` +
+        `shapes); value not echoed`);
+    };
+    const snapshot = (v, seen, depth) => {
+      if (v === null || typeof v === "string"
+          || typeof v === "number" || typeof v === "boolean")
+        return v;
+      if (typeof v !== "object" || depth >= 1000) bad();
+      if (seen.has(v)) bad();
+      // toJSON anywhere JSON.stringify would find it: own
+      // (enumerable or not) or inherited callable/accessor.
+      for (let o = v; o && o !== Object.prototype;
+           o = Object.getPrototypeOf(o)) {
+        const d = Object.getOwnPropertyDescriptor(o, "toJSON");
+        if (d) {
+          if (!("value" in d) || typeof d.value === "function")
+            bad();
+          break; // own/inherited data toJSON shadows the rest
+        }
+      }
+      seen.add(v);
+      try {
+        if (Array.isArray(v)) {
+          const out = new Array(v.length);
+          for (let i = 0; i < v.length; i++) {
+            const d = Object.getOwnPropertyDescriptor(v, i);
+            if (!d || !d.enumerable) { out[i] = null; continue; }
+            if (!("value" in d)) bad();
+            out[i] = d.value === undefined
+                || typeof d.value === "function"
+                || typeof d.value === "symbol"
+              ? null : snapshot(d.value, seen, depth + 1);
+          }
+          return out;
+        }
+        const out = {};
+        for (const [k, d] of Object.entries(
+            Object.getOwnPropertyDescriptors(v))) {
+          if (!d.enumerable) continue;
+          if (!("value" in d)) bad();
+          if (d.value === undefined
+              || typeof d.value === "function"
+              || typeof d.value === "symbol") continue;
+          Object.defineProperty(out, k, {
+            value: snapshot(d.value, seen, depth + 1),
+            enumerable: true, writable: true, configurable: true,
+          });
+        }
+        return out;
+      } finally { seen.delete(v); }
+    };
+    let parsed;
+    try { parsed = snapshot(value, new Set(), 0); }
+    catch (e) {
+      if (e instanceof Error
+          && e.message.includes("JSON-serializable plain data"))
+        throw e;
+      bad();
     }
-    const parsed = JSON.parse(text);
     // Scan keys AND string values for a seed / credentialed URL
     // (2026-12-26 probe: a seed as a KEY, a seed under any nested
     // "transaction" key, a credentialed URL value and a seed
@@ -520,9 +585,29 @@ export async function facilitatorPost(opts, ...rest) {
   // into an unnamed SyntaxError. Strings and keys redact at
   // any depth; booleans/numbers are never touched.
   if (apiKey) {
+    // Short-key tradeoff (2026-12-26 probe): substring-scrubbing
+    // a short plain-word key ("e", "success") cut response
+    // FIELD NAMES apart (success -> succ[redacted]ss) and mangles
+    // hex transaction hashes containing it, turning a settled
+    // verdict unknown; even whole-key equality redacts the
+    // verdict field itself when the key IS "success". So a
+    // 1-7 char plain-word key never scrubs keys and only a
+    // whole string value equal to it redacts — an embedded
+    // short substring is not a meaningful secret, and
+    // verdict-field integrity is. Keys >= 8 chars, and short
+    // keys with distinctive characters (quote/backslash/lone
+    // surrogate — substring collision with honest fields is
+    // implausible, pinned behavior), keep substring scrubbing
+    // everywhere.
+    const substringScrub = apiKey.length >= 8
+      || /[^A-Za-z0-9_-]/.test(apiKey);
+    const scrubText = (s) => substringScrub
+      ? s.split(apiKey).join("[redacted]")
+      : s === apiKey ? "[redacted]" : s;
+    const scrubKey = (k) => substringScrub
+      ? k.split(apiKey).join("[redacted]") : k;
     const scrub = (v, depth = 0) => {
-      if (typeof v === "string")
-        return v.split(apiKey).join("[redacted]");
+      if (typeof v === "string") return scrubText(v);
       // A deeply nested facilitator body must not RangeError the
       // scrub unnamed; past the cap nothing is handed back.
       if (depth >= 100) return "(value nested too deep; not echoed)";
@@ -530,8 +615,7 @@ export async function facilitatorPost(opts, ...rest) {
       if (v && typeof v === "object") {
         const out = {};
         for (const [k, val] of Object.entries(v))
-          Object.defineProperty(out,
-            k.split(apiKey).join("[redacted]"),
+          Object.defineProperty(out, scrubKey(k),
             { value: scrub(val, depth + 1), enumerable: true,
               writable: true, configurable: true });
         return out;
