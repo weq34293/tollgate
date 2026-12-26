@@ -36,7 +36,7 @@
 // restore is attempted and a simulation failure (never existed /
 // wrong contract id) is reported, never sent.
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { checkStrKey, echoArg, sanitizeErrorText, sanitizeRpcErrorText, snapshotArray } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, sanitizeRpcErrorText, snapshotArray, fieldValue } from "./lint.js";
 
 export const SOROBAN_RPC_URL = "https://soroban-testnet.stellar.org";
 
@@ -114,7 +114,7 @@ function snapshotOpts(opts, allowed, name) {
   }
   const out = {};
   for (const k of allowed) {
-    try { out[k] = opts[k]; } catch {
+    try { out[k] = fieldValue(opts, k); } catch {
       throw new Error(`${name} option ${k} must be readable; value not echoed`);
     }
   }

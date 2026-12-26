@@ -29,6 +29,7 @@
 // merchant address that passes a shape check would deploy fine and
 // then deny every spend #8, or worse, allowlist a stranger.
 import { readFileSync } from "node:fs";
+import { types } from "node:util";
 import { parseStroops, fromStroops } from "./amount.js";
 import { pathToFileURL } from "node:url";
 
@@ -180,6 +181,69 @@ export const echoArg = (v) => {
     ? `${chars.slice(0, 200).join("")}…(${chars.length} chars)` : s;
 };
 
+// A realm's Object.prototype (local or cross-realm): null-
+// prototyped, carrying a constructor named Object whose
+// prototype it is. Field walks stop before it — global
+// Object.prototype pollution is not a field of the object
+// being read (2026-12-26 probe: polluted paused/revoked/
+// allowlist/currentLedger flipped lint verdicts and a
+// pollution getter executed; a cross-realm plain object's
+// realm prototype was walked and its __proto__ accessor
+// frozen as an own field). A class extending null is not
+// one: its constructor is the class.
+export const isRealmObjectPrototype = (proto) => {
+  try {
+    if (!proto || Object.getPrototypeOf(proto) !== null) return false;
+    const ctor = Object.getOwnPropertyDescriptor(proto,
+      "constructor")?.value;
+    return typeof ctor === "function" && ctor.name === "Object"
+      && ctor.prototype === proto;
+  } catch { return false; }
+};
+// Read one known field without Object.prototype pollution:
+// own/inherited (class prototype) fields read as before,
+// accessor once with the object as receiver; a field only
+// pollution carries reads absent. Bounded against
+// getPrototypeOf traps minting fresh prototypes.
+export const fieldValue = (obj, key) => {
+  if (!obj || (typeof obj !== "object" && typeof obj !== "function"))
+    return undefined;
+  const seen = new Set();
+  for (let o = obj; o && !isRealmObjectPrototype(o);
+       o = Object.getPrototypeOf(o)) {
+    if (seen.has(o) || seen.size >= 100)
+      throw new Error("prototype chain too deep");
+    seen.add(o);
+    const d = Object.getOwnPropertyDescriptor(o, key);
+    if (d) return "value" in d ? d.value : obj[key];
+  }
+  return undefined;
+};
+
+// Shadow Object.prototype pollution on a plain copy: every
+// non-standard own key of Object.prototype (pollution present
+// at snapshot time) becomes a non-enumerable undefined own
+// field, so absent fields read absent and a polluted toJSON
+// never runs in a later stringify — without reading the
+// polluted value/getter. Clean environment: no shadows, copy
+// byte- and prototype-identical (a null-prototype copy broke
+// deepStrictEqual consumers; pollution added only after the
+// snapshot is the residual). Standard keys stay inherited.
+const STANDARD_PROTO_KEYS = new Set(["constructor", "__proto__",
+  "__defineGetter__", "__defineSetter__", "__lookupGetter__",
+  "__lookupSetter__", "hasOwnProperty", "isPrototypeOf",
+  "propertyIsEnumerable", "toString", "valueOf",
+  "toLocaleString"]);
+export const shadowPollution = (out) => {
+  for (const k of Reflect.ownKeys(Object.prototype)) {
+    if (STANDARD_PROTO_KEYS.has(k) || Object.hasOwn(out, k))
+      continue;
+    Object.defineProperty(out, k, { value: undefined,
+      enumerable: false, writable: true, configurable: true });
+  }
+  return out;
+};
+
 // JSON-safe copy of a direct-feed value for a JSON twin surface
 // (dashboard /api/fleet + /api/preview, MCP text/structuredContent
 // — 2026-12-26 probe): bare JSON.stringify over hand-built fleet
@@ -212,6 +276,14 @@ export const echoArg = (v) => {
 // prototype it is — while a class extending null (constructor
 // is the class) stays exotic and labels.
 export const jsonSafeValue = (v) => {
+  // Width budget (2026-12-26 ownKeys probe): bulk descriptors +
+  // entries walked and retained a 300k-field object whole. One
+  // ownKeys call (its engine cost is the caller's), length
+  // charged before any per-key work; a single object past the
+  // snapshot field bound, or a tree past the element bound,
+  // labels instead of copying.
+  let budget = 100_000;
+  const spend = (n) => (budget -= n) >= 0;
   const walk = (x, seen, depth) => {
     if (typeof x === "bigint") return x.toString();
     if (typeof x === "string") {
@@ -227,37 +299,43 @@ export const jsonSafeValue = (v) => {
     try {
       if (!Array.isArray(x)) {
         const proto = Object.getPrototypeOf(x);
-        if (proto !== Object.prototype && proto !== null) {
-          const ctor = Object.getPrototypeOf(proto) === null
-            ? Object.getOwnPropertyDescriptor(proto, "constructor")
-              ?.value : undefined;
-          if (!(typeof ctor === "function" && ctor.name === "Object"
-              && ctor.prototype === proto))
-            return "(value not echoed)";
-        }
+        if (proto !== null && !isRealmObjectPrototype(proto))
+          return "(value not echoed)";
       }
     } catch { return "(value not echoed)"; }
     if (seen.has(x)) return "(circular value not echoed)";
     if (depth >= 100) return "(value nested too deep; not echoed)";
     seen.add(x);
     try {
-      const descs = Object.getOwnPropertyDescriptors(x);
       if (Array.isArray(x)) {
-        const len = Math.min(x.length, 100000);
+        // Length from its descriptor: a Proxy descriptor trap
+        // on length labels the subtree, as the bulk-descriptor
+        // walk did; a bare x.length read bypassed it.
+        const ld = Object.getOwnPropertyDescriptor(x, "length");
+        if (!ld || !("value" in ld)
+            || !Number.isInteger(ld.value) || ld.value < 0)
+          return "(value not echoed)";
+        const len = Math.min(ld.value, 100000);
+        if (!spend(len)) return "(value not echoed)";
         const out = new Array(len);
         for (let i = 0; i < len; i++) {
-          const d = descs[i];
+          const d = Object.getOwnPropertyDescriptor(x, i);
           if (!d || !d.enumerable) { out[i] = null; continue; }
           out[i] = "value" in d
             ? walk(d.value, seen, depth + 1) ?? null
             : "(value not echoed)";
         }
-        if (x.length > len) out.push("(array truncated; not echoed)");
+        if (ld.value > len) out.push("(array truncated; not echoed)");
         return out;
       }
+      const keys = Reflect.ownKeys(x);
+      if (keys.length > 10_000 || !spend(keys.length))
+        return "(value not echoed)";
       const out = {};
-      for (const [k, d] of Object.entries(descs)) {
-        if (!d.enumerable) continue;
+      for (const k of keys) {
+        if (typeof k !== "string") continue;
+        const d = Object.getOwnPropertyDescriptor(x, k);
+        if (!d || !d.enumerable) continue;
         const key = walk(k, seen, depth + 1);
         // defineProperty, not assignment: a "__proto__" key (an
         // asset label, a merchantCaps key) must stay an own data
@@ -310,7 +388,11 @@ export const jsonSafeValue = (v) => {
 // names "unknown error" and no toString is called; honest
 // string/Error text is byte-identical to the coercion era.
 export const errorMessageOf = (e) => {
-  if (!(e instanceof Error)) return null;
+  // isNativeError, not instanceof: a cross-realm Error (vm
+  // context, embedder) sanitized to "unknown error", losing
+  // the honest message; a forged Error.prototype object is
+  // not native and still names unknown (2026-12-26 probe).
+  if (!types.isNativeError(e)) return null;
   let message;
   try { message = e.message; } catch { return null; }
   return typeof message === "string" ? message : null;
@@ -324,7 +406,7 @@ export const errorMessageOf = (e) => {
 // undici cause passes through identical, and an evil cause value
 // still renders "unknown error" through sanitizeErrorText.
 export const errorCauseOf = (e) => {
-  if (!(e instanceof Error)) return undefined;
+  if (!types.isNativeError(e)) return undefined;
   try { return e.cause; } catch { return undefined; }
 };
 export const sanitizeErrorText = (e) => {
@@ -428,6 +510,22 @@ export const snapshotObject = (value, label) => {
     throw e;
   };
   try {
+    // Builtin exotics refuse named (2026-12-26 cross-realm
+    // probe): Date/RegExp/Map/Set/Promise/Error/typed-array/
+    // boxed-primitive internal slots do not survive a field
+    // freeze — they silently mangled to {} or an index object
+    // (local and cross-realm alike; instanceof misses the
+    // cross-realm ones, a forged Symbol.toStringTag must not
+    // convict plain data — util.types checks internal slots).
+    // Class instances are not builtin exotics and still freeze.
+    if (types.isDate(value) || types.isRegExp(value)
+        || types.isMap(value) || types.isSet(value)
+        || types.isWeakMap(value) || types.isWeakSet(value)
+        || types.isPromise(value) || types.isNativeError(value)
+        || types.isTypedArray(value) || types.isDataView(value)
+        || types.isAnyArrayBuffer(value)
+        || types.isBoxedPrimitive(value))
+      throw new Error("builtin exotic");
     // Descriptor-preserving: a plain spread drops non-enumerable
     // fields, so a non-enumerable throwing category/auth getter
     // vanished instead of refusing (and an honest non-enumerable
@@ -454,7 +552,7 @@ export const snapshotObject = (value, label) => {
     }
     let proto = Object.getPrototypeOf(value);
     const chain = new Set();
-    while (proto !== null && proto !== Object.prototype) {
+    while (proto !== null && !isRealmObjectPrototype(proto)) {
       if (chain.has(proto) || chain.size >= 100)
         throw new Error("prototype chain too deep");
       chain.add(proto);
@@ -478,7 +576,10 @@ export const snapshotObject = (value, label) => {
       }
       proto = Object.getPrototypeOf(proto);
     }
-    return snap;
+    // Absent fields must not read Object.prototype pollution
+    // (2026-12-26 probe: snap.paused read the pollution, its
+    // getter executed in lint).
+    return shadowPollution(snap);
   } catch (e) {
     if (refusals.has(e)) throw e;
     throw new Error(`${label} must be a readable object; value not echoed`);
@@ -606,7 +707,7 @@ export function lintPolicy(policy, opts = {}) {
     throw new Error("policy must be an object");
   policy = snapshotPolicy(policy);
   let currentLedger;
-  try { currentLedger = opts?.currentLedger ?? null; } catch {
+  try { currentLedger = fieldValue(opts, "currentLedger") ?? null; } catch {
     throw new Error(
       "lintPolicy options.currentLedger must be readable; value not echoed");
   }

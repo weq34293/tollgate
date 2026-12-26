@@ -62,3 +62,9 @@ export declare function parseLintArgs(argv: string[]): {
  *  Returns null on sole --help/-h (usage printed, nothing read). */
 export declare function main(
   argv?: string[]): Promise<ReturnType<typeof lintPolicy> | null>;
+/** True for a realm's Object.prototype (local or cross-realm). */
+export declare const isRealmObjectPrototype: (proto: unknown) => boolean;
+/** Read a known field without Object.prototype pollution. */
+export declare const fieldValue: (obj: unknown, key: string) => unknown;
+/** Shadow non-standard Object.prototype keys on a plain copy. */
+export declare const shadowPollution: <T extends object>(out: T) => T;

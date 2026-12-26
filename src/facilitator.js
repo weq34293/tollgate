@@ -17,7 +17,7 @@
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { buildNativeX402AuthEntry } from "./x402-auth.js";
 import { checkIntent, validateIntentPolicy } from "./intent.js";
-import { checkStrKey, echoArg, sanitizeErrorText, isNamedError, errorMessageOf, snapshotObject } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, isNamedError, errorMessageOf, snapshotObject, isRealmObjectPrototype } from "./lint.js";
 import { standaloneOpts, kindArg, keypairArg, seedShaped }
   from "./opts.js";
 
@@ -486,6 +486,10 @@ export async function facilitatorPost(opts, ...rest) {
            o = Object.getPrototypeOf(o), steps++) {
         if (steps >= 100 || protos.has(o)) bad();
         protos.add(o);
+        // Realm Object.prototype pollution (toJSON/tag/enumerable
+        // fields) is not a caller shape: the copy is
+        // null-prototype, so none of it enters the body.
+        if (o !== v && isRealmObjectPrototype(o)) continue;
         if (!toJsonChecked) {
           const d = Object.getOwnPropertyDescriptor(o, "toJSON");
           if (d) {
@@ -507,7 +511,7 @@ export async function facilitatorPost(opts, ...rest) {
             || o === Symbol.prototype) bad();
         if (o !== v) {
           const keys = Reflect.ownKeys(o);
-          if (o !== Object.prototype && o !== Array.prototype)
+          if (o !== Array.prototype)
             spend(keys.length);
           for (const k of keys) {
             if (typeof k !== "string") continue;
@@ -540,7 +544,9 @@ export async function facilitatorPost(opts, ...rest) {
         }
         const keys = Reflect.ownKeys(v);
         spend(keys.length);
-        const out = {};
+        // Null-prototype: polluted Object.prototype.toJSON
+        // must not run in the body stringify below.
+        const out = Object.create(null);
         for (const k of keys) {
           if (typeof k !== "string") continue;
           const d = Object.getOwnPropertyDescriptor(v, k);
@@ -610,12 +616,12 @@ export async function facilitatorPost(opts, ...rest) {
         "paymentPayload/paymentRequirements (nothing is sent); " +
         "use /verify or /settle to send a payment");
   } else {
-    body = JSON.stringify({
+    body = JSON.stringify(Object.assign(Object.create(null), {
       x402Version: 2,
       paymentPayload: bodyArg("paymentPayload", snap.paymentPayload),
       paymentRequirements: bodyArg("paymentRequirements",
         snap.paymentRequirements),
-    });
+    }));
   }
   const headers = { "Content-Type": "application/json",
     Accept: "application/json" };

@@ -4,7 +4,7 @@
 // second, drifting copy of the unknown-key / extra-argument /
 // throwing-getter discipline. Internal module: not part of the
 // curated package API.
-import { checkStrKey, echoArg } from "./lint.js";
+import { checkStrKey, echoArg, fieldValue } from "./lint.js";
 
 /** Standalone exported-function opts discipline (2026-12-25
  *  probe): rotateAgent/setMerchantCap/getMerchantCap/
@@ -69,7 +69,11 @@ export function standaloneOpts(name, opts, fields, rest, identity = null,
   }
   const snap = {};
   for (const k of fields) {
-    try { snap[k] = opts[k]; } catch {
+    // fieldValue: Object.prototype pollution must not fill a
+    // field the caller never supplied (polluted ownerKeypair/
+    // rpcUrl rode in, 2026-12-26 probe); class-prototype
+    // fields still read.
+    try { snap[k] = fieldValue(opts, k); } catch {
       throw new Error(
         `${name} argument ${k} must be readable; value not echoed`);
     }

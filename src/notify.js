@@ -59,6 +59,7 @@
 //   node src/notify.js --vault C… --vault C… \
 //     --webhook C…=https://hooks.slack.com/…  # dedicated webhook per vault
 //     --webhook https://example.test/hook     # global fallback for the rest
+import { types } from "node:util";
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
@@ -67,7 +68,8 @@ import { fetchVaultEvents } from "./indexer.js";
 import { getPending, fromStroops, rpcFromEnv } from "./vault.js";
 import { parseDemoJson, validateVaultDeployment } from "./demo-env.js";
 import { checkStrKey, echoArg, sanitizeErrorText,
-  snapshotObject, snapshotArray, snapshotArgv } from "./lint.js";
+  snapshotObject, snapshotArray, snapshotArgv, fieldValue,
+  shadowPollution } from "./lint.js";
 
 export const DEFAULT_INTERVAL_SEC = 15;
 /** Re-notify a pending request this many ledgers before it expires
@@ -1182,13 +1184,17 @@ const commandLines = (n) => n.event === "expired"
 // what JSON.stringify would have emitted for it. Honest generic
 // JSON data is byte-identical; identity and prototype behavior
 // are not preserved.
-const GENERIC_BUILTIN_IDENTITY = new Set([
-  Date.prototype, String.prototype, Number.prototype,
-  Boolean.prototype]);
-const GENERIC_BUILTIN_EMPTY = new Set([
-  Map.prototype, Set.prototype, WeakMap.prototype,
-  WeakSet.prototype, RegExp.prototype, Promise.prototype,
-  Error.prototype, ArrayBuffer.prototype, DataView.prototype]);
+// util.types internal-slot checks, not prototype identity:
+// a cross-realm Date/String wrapper missed the local-prototype
+// sets and mangled to {} / an index object, changing the JSON
+// bytes (2026-12-26 probe); a forged prototype/tag convicts
+// nothing.
+const genericBuiltinIdentity = (v) => types.isDate(v)
+  || types.isBoxedPrimitive(v);
+const genericBuiltinEmpty = (v) => types.isMap(v) || types.isSet(v)
+  || types.isWeakMap(v) || types.isWeakSet(v) || types.isRegExp(v)
+  || types.isPromise(v) || types.isNativeError(v)
+  || types.isAnyArrayBuffer(v) || types.isDataView(v);
 function snapshotGenericPayload(top) {
   let budget = 10000;
   // Sentinel, not a message match: a getter throwing a forged
@@ -1224,10 +1230,9 @@ function snapshotGenericPayload(top) {
       const descs = new Map(keys.map((k) =>
         [k, Object.getOwnPropertyDescriptor(v, k)]));
       const ownToJson = descs.has("toJSON");
-      if (!ownToJson && (GENERIC_BUILTIN_IDENTITY.has(proto)
-          || (typeof Buffer !== "undefined" && Buffer.isBuffer(v)
-            && proto === Buffer.prototype)
-          || (GENERIC_BUILTIN_EMPTY.has(proto)
+      if (!ownToJson && (genericBuiltinIdentity(v)
+          || (typeof Buffer !== "undefined" && Buffer.isBuffer(v))
+          || (genericBuiltinEmpty(v)
             && ![...descs.values()].some((d) => d?.enumerable))))
         return v;
       const out = {};
@@ -1239,7 +1244,8 @@ function snapshotGenericPayload(top) {
           value: walk("value" in d ? d.value : v[k], seen, depth + 1),
           enumerable: true, writable: true, configurable: true });
       }
-      return out;
+      // Polluted toJSON/absent fields shadowed (lint.js).
+      return shadowPollution(out);
     } catch (e) {
       if (refusals.has(e)) throw e;
       refuse("a readable generic payload");
@@ -1274,6 +1280,14 @@ export function formatWebhookPayload(notification, format = "json") {
           "an approval notification object");
       return Array.isArray(n) ? snapshotGenericPayload(n) : n;
     }
+    // Exact builtin exotic top-level (local or cross-realm):
+    // identity/bytes through the generic walk; snapshotObject
+    // refuses exotics, so route before it. A vault claim on an
+    // exotic still goes through the assert path and refuses.
+    if ((genericBuiltinIdentity(n) || genericBuiltinEmpty(n)
+        || (typeof Buffer !== "undefined" && Buffer.isBuffer(n)))
+        && fieldValue(n, "vault") === undefined)
+      return snapshotGenericPayload(n);
     const snap = snapshotNotification(n);
     if (snap.vault !== undefined)
       return assertHandBuiltNotification(snap);
@@ -1288,13 +1302,7 @@ export function formatWebhookPayload(notification, format = "json") {
     // already read once into it, and a second read is the flip.
     // An exact builtin exotic has no fields in the snapshot and
     // keeps identity through the walk's own check.
-    let proto;
-    try { proto = Object.getPrototypeOf(n); } catch { proto = null; }
-    return GENERIC_BUILTIN_IDENTITY.has(proto)
-        || GENERIC_BUILTIN_EMPTY.has(proto)
-        || (typeof Buffer !== "undefined" && Buffer.isBuffer(n))
-      ? snapshotGenericPayload(n)
-      : snapshotGenericPayload(snap);
+    return snapshotGenericPayload(snap);
   }
   // Slack/Discord shapes are approval notifications, never generic:
   // a vaultless seed message rode them verbatim (2026-12-25 probe).

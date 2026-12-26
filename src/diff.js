@@ -36,7 +36,8 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { lintPolicy, parseStroops, fmtStroops, showValue, termSafe, echoArg,
-  sanitizeErrorText, errorMessageOf, snapshotPolicy, snapshotArgv }
+  sanitizeErrorText, errorMessageOf, snapshotPolicy, snapshotArgv,
+  isRealmObjectPrototype }
   from "./lint.js";
 
 const KNOWN = new Set(["perTxCap", "windowLimit", "windowLedgers",
@@ -360,16 +361,21 @@ export function diffPolicies(oldPolicy, newPolicy) {
       seen.set(a, b);
       const aArr = Array.isArray(a), bArr = Array.isArray(b);
       if (aArr !== bArr) return false;
+      // Width bound (2026-12-26 ownKeys probe): a giant nested
+      // unknown field walked whole; past the snapshot bounds it
+      // compares changed/review, never same.
       if (aArr)
-        return a.length === b.length && a.every((v, i) =>
+        return a.length === b.length && a.length <= 100_000
+          && a.every((v, i) =>
           (i in a) === (i in b) && sameField(v, b[i], depth + 1, seen));
       const plain = (v) => {
         const p = Object.getPrototypeOf(v);
-        return p === Object.prototype || p === null;
+        return p === null || isRealmObjectPrototype(p);
       };
       if (!plain(a) || !plain(b)) return false;
       const ka = Object.keys(a), kb = Object.keys(b);
-      return ka.length === kb.length && ka.every((k) =>
+      return ka.length === kb.length && ka.length <= 10_000
+        && ka.every((k) =>
         Object.hasOwn(b, k) && sameField(a[k], b[k], depth + 1, seen));
     } catch { return false; }
   };

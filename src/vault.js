@@ -6,7 +6,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { checkVaultTtl, maintainVaultTtl, SOROBAN_RPC_URL } from "./ttl.js";
 import { toStroops, fromStroops, I128_MAX } from "./amount.js";
 import { checkIntent, validateIntentPolicy } from "./intent.js";
-import { checkStrKey, echoArg, sanitizeErrorText, sanitizeRpcErrorText, isNamedError, snapshotObject, snapshotArray } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, sanitizeRpcErrorText, isNamedError, snapshotObject, snapshotArray, fieldValue } from "./lint.js";
 import { standaloneOpts, kindArg, keypairArg as ownerKeypairArg } from "./opts.js";
 
 export { toStroops, fromStroops } from "./amount.js";
@@ -1553,7 +1553,7 @@ export class VaultClient {
     }
     const out = {};
     for (const k of ["to", "amountXlm", "intent"]) {
-      try { out[k] = opts[k]; } catch {
+      try { out[k] = fieldValue(opts, k); } catch {
         throw new Error(
           `${name} argument ${k} must be readable; value not echoed`);
       }
@@ -1574,7 +1574,7 @@ export class VaultClient {
             `ignore it`);
       const snap = {};
       for (const k of ["category", "resourceUrl"]) {
-        try { snap[k] = intent[k]; } catch {
+        try { snap[k] = fieldValue(intent, k); } catch {
           throw new Error(
             `${name} argument intent.${k} must be readable; ` +
             `value not echoed`);
@@ -1777,7 +1777,7 @@ function snapshotTtlOpts(opts, allowed, name) {
   }
   const out = {};
   for (const k of allowed) {
-    try { out[k] = opts[k]; } catch {
+    try { out[k] = fieldValue(opts, k); } catch {
       throw new Error(`${name} option ${k} must be readable; value not echoed`);
     }
   }
@@ -1968,7 +1968,7 @@ export class OwnerClient {
     }
     const snap = {};
     for (const k of fields) {
-      try { snap[k] = opts[k]; } catch {
+      try { snap[k] = fieldValue(opts, k); } catch {
         throw new Error(
           `updateLimits argument ${k} must be readable; value not echoed`);
       }

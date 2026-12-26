@@ -50,7 +50,7 @@ import { VaultClient, rpcUrlFromEnv } from "./vault.js";
 import { simulate } from "./simulate.js";
 import { recommendPolicy } from "./recommend.js";
 import { guardNoArgs } from "./no-args.js";
-import { lintPolicy, sanitizeErrorText, checkStrKey, jsonSafeValue, echoArg } from "./lint.js";
+import { lintPolicy, sanitizeErrorText, checkStrKey, jsonSafeValue, echoArg, shadowPollution } from "./lint.js";
 import { diffPolicies } from "./diff.js";
 import { validateIntentPolicy } from "./intent.js";
 
@@ -663,26 +663,41 @@ function validateArgs(name, args) {
 // data and snapshot byte-identical; a getter runs once and its
 // value is what validates and executes. Cycles/depth past any
 // schema refuse named instead of recursing bare.
-function snapshotArgs(value, depth = 0, seen = new WeakSet()) {
+function snapshotArgs(value, depth = 0, seen = new WeakSet(),
+    budget = { left: 50_000 }) {
   if (value === null || typeof value !== "object") return value;
   if (depth > 100 || seen.has(value))
     throw new Error("tool arguments must be JSON-shaped " +
       "(no cycles, nesting at most 100); value not echoed");
   seen.add(value);
   try {
+    // Width budget (2026-12-26 ownKeys probe): giant-width
+    // objects copied whole and a sparse huge array index-walked
+    // before any schema check. Length charged before the loop
+    // it bounds; honest tool args are orders below this.
     if (Array.isArray(value)) {
+      if ((budget.left -= value.length) < 0)
+        throw new Error("tool arguments must be JSON-shaped " +
+          "(at most 50000 fields/elements); value not echoed");
       const out = [];
       out.length = value.length;
       for (let i = 0; i < value.length; i++)
-        if (i in value) out[i] = snapshotArgs(value[i], depth + 1, seen);
+        if (i in value)
+          out[i] = snapshotArgs(value[i], depth + 1, seen, budget);
       return out;
     }
+    const keys = Object.keys(value);
+    if ((budget.left -= keys.length) < 0)
+      throw new Error("tool arguments must be JSON-shaped " +
+        "(at most 50000 fields/elements); value not echoed");
     const out = {};
-    for (const key of Object.keys(value))
+    for (const key of keys)
       Object.defineProperty(out, key, { enumerable: true,
         writable: true, configurable: true,
-        value: snapshotArgs(value[key], depth + 1, seen) });
-    return out;
+        value: snapshotArgs(value[key], depth + 1, seen, budget) });
+    // Absent args read absent under Object.prototype
+    // pollution, never a polluted policy (lint.js).
+    return shadowPollution(out);
   } catch (e) {
     if (e?.message?.startsWith("tool arguments must be JSON-shaped"))
       throw e;
