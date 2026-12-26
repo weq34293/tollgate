@@ -43,6 +43,51 @@ const I128_MAX = 2n ** 127n - 1n;
 // and spends in the same representation. Re-exported for diff/tests.
 export { parseStroops } from "./amount.js";
 
+// --- Endpoint network discipline (shared) ---------------------------
+// Tollgate signs testnet only (passphrase hardcoded), so an
+// endpoint that provably serves another network is never an
+// honest config — it is a misconfiguration or a hijacked env
+// var silently reading mainnet state as testnet fact (Horizon
+// denial history, RPC simulations) or receiving the facilitator
+// apiKey + signed payload. Provably-non-testnet hosts refuse
+// named instead of warning: a warning from a library
+// constructor is invisible or corrupts MCP's stdout protocol,
+// and junk config already refuses named at startup. Unknown
+// hosts stay allowed: an operator's own provider / self-hosted
+// private testnet node is a trust decision, indistinguishable
+// by name from a lookalike (testnet.evil.com), so refusing by
+// name would break BYO endpoints without stopping a hostile
+// one. Provable means: an official stellar.org host other than
+// the three testnet endpoints, or a DNS label naming
+// mainnet/futurenet/pubnet as a token (mainnet.*,
+// soroban-mainnet.*, mainnet-rpc.*). Mirrored in
+// scripts/lib-endpoints.sh (same host rule, same wording).
+const TESTNET_STELLAR_HOSTS = new Set([
+  "soroban-testnet.stellar.org",
+  "horizon-testnet.stellar.org",
+  "friendbot.stellar.org",
+]);
+export function isNonTestnetHost(hostname) {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  if ((host === "stellar.org" || host.endsWith(".stellar.org"))
+      && !TESTNET_STELLAR_HOSTS.has(host)) return true;
+  return host.split(".").some((label) =>
+    /^(?:mainnet|futurenet|pubnet)(?:-|$)/.test(label)
+    || /-(?:mainnet|futurenet|pubnet)$/.test(label));
+}
+/** Named refusal for a provably non-testnet endpoint host;
+ *  `label` names the config surface, value never echoed. */
+export function assertTestnetHost(url, label) {
+  if (isNonTestnetHost(url.hostname)) {
+    throw new Error(
+      `${label} points at a non-testnet Stellar host ` +
+      `(mainnet/futurenet/pubnet); Tollgate signs testnet only, ` +
+      `so this is a misconfiguration or a hijacked endpoint — ` +
+      `refusing instead of silently using another network as ` +
+      `testnet (value not echoed)`);
+  }
+}
+
 // --- StrKey validation (pure JS, no dependency) ---------------------
 // Stellar StrKey = base32 (RFC 4648, no padding) of
 // versionByte || payload || crc16Xmodem(versionByte || payload),

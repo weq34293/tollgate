@@ -17,7 +17,7 @@
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { buildNativeX402AuthEntry } from "./x402-auth.js";
 import { checkIntent, validateIntentPolicy } from "./intent.js";
-import { checkStrKey, echoArg, sanitizeErrorText, isNamedError, errorMessageOf, snapshotObject, isRealmObjectPrototype, shadowPollution, guardJsonTree } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, isNamedError, errorMessageOf, snapshotObject, isRealmObjectPrototype, shadowPollution, guardJsonTree, assertTestnetHost } from "./lint.js";
 import { standaloneOpts, kindArg, keypairArg, seedShaped }
   from "./opts.js";
 
@@ -354,6 +354,11 @@ export function validateFacilitatorUrl(facilitatorUrl, ...rest) {
   if (url.username || url.password || url.search || url.hash) {
     throw new Error("facilitatorUrl must not carry userinfo, a query string, or a fragment (value not echoed)");
   }
+  // Same network discipline as the RPC/Horizon endpoints
+  // (assertTestnetHost in lint.js): the payload network is
+  // pinned stellar:testnet, but a mainnet-named facilitator
+  // would still receive the apiKey and signed payload.
+  assertTestnetHost(url, "facilitatorUrl");
   const loopback = LOOPBACK_HOST.test(url.hostname);
   if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
     throw new Error(

@@ -73,3 +73,12 @@ export declare const shadowPollution: <T extends object>(out: T) => T;
 export declare const guardJsonTree: <T>(v: T) => T;
 /** Guard then deep-freeze a static exported tree. */
 export declare const guardFrozenTree: <T>(v: T) => T;
+/** True when a hostname provably serves a non-testnet Stellar
+ *  network (official stellar.org host other than the three
+ *  testnet endpoints, or a mainnet/futurenet/pubnet DNS label
+ *  token); unknown own-provider hosts are false. */
+export declare const isNonTestnetHost: (hostname: string) => boolean;
+/** Named refusal for a provably non-testnet endpoint host;
+ *  label names the config surface, value never echoed. */
+export declare const assertTestnetHost: (
+  url: URL, label: string) => void;

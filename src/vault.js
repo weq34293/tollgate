@@ -6,7 +6,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { checkVaultTtl, maintainVaultTtl, SOROBAN_RPC_URL } from "./ttl.js";
 import { toStroops, fromStroops, I128_MAX } from "./amount.js";
 import { checkIntent, validateIntentPolicy } from "./intent.js";
-import { checkStrKey, echoArg, sanitizeErrorText, sanitizeRpcErrorText, isNamedError, snapshotObject, snapshotArray, fieldValue, shadowPollution, guardJsonTree, guardFrozenTree } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, sanitizeRpcErrorText, isNamedError, snapshotObject, snapshotArray, fieldValue, shadowPollution, guardJsonTree, guardFrozenTree, assertTestnetHost } from "./lint.js";
 
 import { standaloneOpts, kindArg, keypairArg as ownerKeypairArg } from "./opts.js";
 
@@ -46,7 +46,6 @@ export const rpc = new StellarSdk.rpc.Server(SOROBAN_RPC);
 // simulations and confirmations for signed spends. Errors never
 // echo the URL: provider API keys ride in its path/query.
 const LOOPBACK_HOST = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
-
 /** Shared endpoint discipline (Soroban RPC + Horizon): https
  *  anywhere, plaintext http only to a loopback node/mock, no
  *  userinfo/fragment, value never echoed (provider keys ride in
@@ -54,7 +53,9 @@ const LOOPBACK_HOST = /^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
  *  refusal; the rules are identical. Horizon adds one: no query
  *  string, because the base is path-appended (/accounts/…,
  *  /transactions/…) and a ?key=… base would silently break every
- *  scan instead of failing named at startup. */
+ *  scan instead of failing named at startup. Provably
+ *  non-testnet hosts refuse too (assertTestnetHost in lint.js,
+ *  mirrored in scripts/lib-endpoints.sh). */
 function assertEndpointUrl(value, label, kind) {
   if (typeof value !== "string" || !value.trim()) {
     throw new Error(`${label} must be a non-empty https ${kind} URL string`);
@@ -83,6 +84,7 @@ function assertEndpointUrl(value, label, kind) {
           `as on-chain fact`) +
       ` (value not echoed)`);
   }
+  assertTestnetHost(url, label);
   return trimmed;
 }
 

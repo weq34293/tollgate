@@ -47,6 +47,36 @@ _tollgate_endpoint() { # $1=env name, $2=raw value; echoes trimmed URL or fails
     echo "$name must not carry userinfo (value not echoed); put provider keys in the path/query" >&2
     return 1 ;;
   esac
+  # Network discipline, mirrored in src/vault.js
+  # isNonTestnetHost (same host rule, same refusal wording):
+  # Tollgate signs testnet only, so a provably non-testnet host
+  # (official stellar.org other than the three testnet
+  # endpoints, or a DNS label naming mainnet/futurenet/pubnet
+  # as a token) is a misconfiguration or hijacked env var and
+  # refuses named. Unknown hosts stay allowed: an operator's
+  # own provider / self-hosted private testnet node is a trust
+  # decision, indistinguishable by name from a lookalike.
+  local host="$authority"
+  case "$host" in
+    \[*\]*) host="${host%%\]*}"; host="${host#\[}" ;;
+    *) host="${host%%:*}" ;;
+  esac
+  host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
+  host="${host%.}"
+  case "$host" in
+    soroban-testnet.stellar.org|horizon-testnet.stellar.org|friendbot.stellar.org) ;;
+    stellar.org|*.stellar.org)
+      echo "$name points at a non-testnet Stellar host (mainnet/futurenet/pubnet); Tollgate signs testnet only, so this is a misconfiguration or a hijacked endpoint — refusing instead of silently using another network as testnet (value not echoed)" >&2
+      return 1 ;;
+  esac
+  local net
+  for net in mainnet futurenet pubnet; do
+    case "$host" in
+      "$net"|"$net".*|*."$net"|*."$net".*|"$net"-*|*."$net"-*|*-"$net"|*-"$net".*)
+        echo "$name points at a non-testnet Stellar host (mainnet/futurenet/pubnet); Tollgate signs testnet only, so this is a misconfiguration or a hijacked endpoint — refusing instead of silently using another network as testnet (value not echoed)" >&2
+        return 1 ;;
+    esac
+  done
   # The friendbot base gets "?addr=..." appended by the deploy
   # scripts: a base already carrying ?query/#fragment would put
   # addr inside the fragment, funding would silently never happen
