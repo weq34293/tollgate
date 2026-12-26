@@ -630,24 +630,69 @@ export async function facilitatorPost(opts, ...rest) {
     headers,
     body,
   });
-  let status, text;
+  // Response size cap (2026-12-26 probe): res.text() buffered
+  // the whole body unbounded — an 8 MiB padded settle body was
+  // produced, parsed, scrub-copied, retained and read as
+  // "settled", and a slow drip was bounded only by the timeout
+  // (memory = bandwidth x time). An honest /supported with 50
+  // kinds is ~5 KB; verify/settle bodies are a few hundred
+  // bytes, so 1 MiB is generous headroom. A streamed body is
+  // read to the cap and cancelled past it (never drained); a
+  // text()-only fake is byte-measured after the fact. Oversized
+  // returns the not-echoed marker below, so verify is never
+  // accepted and settle reads "unknown" — reconcile, never a
+  // blind retry on a padded verdict.
+  const MAX_RESPONSE_BYTES = 1_048_576;
+  let status, text, tooLarge = false;
   try {
     if (!res || typeof res !== "object"
-        || !Number.isInteger(res.status)
-        || typeof res.text !== "function")
+        || !Number.isInteger(res.status))
       throw new Error("shape");
     status = res.status;
-    text = await res.text();
-    if (typeof text !== "string") throw new Error("shape");
+    if (typeof res.body?.getReader === "function") {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let bytes = 0;
+      text = "";
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || typeof value.byteLength !== "number")
+            throw new Error("shape");
+          bytes += value.byteLength;
+          if (bytes > MAX_RESPONSE_BYTES) {
+            tooLarge = true;
+            try { await reader.cancel(); } catch { /* done */ }
+            break;
+          }
+          text += decoder.decode(value, { stream: true });
+        }
+      } finally {
+        try { reader.releaseLock(); } catch { /* cancelled */ }
+      }
+      if (!tooLarge) text += decoder.decode();
+    } else if (typeof res.text === "function") {
+      text = await res.text();
+      if (typeof text !== "string") throw new Error("shape");
+      tooLarge = Buffer.byteLength(text, "utf8")
+        > MAX_RESPONSE_BYTES;
+    } else {
+      throw new Error("shape");
+    }
   } catch {
     throw new Error("facilitatorPost response must be a fetch " +
       "Response {status, text()}; value not echoed");
   }
   let parsed;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    parsed = { raw: text.slice(0, 500) };
+  if (tooLarge) {
+    parsed = { raw: "(response body too large; not echoed)" };
+  } else {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = { raw: text.slice(0, 500) };
+    }
   }
   // A facilitator (or proxy) that echoes the Authorization
   // header in an error body must not turn "apiKey never
