@@ -24,13 +24,18 @@ echo "wasm sha256 $WASM_SHA256"
 
 for name in tollgate-owner tollgate-agent tollgate-merchant tollgate-stranger; do
   stellar keys generate "$name" --network $NET >/dev/null 2>&1 || true
-  curl -s "$TOLLGATE_FRIENDBOT?addr=$(stellar keys address "$name")" >/dev/null || true
+  curl -sg "$TOLLGATE_FRIENDBOT?addr=$(stellar keys address "$name")" >/dev/null || true
 done
 OWNER=$(stellar keys address tollgate-owner)
 AGENT=$(stellar keys address tollgate-agent)
 MERCHANT=$(stellar keys address tollgate-merchant)
 STRANGER=$(stellar keys address tollgate-stranger)
 TOKEN=$(stellar contract id asset --asset native --network $NET)
+_tollgate_assert_id "owner address" "$OWNER" G
+_tollgate_assert_id "agent address" "$AGENT" G
+_tollgate_assert_id "merchant address" "$MERCHANT" G
+_tollgate_assert_id "stranger address" "$STRANGER" G
+_tollgate_assert_id "token contract id" "$TOKEN" C
 echo "owner=$OWNER agent=$AGENT merchant=$MERCHANT token=$TOKEN"
 
 # Policy: per-tx cap 2 XLM, approval threshold 1 XLM (native x402 is
@@ -40,18 +45,28 @@ VAULT=$(stellar contract deploy --wasm "$WASM" --source tollgate-owner --network
   --owner "$OWNER" --agent "$AGENT" --token "$TOKEN" \
   --per_tx_cap 20000000 --window_limit 50000000 --window_ledgers 17280 \
   --max_txs_per_window 10 --expires_ledger 0 --approval_threshold 10000000)
+_tollgate_assert_id "vault contract id" "$VAULT" C
 echo "vault=$VAULT"
 
+# Retry ONLY pre-submission rejections (preflight queue / 429 /
+# connection refused: the tx provably never landed). Retrying every
+# failure re-executed a deposit whose CLI call errored ambiguously
+# after landing (double-fund); contract denials fail fast, surfaced.
 invoke() {
-  local attempt
+  local attempt out err
+  err=$(mktemp) || return 1
   for attempt in 1 2 3 4 5 6; do
-    if stellar contract invoke --id "$VAULT" --network $NET ${TOLLGATE_RPC_ARGS[@]+"${TOLLGATE_RPC_ARGS[@]}"} "$@"; then
-      return 0
+    if out=$(stellar contract invoke --id "$VAULT" --network $NET ${TOLLGATE_RPC_ARGS[@]+"${TOLLGATE_RPC_ARGS[@]}"} "$@" 2>"$err"); then
+      [ -n "$out" ] && printf '%s\n' "$out"
+      cat "$err" >&2; rm -f "$err"; return 0
+    fi
+    if [ "$attempt" = 6 ] || ! grep -qiE 'preflight queue|429|too many requests|rate.?limit|connection refused' "$err"; then
+      [ -n "$out" ] && printf '%s\n' "$out"
+      cat "$err" >&2; rm -f "$err"; return 1
     fi
     echo "  invoke retry $attempt (RPC busy?)" >&2
     sleep $((attempt * 8))
   done
-  return 1
 }
 invoke --source tollgate-owner -- deposit --amount 100000000 >/dev/null
 invoke --source tollgate-owner -- add_merchant --merchant "$MERCHANT" >/dev/null

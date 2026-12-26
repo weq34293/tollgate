@@ -28,7 +28,7 @@ const STELLAR_STUB = `#!/usr/bin/env bash
 echo "stellar $*" >> "$STUB_LOG"
 case "$1 $2" in
   "keys generate") exit 0;;
-  "keys address") printf 'G%s\\n' "$(printf '%s' "$3" | tr -cd 'A-Z')AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" | cut -c1-56; exit 0;;
+  "keys address") printf 'G%s\\n' "$(printf '%s' "$3" | tr -cd 'A-Z' | head -c 55)AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" | cut -c1-56; exit 0;;
   "contract build") echo BUILD >> "$STUB_LOG"; exit 0;;
   "contract id") echo "CTOKENAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"; exit 0;;
   "contract deploy") echo "CVAULTAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"; exit 0;;

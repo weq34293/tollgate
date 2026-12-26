@@ -27,13 +27,18 @@ WASM=contracts/policy-vault/target/wasm32v1-none/release/policy_vault.wasm
 
 for name in tollgate-owner tollgate-agent tollgate-merchant tollgate-stranger; do
   stellar keys generate "$name" --network $NET >/dev/null 2>&1 || true
-  curl -s "$TOLLGATE_FRIENDBOT?addr=$(stellar keys address "$name")" >/dev/null || true
+  curl -sg "$TOLLGATE_FRIENDBOT?addr=$(stellar keys address "$name")" >/dev/null || true
 done
 OWNER=$(stellar keys address tollgate-owner)
 AGENT=$(stellar keys address tollgate-agent)
 MERCHANT=$(stellar keys address tollgate-merchant)
 STRANGER=$(stellar keys address tollgate-stranger)
 TOKEN=$(stellar contract id asset --asset native --network $NET)
+_tollgate_assert_id "owner address" "$OWNER" G
+_tollgate_assert_id "agent address" "$AGENT" G
+_tollgate_assert_id "merchant address" "$MERCHANT" G
+_tollgate_assert_id "stranger address" "$STRANGER" G
+_tollgate_assert_id "token contract id" "$TOKEN" C
 echo "owner=$OWNER agent=$AGENT merchant=$MERCHANT token=$TOKEN"
 
 # Policy: per-tx cap 2 XLM, window 5 XLM / 17280 ledgers (~1 day), max 10 txs.
@@ -41,6 +46,7 @@ VAULT=$(stellar contract deploy --wasm "$WASM" --source tollgate-owner --network
   --owner "$OWNER" --agent "$AGENT" --token "$TOKEN" \
   --per_tx_cap 20000000 --window_limit 50000000 --window_ledgers 17280 \
   --max_txs_per_window 10 --expires_ledger 0 --approval_threshold 0)
+_tollgate_assert_id "vault contract id" "$VAULT" C
 echo "vault=$VAULT"
 
 invoke() { stellar contract invoke --id "$VAULT" --network $NET ${TOLLGATE_RPC_ARGS[@]+"${TOLLGATE_RPC_ARGS[@]}"} "$@"; }
@@ -118,6 +124,13 @@ echo "vault balance (stroops):"; invoke --source tollgate-owner -- vault_balance
 MERCHANT_CAP=0
 [ "$KEEP_LIVE" = "1" ] && MERCHANT_CAP=20000000
 mkdir -p demo
+# Evidence write must not follow a planted symlink (a hostile
+# checkout could point it at e.g. ~/.bashrc and the deploy would
+# overwrite it with JSON).
+if [ -L demo ] || [ -L demo/vault-deployment.json ]; then
+  echo "refusing: demo/vault-deployment.json (or demo/) is a symlink; not writing evidence through it" >&2
+  exit 1
+fi
 cat > demo/vault-deployment.json <<EOF
 {
   "network": "testnet",

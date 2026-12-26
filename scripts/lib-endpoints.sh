@@ -10,6 +10,13 @@
 # expand as ${TOLLGATE_RPC_ARGS[@]+"${TOLLGATE_RPC_ARGS[@]}"}) and
 # TOLLGATE_FRIENDBOT (base URL, no trailing slash).
 
+# The deploy scripts pass owner/agent secrets and the provider-key
+# RPC URL through shell variables: under `bash -x` (the natural
+# debug move, and what CI xtrace does) every assignment would trace
+# the secret into the log. Tracing stays off from here on; the
+# scripts' own echo lines remain the progress record.
+set +x
+
 _tollgate_endpoint() { # $1=env name, $2=raw value; echoes trimmed URL or fails
   local name="$1" v="$2"
   v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
@@ -23,6 +30,22 @@ _tollgate_endpoint() { # $1=env name, $2=raw value; echoes trimmed URL or fails
   esac
   case "$v" in *[[:space:]]*)
     echo "$name must be a single URL without whitespace" >&2; return 1 ;;
+  esac
+  # Same rejections as the JS clients (src/vault.js
+  # assertEndpointUrl): userinfo would put credentials in the
+  # stellar CLI's ps-visible --rpc-url argv (and in curl's), a
+  # #fragment is never sent to the server so the endpoint the
+  # operator thinks they pinned is not the one used, and
+  # backslash/control characters parse differently across URL
+  # parsers (host confusion: https://good\@evil).
+  case "$v" in *[[:cntrl:]]*|*'#'*|*'\'*)
+    echo "$name must not carry a fragment, backslash or control characters (value not echoed)" >&2
+    return 1 ;;
+  esac
+  local authority="${v#*://}"; authority="${authority%%[/?]*}"
+  case "$authority" in *@*)
+    echo "$name must not carry userinfo (value not echoed); put provider keys in the path/query" >&2
+    return 1 ;;
   esac
   # The friendbot base gets "?addr=..." appended by the deploy
   # scripts: a base already carrying ?query/#fragment would put
@@ -43,3 +66,17 @@ _rpc="$(_tollgate_endpoint TOLLGATE_RPC_URL "${TOLLGATE_RPC_URL:-}")" || exit 1
 TOLLGATE_FRIENDBOT="$(_tollgate_endpoint TOLLGATE_FRIENDBOT_URL "${TOLLGATE_FRIENDBOT_URL:-}")" || exit 1
 [ -n "$TOLLGATE_FRIENDBOT" ] || TOLLGATE_FRIENDBOT="https://friendbot.stellar.org"
 unset _rpc
+
+# CLI-returned ids are interpolated into invoke args, a JSON
+# allowlist argument and the demo/*.json evidence/registry heredocs.
+# A malformed or hostile value (quote, newline, extra CLI output
+# line) would corrupt that JSON or redirect a deposit; refuse
+# anything that is not a well-formed StrKey before money moves.
+# $1=label, $2=value, $3=prefix (G account / C contract). The value
+# is not echoed: malformed CLI output is untrusted text.
+_tollgate_assert_id() {
+  if [[ ! "$2" =~ ^$3[A-Z2-7]{55}$ ]]; then
+    echo "refusing: $1 returned by the stellar CLI is not a well-formed $3... id (56-char StrKey); not deploying or moving funds toward it" >&2
+    return 1
+  fi
+}

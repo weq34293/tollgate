@@ -17,18 +17,23 @@ WASM=contracts/policy-vault/target/wasm32v1-none/release/policy_vault.wasm
 
 for name in tollgate-owner tollgate-agent tollgate-merchant; do
   stellar keys generate "$name" --network $NET >/dev/null 2>&1 || true
-  curl -s "$TOLLGATE_FRIENDBOT?addr=$(stellar keys address "$name")" >/dev/null || true
+  curl -sg "$TOLLGATE_FRIENDBOT?addr=$(stellar keys address "$name")" >/dev/null || true
 done
 OWNER=$(stellar keys address tollgate-owner)
 AGENT=$(stellar keys address tollgate-agent)
 MERCHANT=$(stellar keys address tollgate-merchant)
 TOKEN=$(stellar contract id asset --asset native --network $NET)
+_tollgate_assert_id "owner address" "$OWNER" G
+_tollgate_assert_id "agent address" "$AGENT" G
+_tollgate_assert_id "merchant address" "$MERCHANT" G
+_tollgate_assert_id "token contract id" "$TOKEN" C
 echo "owner=$OWNER agent=$AGENT merchant=$MERCHANT"
 
 VAULT=$(stellar contract deploy --wasm "$WASM" --source tollgate-owner --network $NET ${TOLLGATE_RPC_ARGS[@]+"${TOLLGATE_RPC_ARGS[@]}"} -- \
   --owner "$OWNER" --agent "$AGENT" --token "$TOKEN" \
   --per_tx_cap 25000000 --window_limit 50000000 --window_ledgers 17280 \
   --max_txs_per_window 10 --expires_ledger 0 --approval_threshold 10000000)
+_tollgate_assert_id "vault contract id" "$VAULT" C
 echo "approval vault=$VAULT"
 
 invoke() { stellar contract invoke --id "$VAULT" --network $NET ${TOLLGATE_RPC_ARGS[@]+"${TOLLGATE_RPC_ARGS[@]}"} "$@"; }

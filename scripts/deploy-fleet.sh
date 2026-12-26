@@ -29,11 +29,14 @@ for name in tollgate-owner tollgate-merchant tollgate-stranger \
             tollgate-agent-approval tollgate-agent-capped \
             tollgate-usdc-issuer; do
   stellar keys generate "$name" --network $NET >/dev/null 2>&1 || true
-  curl -s "$TOLLGATE_FRIENDBOT?addr=$(stellar keys address "$name")" >/dev/null || true
+  curl -sg "$TOLLGATE_FRIENDBOT?addr=$(stellar keys address "$name")" >/dev/null || true
 done
 OWNER=$(stellar keys address tollgate-owner)
 MERCHANT=$(stellar keys address tollgate-merchant)
 XLM=$(stellar contract id asset --asset native --network $NET)
+_tollgate_assert_id "owner address" "$OWNER" G
+_tollgate_assert_id "merchant address" "$MERCHANT" G
+_tollgate_assert_id "token contract id" "$XLM" C
 
 deploy_vault() { # agent_key token cap window maxtxs approval_threshold
   stellar contract deploy --wasm "$WASM" --source tollgate-owner --network $NET ${TOLLGATE_RPC_ARGS[@]+"${TOLLGATE_RPC_ARGS[@]}"} -- \
@@ -43,31 +46,45 @@ deploy_vault() { # agent_key token cap window maxtxs approval_threshold
 }
 # Testnet RPC preflight queue fills under load ("preflight queue full;
 # retry later"): retry invokes with backoff instead of aborting the
-# whole fleet deploy half-way.
+# whole fleet deploy half-way. ONLY pre-submission rejections retry
+# (preflight queue / 429 / connection refused: the tx provably never
+# landed). Retrying every failure re-executed spends whose CLI call
+# errored ambiguously after landing (double-pay), and burned 6
+# attempts on contract denials; those now fail fast, error surfaced.
 invoke() {
-  local attempt
+  local attempt out err
+  err=$(mktemp) || return 1
   for attempt in 1 2 3 4 5 6; do
-    if stellar contract invoke --id "$1" --network $NET ${TOLLGATE_RPC_ARGS[@]+"${TOLLGATE_RPC_ARGS[@]}"} "${@:2}"; then
-      return 0
+    if out=$(stellar contract invoke --id "$1" --network $NET ${TOLLGATE_RPC_ARGS[@]+"${TOLLGATE_RPC_ARGS[@]}"} "${@:2}" 2>"$err"); then
+      [ -n "$out" ] && printf '%s\n' "$out"
+      cat "$err" >&2; rm -f "$err"; return 0
+    fi
+    if [ "$attempt" = 6 ] || ! grep -qiE 'preflight queue|429|too many requests|rate.?limit|connection refused' "$err"; then
+      [ -n "$out" ] && printf '%s\n' "$out"
+      cat "$err" >&2; rm -f "$err"; return 1
     fi
     echo "  invoke retry $attempt (RPC busy?)" >&2
     sleep $((attempt * 8))
   done
-  return 1
 }
 
 echo "== research-agent: cap 2 XLM, window 5 XLM"
 VA=$(deploy_vault tollgate-agent-research "$XLM" 20000000 50000000 10 0)
+_tollgate_assert_id "vault contract id" "$VA" C
 invoke "$VA" --source tollgate-owner -- deposit --amount 200000000 >/dev/null
 invoke "$VA" --source tollgate-owner -- add_merchant --merchant "$MERCHANT" >/dev/null
-invoke "$VA" --source tollgate-agent-research -- spend --to "$MERCHANT" --amount 15000000 >/dev/null && echo "  spend 1.5 ok (over-cap + stranger denials forced on-chain below)"
+invoke "$VA" --source tollgate-agent-research -- spend --to "$MERCHANT" --amount 15000000 >/dev/null
+echo "  spend 1.5 ok (over-cap + stranger denials forced on-chain below)"
 
 echo "== shopping-agent: cap 0.5 XLM, window 1 XLM, max 3 txs"
 VB=$(deploy_vault tollgate-agent-shopping "$XLM" 5000000 10000000 3 0)
+_tollgate_assert_id "vault contract id" "$VB" C
 invoke "$VB" --source tollgate-owner -- deposit --amount 50000000 >/dev/null
 invoke "$VB" --source tollgate-owner -- add_merchant --merchant "$MERCHANT" >/dev/null
-invoke "$VB" --source tollgate-agent-shopping -- spend --to "$MERCHANT" --amount 4000000 >/dev/null && echo "  spend 0.4 ok"
-invoke "$VB" --source tollgate-agent-shopping -- spend --to "$MERCHANT" --amount 4000000 >/dev/null && echo "  spend 0.4 ok (window denial 0.8+0.4>1 forced below)"
+invoke "$VB" --source tollgate-agent-shopping -- spend --to "$MERCHANT" --amount 4000000 >/dev/null
+echo "  spend 0.4 ok"
+invoke "$VB" --source tollgate-agent-shopping -- spend --to "$MERCHANT" --amount 4000000 >/dev/null
+echo "  spend 0.4 ok (window denial 0.8+0.4>1 forced below)"
 
 echo "== api-agent: USDC (SEP-41 SAC), cap 5, window 12"
 ISSUER=$(stellar keys address tollgate-usdc-issuer)
@@ -75,25 +92,35 @@ TOLLGATE_USDC_ISSUER_SECRET="$(stellar keys secret tollgate-usdc-issuer)" \
 TOLLGATE_OWNER_SECRET="$(stellar keys secret tollgate-owner)" \
 TOLLGATE_MERCHANT_SECRET="$(stellar keys secret tollgate-merchant)" \
 TOLLGATE_MERCHANT="$MERCHANT" node demo/usdc-setup.js
+_tollgate_assert_id "usdc issuer address" "$ISSUER" G
 USDC=$(stellar contract id asset --asset "USDC:$ISSUER" --network $NET)
+_tollgate_assert_id "usdc contract id" "$USDC" C
 stellar contract asset deploy --asset "USDC:$ISSUER" --source-account tollgate-owner --network $NET ${TOLLGATE_RPC_ARGS[@]+"${TOLLGATE_RPC_ARGS[@]}"} >/dev/null 2>&1 || true
 echo "  USDC SAC $USDC (issuer $ISSUER)"
 VC=$(deploy_vault tollgate-agent-api "$USDC" 50000000 120000000 10 0)
+_tollgate_assert_id "vault contract id" "$VC" C
 invoke "$VC" --source tollgate-owner -- deposit --amount 500000000 >/dev/null
 invoke "$VC" --source tollgate-owner -- add_merchant --merchant "$MERCHANT" >/dev/null
-invoke "$VC" --source tollgate-agent-api -- spend --to "$MERCHANT" --amount 40000000 >/dev/null && echo "  spend 4 USDC ok"
-invoke "$VC" --source tollgate-agent-api -- spend --to "$MERCHANT" --amount 40000000 >/dev/null && echo "  spend 4 USDC ok"
-invoke "$VC" --source tollgate-agent-api -- spend --to "$MERCHANT" --amount 20000000 >/dev/null && echo "  spend 2 USDC ok (10/12; over-cap + window denials forced below)"
+invoke "$VC" --source tollgate-agent-api -- spend --to "$MERCHANT" --amount 40000000 >/dev/null
+echo "  spend 4 USDC ok"
+invoke "$VC" --source tollgate-agent-api -- spend --to "$MERCHANT" --amount 40000000 >/dev/null
+echo "  spend 4 USDC ok"
+invoke "$VC" --source tollgate-agent-api -- spend --to "$MERCHANT" --amount 20000000 >/dev/null
+echo "  spend 2 USDC ok (10/12; over-cap + window denials forced below)"
 
 echo "== capped-agent: cap 2 XLM, window 5 XLM, merchant sub-budget 1.5 XLM"
 VD=$(deploy_vault tollgate-agent-capped "$XLM" 20000000 50000000 10 0)
+_tollgate_assert_id "vault contract id" "$VD" C
 invoke "$VD" --source tollgate-owner -- deposit --amount 100000000 >/dev/null
 invoke "$VD" --source tollgate-owner -- add_merchant --merchant "$MERCHANT" >/dev/null
-invoke "$VD" --source tollgate-owner -- set_merchant_cap --merchant "$MERCHANT" --cap 15000000 >/dev/null && echo "  merchant sub-budget set to 1.5 XLM"
-invoke "$VD" --source tollgate-agent-capped -- spend --to "$MERCHANT" --amount 10000000 >/dev/null && echo "  spend 1.0 ok (next 1 XLM breaks only the sub-budget: #14 forced below, global window has room)"
+invoke "$VD" --source tollgate-owner -- set_merchant_cap --merchant "$MERCHANT" --cap 15000000 >/dev/null
+echo "  merchant sub-budget set to 1.5 XLM"
+invoke "$VD" --source tollgate-agent-capped -- spend --to "$MERCHANT" --amount 10000000 >/dev/null
+echo "  spend 1.0 ok (next 1 XLM breaks only the sub-budget: #14 forced below, global window has room)"
 
 echo "== approval-agent: threshold 1 XLM, cap 2.5 XLM, window 5 XLM"
 VE=$(deploy_vault tollgate-agent-approval "$XLM" 25000000 50000000 10 10000000)
+_tollgate_assert_id "vault contract id" "$VE" C
 invoke "$VE" --source tollgate-owner -- deposit --amount 100000000 >/dev/null
 invoke "$VE" --source tollgate-owner -- add_merchant --merchant "$MERCHANT" >/dev/null
 # approval-demo.js runs the full queue flow (0.5 auto, 2 XLM direct
@@ -113,9 +140,21 @@ SA=$(stellar keys address tollgate-agent-shopping)
 AA=$(stellar keys address tollgate-agent-api)
 CA=$(stellar keys address tollgate-agent-capped)
 PA=$(stellar keys address tollgate-agent-approval)
+for _addr in "$RA" "$SA" "$AA" "$CA" "$PA"; do
+  _tollgate_assert_id "agent address" "$_addr" G
+done
+unset _addr
 node - "$VA" "$RA" "$VB" "$SA" "$VC" "$AA" "$VD" "$CA" "$VE" "$PA" \
        "$MERCHANT" "$USDC" "$ISSUER" <<'NODEEOF'
-import { writeFileSync } from "node:fs";
+import { existsSync, lstatSync, writeFileSync } from "node:fs";
+// Registry write must not follow a planted symlink (hostile
+// checkout pointing demo/vaults.json at an operator file).
+for (const f of ["demo/vaults.json", "demo/usdc-demo.json"]) {
+  if (existsSync(f) && lstatSync(f).isSymbolicLink()) {
+    console.error(`refusing: ${f} is a symlink; not writing the registry through it`);
+    process.exit(1);
+  }
+}
 const [va, ra, vb, sa, vc, aa, vd, ca, ve, pa, merchant, usdc, issuer] =
   process.argv.slice(2);
 const registry = [
