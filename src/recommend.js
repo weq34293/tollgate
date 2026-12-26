@@ -40,7 +40,8 @@
 // structural errors, e.g. windowLimit < perTxCap) is reported but
 // never recommended, however well simulate() scores it.
 import { simulate } from "./simulate.js";
-import { lintPolicy, echoArg } from "./lint.js";
+import { lintPolicy, echoArg, snapshotObject, snapshotArray,
+  snapshotPolicy } from "./lint.js";
 import { toStroops, fromStroops } from "./vault.js";
 
 const DAY = 17_280; // ledgers/day at ~5s/ledger, as in examples/scenarios.js
@@ -132,7 +133,14 @@ function trailing(items, windowLedgers) {
 function normaliseTraffic(traffic) {
   if (!Array.isArray(traffic) || traffic.length === 0)
     throw new Error("traffic must be a non-empty array of payments");
-  const items = traffic.map((p, i) => {
+  // Boundary snapshot (2026-12-26 probe): to/ledger/amount were
+  // re-read after their checks, so a flip merchant was
+  // allowlisted as a seed and the stroops scored a different
+  // amount than simulate() saw.
+  traffic = snapshotArray(traffic, "traffic");
+  const items = traffic.map((raw, i) => {
+    const p = raw && typeof raw === "object" && !Array.isArray(raw)
+      ? snapshotObject(raw, `traffic[${i}]`) : raw;
     if (!p || typeof p.to !== "string" || p.to.length === 0)
       throw new Error(`traffic[${i}].to must be a non-empty merchant address`);
     if (!Number.isInteger(p.ledger) || p.ledger < 0 || p.ledger > 4294967295)
@@ -153,7 +161,12 @@ function normaliseTraffic(traffic) {
 }
 
 function normaliseOptions(options) {
-  const o = options ?? {};
+  // Snapshot before validating: the return spread used to re-read
+  // every option after its check (startLedger validated 10, then
+  // emitted a seed into the policy; 2026-12-26 probe).
+  const o = options == null ? {}
+    : typeof options === "object" && !Array.isArray(options)
+      ? snapshotObject(options, "options") : options;
   const windowLedgers = o.windowLedgers ?? DAY;
   if (!Number.isInteger(windowLedgers) || windowLedgers <= 0
       || windowLedgers > 4294967295)
@@ -364,7 +377,13 @@ export function recommendPolicy(traffic, options = {}) {
   // eligible, so the recommendation never scores below it.
   let baselineMeta, baselinePolicy;
   if (opts.baselinePolicy) {
-    const b = opts.baselinePolicy;
+    // Snapshot: validation, meta derivation and the emitted
+    // baseline policy used to read b.* separately (perTxCap meta
+    // 100 vs emitted "1"; 2026-12-26 probe).
+    const b = typeof opts.baselinePolicy === "object"
+        && !Array.isArray(opts.baselinePolicy)
+      ? snapshotPolicy(opts.baselinePolicy, "options.baselinePolicy")
+      : opts.baselinePolicy;
     if (typeof b !== "object" || Array.isArray(b))
       throw new Error("options.baselinePolicy must be a policy object");
     if (b.perTxCap == null || b.windowLimit == null)

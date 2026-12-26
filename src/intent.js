@@ -40,7 +40,8 @@
 // instead of being silently ignored.
 
 import { parseStroops } from "./amount.js";
-import { sanitizeErrorText, termSafe, showValue } from "./lint.js";
+import { sanitizeErrorText, termSafe, showValue, snapshotObject,
+  snapshotArray } from "./lint.js";
 
 const POLICY_FIELDS = new Set(["merchants", "requireIntent"]);
 const MERCHANT_FIELDS = new Set(["category", "maxAmount", "hosts"]);
@@ -92,8 +93,16 @@ function normDeclaredHost(h, path) {
 function normalizePolicy(policy) {
   if (!policy || typeof policy !== "object" || Array.isArray(policy))
     throw new Error("intent policy must be an object");
+  // Boundary snapshot (2026-12-26 probe): requireIntent was read
+  // for its type check and again for the verdict (flip true ->
+  // false disabled the guard), decl fields likewise, and a
+  // throwing decl getter rode its seed out unnamed.
+  policy = snapshotObject(policy, "owner intent declaration");
   rejectUnknown(policy, POLICY_FIELDS, "intentPolicy");
-  const { merchants } = policy;
+  let merchants = policy.merchants;
+  if (merchants && typeof merchants === "object"
+      && !Array.isArray(merchants))
+    merchants = snapshotObject(merchants, "merchant intent declarations");
   if (!merchants || typeof merchants !== "object" ||
       Array.isArray(merchants) || Object.keys(merchants).length === 0)
     throw new Error(
@@ -103,7 +112,14 @@ function normalizePolicy(policy) {
       typeof policy.requireIntent !== "boolean")
     throw new Error("intentPolicy.requireIntent must be a boolean");
   const out = new Map();
-  for (const [addr, decl] of Object.entries(merchants)) {
+  for (const [addr, rawDecl] of Object.entries(merchants)) {
+    const decl = rawDecl && typeof rawDecl === "object"
+        && !Array.isArray(rawDecl)
+      ? snapshotObject(rawDecl, "merchant intent declaration")
+      : rawDecl;
+    if (decl && typeof decl === "object" && Array.isArray(decl.hosts))
+      decl.hosts = snapshotArray(decl.hosts,
+        "merchant intent declaration hosts");
     // A padded/empty key can never equal a payment's merchant:
     // name it at wiring instead of leaving a silently dead guard
     // that denies every payment as undeclared.
@@ -187,8 +203,12 @@ export function checkIntent(intentPolicy, payment) {
   if (!payment || typeof payment !== "object" ||
       Array.isArray(payment))
     throw new Error("payment must be an object {to, amount, intent?}");
+  payment = snapshotObject(payment, "payment");
   rejectUnknown(payment, PAYMENT_FIELDS, "payment");
-  const { to, amount, amountStroops, intent } = payment;
+  const { to, amount, amountStroops } = payment;
+  let intent = payment.intent;
+  if (intent && typeof intent === "object" && !Array.isArray(intent))
+    intent = snapshotObject(intent, "payment.intent");
   if (typeof to !== "string" || to === "")
     throw new Error("payment.to must be a merchant address string");
   if (amount != null && amountStroops != null)
@@ -259,10 +279,11 @@ export function checkIntent(intentPolicy, payment) {
     // the same intent — one verdict on every path. The port binds
     // too (explicit :443 normalizes away in the URL parser), and
     // a trailing root dot is the same host.
+    const resourceUrl = intent.resourceUrl;
     try {
-      if (typeof intent.resourceUrl !== "string")
+      if (typeof resourceUrl !== "string")
         throw new Error("resourceUrl is not a string");
-      const url = new URL(intent.resourceUrl);
+      const url = new URL(resourceUrl);
       if (url.protocol === "https:" && !url.username &&
           !url.password)
         host = url.hostname.replace(/\.$/, "") +
@@ -270,7 +291,7 @@ export function checkIntent(intentPolicy, payment) {
     } catch { host = null; }
     if (host === null || !decl.hosts.includes(host))
       return deny("INTENT_HOST_MISMATCH",
-        `resource ${showValue(intent.resourceUrl)} ` +
+        `resource ${showValue(resourceUrl)} ` +
         `is not on a host the owner declared for "${sanitizeErrorText(termSafe(decl.category))}" ` +
         `(${decl.hosts.join(", ")})`,
         "fetch the resource from a declared https host; a " +

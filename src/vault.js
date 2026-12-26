@@ -6,7 +6,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { checkVaultTtl, maintainVaultTtl, SOROBAN_RPC_URL } from "./ttl.js";
 import { toStroops, fromStroops, I128_MAX } from "./amount.js";
 import { checkIntent, validateIntentPolicy } from "./intent.js";
-import { checkStrKey, echoArg, sanitizeErrorText, sanitizeRpcErrorText, isNamedError } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, sanitizeRpcErrorText, isNamedError, snapshotObject } from "./lint.js";
 import { standaloneOpts, kindArg, keypairArg as ownerKeypairArg } from "./opts.js";
 
 export { toStroops, fromStroops } from "./amount.js";
@@ -298,6 +298,16 @@ function rpcField(obj, field) {
   try { return obj?.[field]; } catch { return undefined; }
 }
 
+/** Confirmed-tx ledger, read once and shape-gated: a junk RPC
+ *  ledger (seed string, object) rode the success result as fact
+ *  (2026-12-26 probe). Honest u32 ledger unchanged; anything
+ *  else is unknown (undefined), never echoed. */
+function rpcLedger(got) {
+  const ledger = rpcField(got, "ledger");
+  return Number.isSafeInteger(ledger) && ledger >= 0
+    && ledger <= 4294967295 ? ledger : undefined;
+}
+
 /** Whether a simulateTransaction answer is an error answer. The
  *  SDK's isSimulationError is `"error" in sim`, which threw
  *  unnamed on a null/primitive sim (indexer readCall,
@@ -347,17 +357,32 @@ export function simResultNative(sim) {
  *  cannot import this module (vault imports ttl). Internal:
  *  shared with the demo scripts via demo-sim.js. */
 export function assertSimSuccess(sim) {
-  let ok = false;
+  // Returns the snapshot assemble must use: assert and assemble
+  // used to read sim.result/transactionData separately, so a
+  // flip result swapped the checked auth for unchecked entries
+  // between the two (2026-12-26 probe). The snapshot freezes
+  // result/transactionData.build/minResourceFee as checked.
+  let snap = null;
   try {
     const result = sim.result;
     const transactionData = sim.transactionData;
-    ok = !!result && typeof result === "object"
-      && !!transactionData && typeof transactionData === "object"
-      && typeof transactionData.build === "function";
-  } catch { ok = false; }
-  if (!ok)
+    const build = transactionData?.build;
+    if (!!result && typeof result === "object"
+        && !!transactionData && typeof transactionData === "object"
+        && typeof build === "function")
+      // auth/retval/minResourceFee read explicitly: a
+      // non-enumerable throwing auth getter was dropped by the
+      // spread and assemble defaulted auth to [] and sent.
+      snap = { ...sim, _parsed: sim._parsed,
+        minResourceFee: sim.minResourceFee,
+        result: { ...result, auth: result.auth,
+          retval: result.retval },
+        transactionData: { build: build.bind(transactionData) } };
+  } catch { snap = null; }
+  if (!snap)
     throw new Error(
       "malformed simulation: success response has the wrong shape");
+  return snap;
 }
 
 /** Success evidence for a simulation that is not assembled
@@ -620,10 +645,10 @@ async function invokeContractOnce({ contractId, method, args, signer,
   // assemble wrap is the backstop for deeper garbage (auth of the
   // wrong shape, a throwing auth getter) — sanitized like ttl.js's
   // assemble/sign wrap, never the seed raw, nothing submitted.
-  assertSimSuccess(sim);
+  const simSnap = assertSimSuccess(sim);
   let prepared;
   try {
-    prepared = StellarSdk.rpc.assembleTransaction(tx, sim).build();
+    prepared = StellarSdk.rpc.assembleTransaction(tx, simSnap).build();
   } catch (e) {
     throw new Error(`assemble transaction failed: ${sanitizeErrorText(e)}`);
   }
@@ -675,7 +700,7 @@ async function invokeContractOnce({ contractId, method, args, signer,
     }
     const gotStatus = rpcField(got, "status");
     if (gotStatus === "SUCCESS") {
-      return { ok: true, hash, ledger: rpcField(got, "ledger"),
+      return { ok: true, hash, ledger: rpcLedger(got),
         returnValue: rpcField(got, "returnValue") };
     }
     if (gotStatus === "FAILED") {
@@ -758,7 +783,7 @@ export async function submitAndConfirmTx(tx, opts, ...rest) {
   const { pollAttempts, pollIntervalMs, sleepImpl } =
     pollArg("submitAndConfirmTx", raw, 45);
   if (signer) {
-    try { tx.sign(signer); } catch {
+    try { signFn.call(tx, signer); } catch {
       throw new Error(
         "submitAndConfirmTx argument tx.sign(signer) failed; " +
         "value not echoed — nothing was submitted");
@@ -813,7 +838,7 @@ export async function submitAndConfirmTx(tx, opts, ...rest) {
     const gotStatus = rpcField(got, "status");
     if (gotStatus === "SUCCESS" || gotStatus === "FAILED") {
       return {
-        hash, status: gotStatus, ledger: rpcField(got, "ledger"),
+        hash, status: gotStatus, ledger: rpcLedger(got),
         diagnosticEvents: rpcField(got, "diagnosticEvents"),
         diagnosticEventsXdr: rpcField(got, "diagnosticEventsXdr"),
       };
@@ -1124,7 +1149,12 @@ export function decodeSimAmount(raw, field) {
 const simStruct = (raw, name) => {
   if (!raw || typeof raw !== "object" || Array.isArray(raw))
     throw new Error(`malformed simulation: ${name} has the wrong shape`);
-  return raw;
+  // Snapshot once: the spread pass-through and the field decoders
+  // used to read each field separately (a throwing getter rode
+  // its seed out of the spread unnamed; 2026-12-26 probe).
+  try { return snapshotObject(raw, name); } catch {
+    throw new Error(`malformed simulation: ${name} has the wrong shape`);
+  }
 };
 const simAmountField = (raw, name, field, fallback) => {
   const v = raw[field];
@@ -1210,9 +1240,13 @@ export function decodeAllowlist(raw) {
   // Snapshot each element once (2026-12-26 probe): the some()
   // check read one address and the spread returned another (a
   // seed); a hole slipped some() and returned undefined.
+  let elements;
+  try { elements = Array.from(raw); } catch {
+    throw new Error("malformed simulation: allowlist has the wrong shape");
+  }
   const out = [];
-  for (let i = 0; i < raw.length; i++) {
-    const a = raw[i];
+  for (let i = 0; i < elements.length; i++) {
+    const a = elements[i];
     if (typeof a !== "string"
         || !(StellarSdk.StrKey.isValidEd25519PublicKey(a)
              || StellarSdk.StrKey.isValidContract(a)))
@@ -1309,12 +1343,18 @@ export function decodePendingQueue(raw) {
     throw new Error(`malformed pending: ${field} has the wrong shape`);
   };
   if (!Array.isArray(raw)) bad("queue");
-  return raw.map((r) => {
+  let elements;
+  try { elements = Array.from(raw); } catch { bad("queue"); }
+  return elements.map((r) => {
     if (!r || typeof r !== "object" || Array.isArray(r)) bad("request");
     // Fields read once (2026-12-26 probe): id/to/amount/ledgers
     // flipped after their checks and the queue carried a seed
-    // payee / NaN id as fact.
-    const { id, to, amount, requested_ledger, expires_ledger } = r;
+    // payee / NaN id as fact; a throwing field getter names the
+    // malformed request instead of riding its seed out.
+    let id, to, amount, requested_ledger, expires_ledger;
+    try {
+      ({ id, to, amount, requested_ledger, expires_ledger } = r);
+    } catch { bad("request"); }
     if (typeof id !== "bigint" || id < 0n
         || id > BigInt(Number.MAX_SAFE_INTEGER)) bad("id");
     if (typeof to !== "string"
@@ -1648,9 +1688,16 @@ export class VaultClient {
   }
 }
 
-export const explorerTx = (h) => `https://stellar.expert/explorer/testnet/tx/${h}`;
+// String-only + echoArg: a non-string hash/id ran its toString
+// into the URL (seed return echoed whole) and a seed-shaped
+// string rode verbatim (2026-12-26 probe). Honest 64-hex hash /
+// C... contract id pass byte-identical.
+const explorerArg = (v) =>
+  typeof v === "string" ? echoArg(v) : "(value not echoed)";
+export const explorerTx = (h) =>
+  `https://stellar.expert/explorer/testnet/tx/${explorerArg(h)}`;
 export const explorerContract = (id) =>
-  `https://stellar.expert/explorer/testnet/contract/${id}`;
+  `https://stellar.expert/explorer/testnet/contract/${explorerArg(id)}`;
 
 /** Snapshot OwnerClient TTL options at the boundary (2026-12-25
  *  probe): the old trailing {...opts} spread let per-call options
@@ -1752,10 +1799,19 @@ export class OwnerClient {
       ?? ((opts) => invoke({ ...opts, rpcImpl: this.rpcImpl }));
   }
 
-  #call(method, args) {
-    return this.invokeImpl({
+  async #call(method, args) {
+    const result = await this.invokeImpl({
       contractId: this.contractId, method, args, signer: this.ownerKeypair,
     });
+    // Snapshot the invoke result once: a flip ok/hash getter on
+    // an injected invokeImpl's return showed the caller a
+    // different verdict on each read (2026-12-26 probe). Honest
+    // {ok,hash,ledger,denied} results are byte-identical.
+    if (!result || typeof result !== "object") return result;
+    try { return snapshotObject(result, "invoke result"); } catch {
+      throw new Error(
+        "invoke result must be a readable object; value not echoed");
+    }
   }
 
   deposit(amountXlm, ...rest) {

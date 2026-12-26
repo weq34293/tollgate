@@ -348,6 +348,57 @@ export const isNamedError = (e, pattern) => {
 // i128 edges format exact, as before.
 export const fmtStroops = (stroops) => fromStroops(stroops);
 
+// Direct-feed boundary snapshot (2026-12-26 probe): the policy /
+// traffic / options objects lint, simulate, diff, recommend and
+// intent read field-by-field were re-read at every check and use,
+// so a flip getter showed validation one value and the verdict
+// another (simulate revoked:true validated then allowed, diff
+// normalized one cap and linted another, intent requireIntent
+// flipped off) and a throwing getter rode its seed out unnamed.
+// One shallow snapshot per boundary object (plus its allowlist /
+// merchantCaps / merchants nests) freezes the checked value as
+// the used value; honest plain data is byte-identical. Internal:
+// shared by those modules, not package entry surface.
+export const snapshotObject = (value, label) => {
+  try {
+    // Descriptor-preserving: a plain spread drops non-enumerable
+    // fields, so a non-enumerable throwing category/auth getter
+    // vanished instead of refusing (and an honest non-enumerable
+    // field changed verdict). Every own field is read once and
+    // frozen as data with its enumerability intact.
+    const snap = {};
+    for (const key of Reflect.ownKeys(value)) {
+      const desc = Object.getOwnPropertyDescriptor(value, key);
+      if (!desc) continue;
+      Object.defineProperty(snap, key, {
+        value: value[key], enumerable: desc.enumerable,
+        writable: true, configurable: true,
+      });
+    }
+    return snap;
+  } catch {
+    throw new Error(`${label} must be a readable object; value not echoed`);
+  }
+};
+export const snapshotArray = (value, label) => {
+  try { return Array.from(value); } catch {
+    throw new Error(`${label} must be a readable array; value not echoed`);
+  }
+};
+/** Policy-shaped snapshot: the object plus its allowlist array
+ *  and merchantCaps map when they carry those shapes (invalid
+ *  shapes pass through for the caller's own finding/refusal). */
+export const snapshotPolicy = (policy, label = "policy") => {
+  const snap = snapshotObject(policy, label);
+  if (Array.isArray(snap.allowlist))
+    snap.allowlist = snapshotArray(snap.allowlist, `${label}.allowlist`);
+  if (snap.merchantCaps && typeof snap.merchantCaps === "object"
+      && !Array.isArray(snap.merchantCaps))
+    snap.merchantCaps =
+      snapshotObject(snap.merchantCaps, `${label}.merchantCaps`);
+  return snap;
+};
+
 /**
  * policy: same shape as simulate() — { perTxCap, windowLimit,
  * windowLedgers, maxTxsPerWindow?, approvalThreshold?, allowlist,
@@ -358,9 +409,15 @@ export const fmtStroops = (stroops) => fromStroops(stroops);
  * Returns { ok, findings: [{severity, code, field, message, fix,
  * onChainError?}], summary } — ok means no errors (warnings allowed).
  */
-export function lintPolicy(policy, { currentLedger = null } = {}) {
+export function lintPolicy(policy, opts = {}) {
   if (!policy || typeof policy !== "object" || Array.isArray(policy))
     throw new Error("policy must be an object");
+  policy = snapshotPolicy(policy);
+  let currentLedger;
+  try { currentLedger = opts?.currentLedger ?? null; } catch {
+    throw new Error(
+      "lintPolicy options.currentLedger must be readable; value not echoed");
+  }
   if (currentLedger != null
     && (!Number.isInteger(currentLedger) || currentLedger < 0 || currentLedger > U32_MAX))
     throw new Error("currentLedger must be a u32 ledger sequence");

@@ -126,12 +126,16 @@ test("vault decoders: pending/allowlist flips keep the checked value", () => {
   const allow = flip([G], "0", [G, SEED]);
   assert.deepEqual(decodeAllowlist(allow), [G]);
   assert.throws(() => decodeAllowlist([,]), /allowlist has the wrong shape/);
-  // Already sealed (证伪 pin): sim amount re-read is validated.
-  const p = flip({ owner: G, agent: G, token: CID, window_limit: 100n,
+  // Snapshot pin (2026-12-26): the struct is read once, so the
+  // checked value is the used value either way the flip runs.
+  const base = { owner: G, agent: G, token: CID, window_limit: 100n,
     window_ledgers: 10, approval_threshold: 0n, max_txs_per_window: 0,
-    expires_ledger: 0, revoked: false, paused: false },
-    "per_tx_cap", [100n, SEED]);
-  assert.throws(() => decodePolicyState(p), /per_tx_cap has the wrong shape/);
+    expires_ledger: 0, revoked: false, paused: false };
+  assert.equal(decodePolicyState(
+    flip({ ...base }, "per_tx_cap", [100n, SEED])).per_tx_cap, 100n);
+  assert.throws(() => decodePolicyState(
+    flip({ ...base }, "per_tx_cap", [SEED, 100n])),
+    /per_tx_cap has the wrong shape/);
 });
 
 const notif = (over = {}) => ({ type: "tollgate.approval",

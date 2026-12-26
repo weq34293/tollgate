@@ -56,9 +56,9 @@ export function demoSimErrorText(sim) {
 export function demoSimAssemble(tx, sim, deniedPrefix) {
   if (isSimError(sim))
     throw new Error(`${deniedPrefix}${demoSimErrorText(sim)}`);
-  assertSimSuccess(sim);
+  const simSnap = assertSimSuccess(sim);
   try {
-    return StellarSdk.rpc.assembleTransaction(tx, sim).build();
+    return StellarSdk.rpc.assembleTransaction(tx, simSnap).build();
   } catch (e) {
     throw new Error(`assemble transaction failed: ${sanitizeErrorText(e)}`);
   }
@@ -83,8 +83,7 @@ export function demoSimResultNative(sim) {
  *  like parseContractError); a non-string error mints no code. */
 export function demoSimDenialOrOk(sim, contractId) {
   if (!isSimError(sim)) {
-    assertSimSuccess(sim);
-    assertSimRetval(sim);
+    assertSimRetval(assertSimSuccess(sim));
     return { ok: true };
   }
   let events;

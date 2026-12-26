@@ -39,6 +39,15 @@ export declare const errorCauseOf: (e: unknown) => unknown;
  *  string message starts with the prefix / matches the RegExp. */
 export declare const isNamedError: (
   e: unknown, pattern: string | RegExp) => boolean;
+/** Direct-feed boundary snapshot: one shallow copy so the value
+ *  validated is the value used; a throwing getter refuses named
+ *  readable, value not echoed. */
+export declare const snapshotObject: <T extends object>(
+  value: T, label: string) => T;
+export declare const snapshotArray: <T>(
+  value: readonly T[], label: string) => T[];
+export declare const snapshotPolicy: <T extends object>(
+  policy: T, label?: string) => T;
 export declare function parseLintArgs(argv: string[]): {
   file: string | null;
   strict: boolean;

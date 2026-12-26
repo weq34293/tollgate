@@ -36,7 +36,7 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { lintPolicy, parseStroops, fmtStroops, showValue, termSafe, echoArg,
-  sanitizeErrorText, errorMessageOf }
+  sanitizeErrorText, errorMessageOf, snapshotPolicy }
   from "./lint.js";
 
 const KNOWN = new Set(["perTxCap", "windowLimit", "windowLedgers",
@@ -132,16 +132,34 @@ const ratio = (oldV, newV) =>
  *  ceiling is named unbounded instead. */
 export function ceilingRatioText(ceiling) {
   const ok = (v) => Number.isFinite(v) && v >= 0;
+  // Read once: the check and the render used to read separately,
+  // so a flip ratio rendered a seed after passing as a number.
+  let ratio, perLedgerRatio;
+  try { ratio = ceiling?.ratio; perLedgerRatio = ceiling?.perLedgerRatio; }
+  catch { ratio = perLedgerRatio = undefined; }
   const parts = [];
-  if (ok(ceiling?.ratio)) parts.push(`${ceiling.ratio}x`);
-  if (ok(ceiling?.perLedgerRatio))
-    parts.push(`per-ledger rate ${ceiling.perLedgerRatio}x`);
+  if (ok(ratio)) parts.push(`${ratio}x`);
+  if (ok(perLedgerRatio))
+    parts.push(`per-ledger rate ${perLedgerRatio}x`);
   return parts.length ? parts.join(", ")
     : "from a zero ceiling — increase unbounded, no finite ratio";
 }
 
 export function diffPolicies(oldPolicy, newPolicy) {
   const errors = [];
+  // One snapshot per side for normalize + lint + the unknown-field
+  // compare: the passes used to re-read the caller's objects, so
+  // a flip getter normalized one cap and linted another (and a
+  // throwing getter rode its seed out instead of failing closed
+  // invalid, 2026-12-26 probe).
+  const snapSide = (policy, side) => {
+    if (!policy || typeof policy !== "object" || Array.isArray(policy))
+      return policy;
+    try { return snapshotPolicy(policy, `${side} policy`); }
+    catch (e) { errors.push(e.message); return null; }
+  };
+  oldPolicy = snapSide(oldPolicy, "old");
+  newPolicy = snapSide(newPolicy, "new");
   const o = normalize(oldPolicy, "old", errors);
   const n = normalize(newPolicy, "new", errors);
   // Either side contract-rejected (lint errors) => the diff cannot

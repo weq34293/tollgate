@@ -12,7 +12,7 @@
 // Plus live reads (policy / window / balance / allowlist) via simulation,
 // so the dashboard shows budget remaining as the contract itself sees it.
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { sanitizeErrorText, checkStrKey, echoArg, isNamedError } from "./lint.js";
+import { sanitizeErrorText, checkStrKey, echoArg, isNamedError, snapshotObject } from "./lint.js";
 import { DENY_REASONS, OWNER_ADMIN_METHODS, SOROBAN_RPC, HORIZON_URL, assertHorizonUrl, extractContractErrorCode, decodePendingQueue, decodeSimAmount, decodePolicyState, decodeWindowState, decodeMerchantWindowState, decodeAllowlist, isSimError, simResultNative } from "./vault.js";
 
 export { extractContractErrorCode };
@@ -121,12 +121,17 @@ const addressField = (v, field) => (typeof v === "string"
     || StellarSdk.StrKey.isValidContract(v))
   ? v : malformedEvent(field));
 const contractIdOf = (ev) => {
-  if (typeof ev.contractId === "string")
-    return StellarSdk.StrKey.isValidContract(ev.contractId)
-      ? ev.contractId : malformedEvent("contractId");
+  // Read once: the type/validity checks and the return used to
+  // read separately, so a flip contractId exported a seed as
+  // the emitting contract (2026-12-26 probe).
+  let contractId;
+  try { contractId = ev.contractId; } catch { contractId = undefined; }
+  if (typeof contractId === "string")
+    return StellarSdk.StrKey.isValidContract(contractId)
+      ? contractId : malformedEvent("contractId");
   // SDK object form: ContractId wrapper carrying the 32 raw bytes.
   let bytes;
-  try { bytes = Buffer.from(ev.contractId?._id); } catch { bytes = null; }
+  try { bytes = Buffer.from(contractId?._id); } catch { bytes = null; }
   return bytes?.length === 32
     ? StellarSdk.StrKey.encodeContract(bytes)
     : malformedEvent("contractId");
@@ -139,14 +144,16 @@ export function decodeEvent(ev) {
   // "invalid base64 input" — none named the malformed field.
   if (!ev || typeof ev !== "object" || Array.isArray(ev))
     malformedEvent("event");
-  if (!Array.isArray(ev.topic)) malformedEvent("topic");
+  let topic;
+  try { topic = ev.topic; } catch { topic = undefined; }
+  if (!Array.isArray(topic)) malformedEvent("topic");
   const native = (v, field) => {
     try {
       return StellarSdk.scValToNative(
         typeof v === "string" ? StellarSdk.xdr.ScVal.fromXDR(v, "base64") : v);
     } catch { return malformedEvent(field); }
   };
-  const topics = ev.topic.map((v) => native(v, "topic"));
+  const topics = Array.from(topic, (v) => native(v, "topic"));
   const known = topics[0] === "spend" || topics[0] === "revoked"
     || (topics[0] === "transfer" && topics.length >= 3)
     || APPROVAL_EVENTS.has(topics[0]) || OWNER_EVENTS.has(topics[0]);
@@ -247,7 +254,8 @@ export function decodeEvent(ev) {
  * token (the native SAC) over the lookback window exceeds the RPC
  * processing limit, and only transfers out of a vault are spends. */
 export function buildEventFilters(contractIds, tokenContractIds = [], maxPerFilter = 5) {
-  const vaultIds = [...new Set(contractIds)];
+  const vaultIds = [...new Set(Array.from(contractIds))];
+  tokenContractIds = Array.from(tokenContractIds);
   const filters = [];
   for (let i = 0; i < vaultIds.length; i += maxPerFilter) {
     filters.push({ type: "contract", contractIds: vaultIds.slice(i, i + maxPerFilter) });
@@ -301,7 +309,17 @@ export function cursorLedger(cursor) {
   return parseCursor(cursor)?.ledger ?? null;
 }
 
-export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000, tokenContractIds = [], rpcImpl = rpc } = {}) {
+export async function fetchVaultEvents(contractIds, opts = {}) {
+  let lookbackLedgers = 120_000, tokenContractIds = [], rpcImpl = rpc;
+  try {
+    ({ lookbackLedgers = 120_000, tokenContractIds = [],
+       rpcImpl = rpc } = opts ?? {});
+  } catch (e) {
+    throw new Error(
+      `fetchVaultEvents: options could not be read (${sanitizeErrorText(e)})`);
+  }
+  contractIds = Array.from(contractIds);
+  tokenContractIds = Array.from(tokenContractIds);
   if (!Number.isSafeInteger(lookbackLedgers)
       || lookbackLedgers < 0 || lookbackLedgers > 4294967295)
     throw new Error("lookbackLedgers must be a u32 ledger count");
@@ -309,12 +327,17 @@ export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000,
   // A junk sequence used to scan nothing and resolve as complete
   // coverage (NaN ranges), coerce a string sequence, pass float /
   // past-u32 ledgers to the RPC, and loop forever at Infinity.
+  // Read once: validation, the start ledger and the segment end
+  // used to read separately, so a flip sequence validated 100
+  // and scanned a future range (2026-12-26 probe).
+  let sequence;
+  try { sequence = latest?.sequence; } catch { sequence = undefined; }
   if (!latest || typeof latest !== "object"
-      || !Number.isSafeInteger(latest.sequence)
-      || latest.sequence < 1 || latest.sequence > 4294967295)
+      || !Number.isSafeInteger(sequence)
+      || sequence < 1 || sequence > 4294967295)
     throw new Error(
       "malformed getLatestLedger response: sequence has the wrong shape");
-  const startLedger = Math.max(1, latest.sequence - lookbackLedgers);
+  const startLedger = Math.max(1, sequence - lookbackLedgers);
   const vaultSet = new Set(contractIds);
   const filters = buildEventFilters(contractIds, tokenContractIds);
   const events = [];
@@ -339,10 +362,21 @@ export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000,
           limit: 1000,
           ...(cursor ? { cursor } : { startLedger: segStart, endLedger: segEnd }),
         });
-        if (!res || typeof res !== "object" || !Array.isArray(res.events))
+        let resEvents, resCursor;
+        try { resEvents = res?.events; resCursor = res?.cursor; }
+        catch { resEvents = resCursor = undefined; }
+        if (!res || typeof res !== "object" || !Array.isArray(resEvents))
           throw new Error(
             "malformed getEvents response: events has the wrong shape");
-        for (const ev of res.events) {
+        for (const rawEv of Array.from(resEvents)) {
+          // Snapshot the envelope once: the segment ledger check
+          // and decodeEvent used to read ev.* separately.
+          let ev;
+          try {
+            ev = rawEv && typeof rawEv === "object"
+              && !Array.isArray(rawEv)
+              ? snapshotObject(rawEv, "event") : rawEv;
+          } catch { malformedEvent("event"); }
           if (!ev || typeof ev !== "object" || Array.isArray(ev))
             malformedEvent("event");
           // Envelope ledger gates the segment: junk/missing used to
@@ -364,8 +398,8 @@ export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000,
           if (decoded.via === "transfer" && !vaultSet.has(decoded.contractId)) continue;
           found.push(decoded);
         }
-        if (res.cursor == null) break;
-        const parsed = parseCursor(res.cursor);
+        if (resCursor == null) break;
+        const parsed = parseCursor(resCursor);
         if (!parsed)
           throw new Error(
             "malformed getEvents response: cursor has the wrong shape");
@@ -374,7 +408,7 @@ export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000,
             "malformed getEvents response: cursor does not advance");
         if (parsed.toid === prevToid || parsed.ledger >= segEnd) break;
         prevToid = parsed.toid;
-        cursor = res.cursor;
+        cursor = resCursor;
         if (page === 499)
           throw new Error(
             "malformed getEvents response: page limit exceeded");
@@ -399,7 +433,7 @@ export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000,
   }
   const jobs = [];
   for (let g = 0; g < filters.length; g += 5) {
-    for (const [segStart, segEnd] of segmentRanges(startLedger, latest.sequence)) {
+    for (const [segStart, segEnd] of segmentRanges(startLedger, sequence)) {
       jobs.push([filters.slice(g, g + 5), segStart, segEnd]);
     }
   }
@@ -458,7 +492,10 @@ export async function fetchVaultEvents(contractIds, { lookbackLedgers = 120_000,
  *  (attempted deposit/withdraw amount, merchant, cap, allowlist
  *  count, attempted limits tuple, new agent); to stays null —
  *  none of these is a payment to a payee. */
-export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
+export function decodeFailedSpend(input, contractId) {
+  let envelopeXdr, resultXdr;
+  try { ({ envelopeXdr, resultXdr } = input ?? {}); }
+  catch { return null; /* unreadable envelope: not attributable */ }
   let tx;
   try {
     tx = StellarSdk.TransactionBuilder.fromXDR(envelopeXdr, StellarSdk.Networks.TESTNET);
@@ -478,7 +515,10 @@ export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
       && via !== "approve_spend" && via !== "reject_spend") continue;
     // Recognized refusal of this vault from here on: malformed args
     // throw named (malformedDenial), never a silent null.
-    const m = String(resultXdr ?? "").match(/Error\(Contract, #(\d+)\)/);
+    // String only, never coerced: an object resultXdr's toString
+    // ran user code (and could throw its seed) here.
+    const m = typeof resultXdr === "string"
+      ? resultXdr.match(/Error\(Contract, #(\d+)\)/) : null;
     // Contract error codes are u32; a past-u32 digit string in a
     // foreign result is not a code the contract can emit and must
     // not export as one (1e+23 in the audit denialsByCode).
@@ -564,8 +604,17 @@ export function decodeFailedSpend({ envelopeXdr, resultXdr }, contractId) {
  *  leaves complete=false with the error / truncated flag set —
  *  "0 denials found" during a Horizon outage must never read as
  *  "never denied" on the dashboard or in the audit export. */
-export async function fetchDenials({ agent, owner, contractId }, checkSpend,
-    { fetchImpl = fetch, getTransaction, maxPages = 5, replayRpc, rpcImpl = rpc, horizonUrl } = {}) {
+export async function fetchDenials(who, checkSpend, opts = {}) {
+  let agent, owner, contractId, fetchImpl = fetch, getTransaction,
+    maxPages = 5, replayRpc, rpcImpl = rpc, horizonUrl;
+  try {
+    ({ agent, owner, contractId } = who ?? {});
+    ({ fetchImpl = fetch, getTransaction, maxPages = 5, replayRpc,
+       rpcImpl = rpc, horizonUrl } = opts ?? {});
+  } catch (e) {
+    throw new Error(
+      `fetchDenials: arguments could not be read (${sanitizeErrorText(e)})`);
+  }
   // Own Horizon provider, validated before any fetch: junk fails
   // named here instead of silently scanning the public endpoint.
   const horizonBase = horizonUrl == null
@@ -678,50 +727,66 @@ export async function fetchDenials({ agent, owner, contractId }, checkSpend,
         stopped = true;
         break;
       }
+      let resOk, resStatus, resJson;
+      try { resOk = res?.ok; resStatus = res?.status; resJson = res?.json; }
+      catch { resOk = resStatus = resJson = undefined; }
       if ((!isObj(res) && typeof res !== "function")
-          || typeof res?.ok !== "boolean"
-          || (res.status !== undefined
-            && !(Number.isSafeInteger(res.status)
-              && res.status >= 100 && res.status <= 599))) {
+          || typeof resOk !== "boolean"
+          || (resStatus !== undefined
+            && !(Number.isSafeInteger(resStatus)
+              && resStatus >= 100 && resStatus <= 599))) {
         errors.push(`malformed Horizon response on page ${page + 1}: `
           + "ok/status have the wrong shape");
         stopped = true;
         break;
       }
-      if (!res.ok) {
-        errors.push(res.status === undefined
+      if (!resOk) {
+        errors.push(resStatus === undefined
           ? `malformed Horizon response on page ${page + 1}: `
             + "failure without an HTTP status"
-          : `Horizon HTTP ${res.status} on page ${page + 1}`);
+          : `Horizon HTTP ${resStatus} on page ${page + 1}`);
         stopped = true;
         break;
       }
       let body;
       try {
-        if (typeof res.json !== "function") throw new Error("no json");
-        body = await res.json();
+        if (typeof resJson !== "function") throw new Error("no json");
+        body = await resJson.call(res);
       } catch {
         errors.push(`malformed Horizon page ${page + 1}: `
           + "body is not JSON");
         stopped = true;
         break;
       }
-      if (!isObj(body) || !isObj(body._embedded)
-          || !Array.isArray(body._embedded.records)) {
+      let embedded, batch, links;
+      try {
+        embedded = body?._embedded;
+        batch = embedded?.records;
+        links = body?._links;
+      } catch { embedded = batch = links = undefined; }
+      if (!isObj(body) || !isObj(embedded) || !Array.isArray(batch)) {
         errors.push(`malformed Horizon page ${page + 1}: `
           + "_embedded.records have the wrong shape");
         stopped = true;
         break;
       }
-      const batch = body._embedded.records;
+      batch = Array.from(batch);
       found.pagesFetched += 1;
       if (batch.length > 200) {
         errors.push(`malformed Horizon page ${page + 1}: `
           + "records exceed the requested limit of 200");
         stopped = true;
       }
-      for (const r of batch.slice(0, 200)) {
-        const bad = badRecordField(r);
+      for (const rawRecord of batch.slice(0, 200)) {
+        // Snapshot once: shape validation and the denial decode
+        // used to read record fields separately, so a
+        // successful:false -> true flip hid a denial behind
+        // complete coverage (2026-12-26 probe).
+        let r = rawRecord, bad = null;
+        try {
+          if (isObj(rawRecord)) r = snapshotObject(rawRecord, "record");
+        } catch { bad = "record"; }
+        bad ??= badRecordField(r);
         if (bad) {
           found.malformedRecords += 1;
           if (found.malformedRecords === 1) {
@@ -735,16 +800,17 @@ export async function fetchDenials({ agent, owner, contractId }, checkSpend,
       if (stopped) break;
       // Records above are salvaged even when the link envelope
       // is junk; pagination just cannot continue past it.
-      if (!isObj(body._links)
-          || (body._links.next !== undefined
-            && !isObj(body._links.next))) {
+      let nextLink;
+      try { nextLink = links?.next; } catch { nextLink = undefined; }
+      if (!isObj(links)
+          || (nextLink !== undefined && !isObj(nextLink))) {
         errors.push(`malformed Horizon page ${page + 1}: `
           + "_links have the wrong shape");
         stopped = true;
         break;
       }
       if (batch.length === 0) { url = null; break; }
-      if (body._links.next === undefined) {
+      if (nextLink === undefined) {
         if (batch.length === 200) {
           // A full page with no next link: older history may
           // exist beyond it — never read that as complete.
@@ -755,7 +821,9 @@ export async function fetchDenials({ agent, owner, contractId }, checkSpend,
         url = null;
         break;
       }
-      const cursor = nextCursor(body._links.next.href);
+      let nextHref;
+      try { nextHref = nextLink.href; } catch { nextHref = undefined; }
+      const cursor = nextCursor(nextHref);
       if (cursor === null) {
         errors.push(`malformed Horizon page ${page + 1}: `
           + "next link cursor has the wrong shape");
@@ -961,7 +1029,14 @@ async function readCall(contractId, method, sourceAccount, args = [], rpcImpl = 
  *  are not "no sub-budgets" in the preview's current policy. */
 const isMissingMethod = (e) =>
   sanitizeErrorText(e).includes("non-existent contract function");
-export async function fetchVaultState({ contractId, agent, rpcImpl = rpc }) {
+export async function fetchVaultState(opts) {
+  let contractId, agent, rpcImpl = rpc;
+  try {
+    ({ contractId, agent, rpcImpl = rpc } = opts ?? {});
+  } catch (e) {
+    throw new Error(
+      `fetchVaultState: arguments could not be read (${sanitizeErrorText(e)})`);
+  }
   // Strict struct shapes (vault.js decodePolicyState et al.): a
   // type-confused policy/window/allowlist refuses named here
   // (stateError partial coverage in indexFleet), never

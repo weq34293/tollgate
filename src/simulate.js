@@ -26,7 +26,8 @@
 // only if passed (policy.revoked / policy.paused / policy.balance).
 
 import { parseStroops, I128_MIN, I128_MAX } from "./amount.js";
-import { sanitizeErrorText, termSafe, showValue } from "./lint.js";
+import { sanitizeErrorText, termSafe, showValue, snapshotPolicy,
+  snapshotObject, snapshotArray } from "./lint.js";
 
 const U32_MAX = 4294967295;
 
@@ -97,6 +98,14 @@ export function simulate(policy, traffic) {
     throw new Error("policy must be an object");
   if (!Array.isArray(traffic))
     throw new Error("traffic must be an array");
+  // Boundary snapshot: every policy/traffic field below is read
+  // from the snapshot, so the validated value is the used value
+  // (revoked/allowlist/startLedger/traffic-ledger flips and
+  // throwing getters, 2026-12-26 probe).
+  policy = snapshotPolicy(policy);
+  traffic = snapshotArray(traffic, "traffic").map((p, i) =>
+    p && typeof p === "object" && !Array.isArray(p)
+      ? snapshotObject(p, `traffic[${i}]`) : p);
   const windowLedgers = u32Field(policy.windowLedgers, "policy.windowLedgers", { min: 1 });
   const maxTxs = policy.maxTxsPerWindow == null
     ? 0 : u32Field(policy.maxTxsPerWindow, "policy.maxTxsPerWindow");
