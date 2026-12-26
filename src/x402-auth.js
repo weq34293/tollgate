@@ -18,7 +18,7 @@
 // payer is not yet proven live — do not claim it.
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { randomBytes } from "node:crypto";
-import { checkStrKey, echoArg } from "./lint.js";
+import { checkStrKey, echoArg, shadowPollution } from "./lint.js";
 import { standaloneOpts, kindArg, keypairArg, seedShaped }
   from "./opts.js";
 
@@ -228,13 +228,17 @@ export function buildNativeX402AuthEntry(opts, ...rest) {
     rootInvocation: invocation,
   });
   const entryXdrBase64 = entry.toXDR("base64");
-  return {
+  // Direct-return guard (2026-12-27 probe): shadow the wrapper
+  // we built; entry is an SDK XDR identity value (its own
+  // toJSON tree is not ours to shadow — entryXdrBase64 is the
+  // wire form).
+  return shadowPollution({
     // Round-tripped so callers get the same accessor shape a
     // facilitator decoding the base64 entry would see.
     entry: xdr.SorobanAuthorizationEntry.fromXDR(entryXdrBase64, "base64"),
     entryXdrBase64,
     payloadHashHex: Buffer.from(payloadHash).toString("hex"),
-  };
+  });
 }
 
 function randomNonce() {

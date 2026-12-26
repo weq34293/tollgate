@@ -12,7 +12,7 @@
 // Plus live reads (policy / window / balance / allowlist) via simulation,
 // so the dashboard shows budget remaining as the contract itself sees it.
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { sanitizeErrorText, checkStrKey, echoArg, isNamedError, snapshotObject, snapshotArray } from "./lint.js";
+import { sanitizeErrorText, checkStrKey, echoArg, isNamedError, snapshotObject, snapshotArray, guardJsonTree, shadowPollution } from "./lint.js";
 import { DENY_REASONS, OWNER_ADMIN_METHODS, SOROBAN_RPC, HORIZON_URL, assertHorizonUrl, extractContractErrorCode, decodePendingQueue, decodeSimAmount, decodePolicyState, decodeWindowState, decodeMerchantWindowState, decodeAllowlist, isSimError, simResultNative } from "./vault.js";
 
 export { extractContractErrorCode };
@@ -29,16 +29,35 @@ export const HORIZON = HORIZON_URL;
 // same way (TOLLGATE_HORIZON_URL); unset keeps HORIZON exactly.
 const rpc = new StellarSdk.rpc.Server(SOROBAN_RPC);
 
+// Read-only Sets (2026-12-27 probe, same recipe as vault.js
+// OWNER_ADMIN_METHODS): a caller add/delete retargeted every
+// consumer's event classification (decodeEvent here,
+// summarizeFleet, report.js imports OWNER_EVENTS), and both
+// stringified through polluted Object.prototype.toJSON. Still
+// real Sets for has/iteration; mutation throws.
+class FrozenSet extends Set {
+  constructor(values, name) {
+    super();
+    for (const v of values) super.add(v);
+    Object.defineProperty(this, "readOnlyName",
+      { value: name, enumerable: false });
+  }
+  add() { throw new TypeError(`${this.readOnlyName} is read-only`); }
+  delete() { throw new TypeError(`${this.readOnlyName} is read-only`); }
+  clear() { throw new TypeError(`${this.readOnlyName} is read-only`); }
+}
+
 /** Owner audit-event topics emitted by the vault (see lib.rs). */
-export const OWNER_EVENTS = new Set([
+export const OWNER_EVENTS = shadowPollution(new FrozenSet([
   "paused", "unpaused", "limits", "allowlist",
   "m_added", "m_removed", "m_cap", "deposit", "withdraw", "agent_rot",
-]);
+], "OWNER_EVENTS"));
 
 /** Human-in-the-loop approval events: topics (action, payee), data
  *  requested=(id, amount, expires_ledger, ledger),
  *  approved/rejected=(id, amount, ledger). */
-export const APPROVAL_EVENTS = new Set(["requested", "approved", "rejected"]);
+export const APPROVAL_EVENTS = shadowPollution(
+  new FrozenSet(["requested", "approved", "rejected"], "APPROVAL_EVENTS"));
 
 /** Decode one RPC event into a spend/revoked/owner record, or null. */
 
@@ -185,14 +204,14 @@ export function decodeEvent(ev) {
   if (topics[0] === "spend") {
     const [amount, windowSpent, ledger] =
       tupleField(native(ev.value, "value"), 3, "spend data");
-    return {
+    return guardJsonTree({
       kind: "spend", contractId: contractIdOf(ev),
       to: addressField(topics[1], "spend to"),
       amount: amountField(amount, "spend amount"),
       windowSpent: amountField(windowSpent, "spend windowSpent"),
       ledger: u32Field(ledger ?? ev.ledger, "spend ledger"),
       txHash, at,
-    };
+    });
   }
   if (topics[0] === "transfer" && topics.length >= 3) {
     // SEP-41 transfer (topics: transfer, from, to; data: amount).
@@ -201,21 +220,21 @@ export function decodeEvent(ev) {
     // is the spend record. fetchVaultEvents keeps only transfers
     // whose `from` is a tracked vault and dedupes against the
     // richer `spend` event direct spends emit in the same tx.
-    return {
+    return guardJsonTree({
       kind: "spend", via: "transfer",
       contractId: addressField(topics[1], "transfer from"),
       to: addressField(topics[2], "transfer to"), amount: amountField(native(ev.value, "value"), "transfer amount"),
       windowSpent: null, ledger: u32Field(ev.ledger, "transfer ledger"),
       txHash, at,
-    };
+    });
   }
   if (topics[0] === "revoked") {
-    return { kind: "revoked", contractId: contractIdOf(ev), ledger: u32Field(ev.ledger, "revoked ledger"), txHash, at };
+    return guardJsonTree({ kind: "revoked", contractId: contractIdOf(ev), ledger: u32Field(ev.ledger, "revoked ledger"), txHash, at });
   }
   if (APPROVAL_EVENTS.has(topics[0])) {
     const data = tupleField(native(ev.value, "value"),
       topics[0] === "requested" ? 4 : 3, "approval data");
-    return {
+    return guardJsonTree({
       kind: "approval", action: topics[0], contractId: contractIdOf(ev),
       to: addressField(topics[1], "approval to"),
       id: idField(data[0]), amount: amountField(data[1], "approval amount"),
@@ -223,7 +242,7 @@ export function decodeEvent(ev) {
         ? u32Field(data[2], "approval expiresLedger") : null,
       ledger: u32Field(data[data.length - 1] ?? ev.ledger, "approval ledger"),
       txHash, at,
-    };
+    });
   }
   if (OWNER_EVENTS.has(topics[0])) {
     // Data is (key values..., ledger), or a bare ledger for pause/unpause.
@@ -232,7 +251,7 @@ export function decodeEvent(ev) {
     const data = bare ? raw
       : tupleField(raw, topics[0] === "limits" ? 6 : 2, "owner data");
     const ledger = Array.isArray(data) ? data[data.length - 1] : data;
-    return {
+    return guardJsonTree({
       kind: "owner", action: topics[0], contractId: contractIdOf(ev),
       // topics[1] is a merchant for m_added/m_removed/m_cap, the new
       // agent for agent_rot (whose data is [old_agent, ledger]).
@@ -263,7 +282,7 @@ export function decodeEvent(ev) {
         ? addressField(data[0], "agent_rot oldAgent") : null,
       data,
       ledger: u32Field(ledger ?? ev.ledger, "owner ledger"), txHash, at,
-    };
+    });
   }
   return null;
 }
@@ -302,7 +321,7 @@ export function buildEventFilters(contractIds, tokenContractIds = [], maxPerFilt
         StellarSdk.Address.fromString(vault).toScVal().toXDR("base64"), "*"]),
     });
   }
-  return filters;
+  return guardJsonTree(filters);
 }
 
 /**
@@ -318,7 +337,7 @@ export function segmentRanges(start, end, size = 5_000) {
   for (let s = start; s <= end; s += size) {
     ranges.push([s, Math.min(end, s + size - 1)]);
   }
-  return ranges;
+  return guardJsonTree(ranges);
 }
 
 /** Ledger encoded in a getEvents cursor (a TOID: ledger in the high
@@ -505,9 +524,9 @@ export async function fetchVaultEvents(contractIds, opts = {}) {
     .filter((e) => e.via !== "transfer"
       && (e.kind === "spend" || (e.kind === "owner" && e.action === "withdraw")))
     .map((e) => `${e.txHash}:${e.contractId}`));
-  const deduped = events
+  const deduped = guardJsonTree(events
     .filter((e) => e.via !== "transfer" || !covered.has(`${e.txHash}:${e.contractId}`))
-    .sort((a, b) => a.ledger - b.ledger);
+    .sort((a, b) => a.ledger - b.ledger));
   if (failures.length) {
     const err = new Error(
       `getEvents failed for ${failures.length} of ${jobs.length} segments: `
@@ -578,49 +597,49 @@ export function decodeFailedSpend(input, contractId) {
       args = invoke.args.map((a) => StellarSdk.scValToNative(a));
     } catch { malformedDenial("args"); }
     if (via === "approve_spend" || via === "reject_spend") {
-      return {
+      return guardJsonTree({
         kind: "denied", via, contractId, to: null, amount: null,
         requestId: denialId(args[0]), errorCode,
-      };
+      });
     }
     if (isAdmin) {
       const base = { kind: "denied", via, contractId, to: null,
         amount: null, errorCode };
       if (via === "deposit" || via === "withdraw") {
-        return { ...base, amount: denialAmount(args[0], "amount") };
+        return guardJsonTree({ ...base, amount: denialAmount(args[0], "amount") });
       }
       if (via === "add_merchant" || via === "remove_merchant") {
-        return { ...base, merchant: denialAddress(args[0], "merchant") };
+        return guardJsonTree({ ...base, merchant: denialAddress(args[0], "merchant") });
       }
       if (via === "set_merchant_cap") {
-        return { ...base, merchant: denialAddress(args[0], "merchant"),
-          cap: denialAmount(args[1], "cap") };
+        return guardJsonTree({ ...base, merchant: denialAddress(args[0], "merchant"),
+          cap: denialAmount(args[1], "cap") });
       }
       if (via === "set_allowlist") {
         if (!Array.isArray(args[0])) malformedDenial("allowlist");
         for (const entry of args[0]) denialAddress(entry, "allowlist");
-        return { ...base, merchantCount: args[0].length };
+        return guardJsonTree({ ...base, merchantCount: args[0].length });
       }
       if (via === "update_limits") {
-        return { ...base, limits: {
+        return guardJsonTree({ ...base, limits: {
           perTxCap: denialAmount(args[0], "perTxCap"),
           windowLimit: denialAmount(args[1], "windowLimit"),
           maxTxsPerWindow: denialU32(args[2], "maxTxsPerWindow"),
           expiresLedger: denialU32(args[3], "expiresLedger"),
           approvalThreshold: denialAmount(args[4], "approvalThreshold"),
-        } };
+        } });
       }
       if (via === "rotate_agent") {
-        return { ...base, newAgent: denialAddress(args[0], "new agent") };
+        return guardJsonTree({ ...base, newAgent: denialAddress(args[0], "new agent") });
       }
-      return base; // pause / unpause / revoke: no args to show
+      return guardJsonTree(base); // pause / unpause / revoke: no args to show
     }
-    return {
+    return guardJsonTree({
       kind: "denied", via, contractId,
       to: denialAddress(args[0], "to"),
       amount: denialAmount(args[1], "amount"),
       errorCode,
-    };
+    });
   }
   return null;
 }
@@ -975,7 +994,7 @@ export async function fetchDenials(who, checkSpend, opts = {}) {
       } catch { /* RPC retention dropped it: replay below */ }
     }
     let reason = errorCode && DENY_REASONS[errorCode]
-      ? { errorCode, ...DENY_REASONS[errorCode] } : null;
+      ? guardJsonTree({ errorCode, ...DENY_REASONS[errorCode] }) : null;
     // Replay is allowlisted to the two agent spend paths only:
     // approve/reject/admin need owner auth and their inputs are
     // not a (to, amount) pair, so a check_spend replay would
@@ -987,13 +1006,18 @@ export async function fetchDenials(who, checkSpend, opts = {}) {
         : await replayDenial(agent, contractId, decoded.to, decoded.amount, decoded.via, replayRpc ?? rpcImpl);
       if (replay?.denied) { reason = replay.denied; reasonSource = "replay"; }
     }
-    denials.push({
+    // Top node only: a replay checkSpend's denied object rides
+    // as reason by identity (caller-owned); the diagnostic
+    // reason above is built here and already guarded.
+    denials.push(shadowPollution({
       ...decoded, errorCode: errorCode ?? reason?.errorCode ?? null,
       txHash: envelope.txHash, ledger: envelope.ledger,
       at: envelope.at, reason: reason ?? null, reasonSource,
-    });
+    }));
   }
-  return { denials: denials.sort((a, b) => a.ledger - b.ledger), coverage };
+  return shadowPollution({
+    denials: shadowPollution(denials.sort((a, b) => a.ledger - b.ledger)),
+    coverage: guardJsonTree(coverage) });
 }
 
 /** Replay simulation: the contract's own denial code, no signing.
@@ -1040,7 +1064,7 @@ async function replayDenial(agent, contractId, to, amount, via, rpcImpl = rpc) {
           const n = Number(digits);
           if (n > 4294967295) continue;
           if (DENY_REASONS[n])
-            return { denied: { errorCode: n, ...DENY_REASONS[n] } };
+            return { denied: guardJsonTree({ errorCode: n, ...DENY_REASONS[n] }) };
           break;
         }
       }
@@ -1157,10 +1181,10 @@ export async function fetchVaultState(opts) {
         merchantCapsError ??= sanitizeErrorText(e);
     }
   }));
-  return { policy, window,
+  return guardJsonTree({ policy, window,
     balance: decodeSimAmount(balance, "vault balance"), allowlist,
     merchantCaps, merchantWindows, merchantCapsError,
-    pending, pendingError };
+    pending, pendingError });
 }
 
 /** Pure aggregation: one screen of fleet truth from indexed records.
@@ -1381,11 +1405,11 @@ export function summarizeFleet(vaults) {
     v.spendCount = events.filter((e) => e.kind === "spend").length;
     v.denialCount = denials.length;
     v.ownerActionCount = events.filter((e) => e.kind === "owner").length;
-    v.approvalCounts = {
+    v.approvalCounts = guardJsonTree({
       requested: events.filter((e) => e.kind === "approval" && e.action === "requested").length,
       approved: events.filter((e) => e.kind === "approval" && e.action === "approved").length,
       rejected: events.filter((e) => e.kind === "approval" && e.action === "rejected").length,
-    };
+    });
     v.pendingCount = stateRec?.pendingCount ?? 0;
     v.budgetRemaining = stateRec?.budgetRemaining ?? null;
     spentByAsset.set(asset, (spentByAsset.get(asset) ?? 0n) + v.spentTotal);
@@ -1416,7 +1440,7 @@ export function summarizeFleet(vaults) {
     if (stateRec?.revoked) totals.revoked += 1;
   }
   totals.spentByAsset = Object.fromEntries(spentByAsset);
-  return totals;
+  return guardJsonTree(totals);
 }
 
 /** Index a whole fleet: registry entries {name, contractId, agent, asset}.
@@ -1565,15 +1589,20 @@ export async function indexFleet(registry, opts = {}) {
         coverage: { complete: false, pagesFetched: 0, truncated: false,
           error: sanitizeErrorText(e), ownerScanned: false },
       }));
-    vaults.push({
+    // Shadow only the nodes built here (wrapper, events array):
+    // state/denials/denialsCoverage and event elements are the
+    // fetchers' identity objects (honest ones arrive guarded
+    // from fetchVaultState/fetchDenials/decodeEvent).
+    vaults.push(shadowPollution({
       ...entry, state: stateResults[i].state,
       stateError: stateResults[i].stateError,
       denials, denialsCoverage, eventsError,
-      events: events.filter((e) => e.contractId === entry.contractId),
-    });
+      events: shadowPollution(
+        events.filter((e) => e.contractId === entry.contractId)),
+    }));
   }
   const totals = summarizeFleet(vaults);
-  const coverage = {
+  const coverage = guardJsonTree({
     complete: totals.stateUnavailable === 0
       && totals.denialsIncomplete === 0 && !eventsError
       && totals.pendingUnavailable === 0
@@ -1583,6 +1612,7 @@ export async function indexFleet(registry, opts = {}) {
     pendingUnavailable: totals.pendingUnavailable,
     merchantCapsUnavailable: totals.merchantCapsUnavailable,
     eventsError,
-  };
-  return { vaults, totals, coverage, indexedAt: new Date().toISOString() };
+  });
+  return shadowPollution({ vaults: shadowPollution(vaults), totals,
+    coverage, indexedAt: new Date().toISOString() });
 }

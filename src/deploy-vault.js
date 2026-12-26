@@ -33,7 +33,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { parseStroops } from "./amount.js";
-import { lintPolicy, checkStrKey, echoArg, termSafe, sanitizeErrorText, snapshotArray, snapshotArgv, snapshotObject } from "./lint.js";
+import { lintPolicy, checkStrKey, echoArg, termSafe, sanitizeErrorText, snapshotArray, snapshotArgv, snapshotObject, guardJsonTree, shadowPollution } from "./lint.js";
 import { standaloneOpts, seedShaped } from "./opts.js";
 
 export const DEFAULT_WASM =
@@ -185,7 +185,7 @@ export function buildDeployPlan(policy, opts = {}, ...rest) {
   const allowlist = [...new Set(p.allowlist ?? [])];
   if (allowlist.length)
     commands.push(invoke("set_allowlist", "set_allowlist",
-      ["--merchants", JSON.stringify(allowlist)]));
+      ["--merchants", JSON.stringify(shadowPollution(allowlist))]));
   // Caps after allowlist (replacement clears dropped merchants'
   // caps); cap 0 means "no sub-budget", already true on a fresh
   // vault, so it needs no invoke.
@@ -205,10 +205,12 @@ export function buildDeployPlan(policy, opts = {}, ...rest) {
     commands.push(invoke("deposit", "deposit",
       ["--amount", fundStroops.toString()]));
   }
-  return {
+  // Direct-return guard (2026-12-27 probe): plan/argv/warnings
+  // stringified through polluted Object.prototype.toJSON.
+  return guardJsonTree({
     commands, network,
     warnings: lint.findings.filter((f) => f.severity === "warning"),
-  };
+  });
 }
 
 const shellQuote = (a) =>
@@ -349,7 +351,7 @@ export async function runDeployPlan(plan, runner, ...rest) {
           `deploy step returned no contract id in its output: ${sanitizeErrorText(out)}`);
     }
   }
-  return { vaultId };
+  return guardJsonTree({ vaultId });
 }
 
 const USAGE = `usage: node src/deploy-vault.js <policy.json> --token <C...> --source <owner-identity>
@@ -393,7 +395,7 @@ export function parseDeployArgs(argv, ...rest) {
     else if (out.file == null) out.file = a;
     else throw new Error(`unexpected argument ${echoArg(a)}\n${USAGE}`);
   }
-  return out;
+  return guardJsonTree(out);
 }
 
 export async function main(argv = process.argv.slice(2), ...rest) {
@@ -434,10 +436,11 @@ export async function main(argv = process.argv.slice(2), ...rest) {
       (err, stdout, stderr) => err
         ? reject(new Error((stderr || err.message).trim()))
         : resolve(stdout)));
-  const { vaultId } = await runDeployPlan(plan, runner);
+  const result = await runDeployPlan(plan, runner);
+  const { vaultId } = result;
   console.log(`vault=${vaultId}`);
   console.log(`explorer: https://stellar.expert/explorer/${plan.network}/contract/${vaultId}`);
-  return { vaultId };
+  return result;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href)

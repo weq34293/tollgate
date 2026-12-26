@@ -36,7 +36,16 @@
 // restore is attempted and a simulation failure (never existed /
 // wrong contract id) is reported, never sent.
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { checkStrKey, echoArg, sanitizeErrorText, sanitizeRpcErrorText, snapshotArray, fieldValue } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, sanitizeRpcErrorText, snapshotArray, fieldValue, guardJsonTree } from "./lint.js";
+
+// Direct-return guard (2026-12-27 probe): every plain tree
+// handed to a library caller below (assessed entries, the
+// check/maintain report, tx lists, the JSON view) stringified
+// through Object.prototype.toJSON polluted before or after
+// construction. guardJsonTree shadows the plain nodes we
+// built; XDR ledger keys and a Buffer wasmHash riding inside
+// are SDK/RPC identity values and stay untouched (strip keys
+// via ttlReportJson before serializing a report).
 
 export const SOROBAN_RPC_URL = "https://soroban-testnet.stellar.org";
 
@@ -301,7 +310,7 @@ export function assessTtl(entries, { latestLedger, thresholdLedgers } = {}) {
   entries = snapList(entries, "assessTtl entries", MAX_REPORT_ENTRIES);
   if (!entries)
     throw new Error("assessTtl entries must be an array of entry objects");
-  return entries.map((e, i) => {
+  return guardJsonTree(entries.map((e, i) => {
     if (!e || typeof e !== "object" || Array.isArray(e))
       throw new Error("assessTtl entries must be an array of entry objects");
     let kind, label, merchant, liveUntilLedgerSeq, ledgerKey;
@@ -338,7 +347,7 @@ export function assessTtl(entries, { latestLedger, thresholdLedgers } = {}) {
     const remainingLedgers = liveUntilLedgerSeq - latestLedger;
     return { ...base, remainingLedgers,
       status: remainingLedgers <= thresholdLedgers ? "due" : "ok" };
-  });
+  }));
 }
 
 export function summarizeTtl(assessed) {
@@ -372,7 +381,7 @@ export function summarizeTtl(assessed) {
   });
   const count = (st) => snapshot.filter((e) => e.status === st).length;
   const live = snapshot.filter((e) => e.remainingLedgers != null);
-  return {
+  return guardJsonTree({
     ok: count("ok"), due: count("due"), absent: count("absent"),
     archivedOrAbsent: count("archived-or-absent"),
     malformed: count("malformed"),
@@ -382,7 +391,7 @@ export function summarizeTtl(assessed) {
     // nothing malformed. Absent merchant entries are fine by design.
     healthy: count("due") === 0 && count("archived-or-absent") === 0
       && count("malformed") === 0,
-  };
+  });
 }
 
 // ---- instance discovery ------------------------------------------------------
@@ -403,14 +412,14 @@ export function summarizeTtl(assessed) {
  *  instance without them is not a recognizable vault instance. */
 export function parseInstanceEntry(entry) {
   const out = { merchants: [], token: null, wasmHash: null, problems: [] };
-  if (!entry) return out;
+  if (!entry) return guardJsonTree(out);
   const problem = (area, message) => out.problems.push({ area, message });
   const instance = entry?.val?.contractData?.val?.instance;
   if (!instance || typeof instance !== "object") {
     problem("instance",
       "instance entry present but unparseable (no contract instance " +
       "in the ledger entry); allowlist/token/code discovery incomplete");
-    return out;
+    return guardJsonTree(out);
   }
   const exec = instance.executable;
   const hash = exec?.value;
@@ -433,7 +442,7 @@ export function parseInstanceEntry(entry) {
     problem("storage",
       "instance storage is not an array; Allowlist/Policy discovery " +
       "incomplete, merchant/token entries may be untracked");
-    return out;
+    return guardJsonTree(out);
   }
   let allowSeen = false, policySeen = false;
   // The contract's unit-variant DataKey encoding is vec[symbol].
@@ -538,7 +547,7 @@ export function parseInstanceEntry(entry) {
   if (!policySeen)
     problem("policy",
       "instance storage has no Policy item; token-balance entry untracked");
-  return out;
+  return guardJsonTree(out);
 }
 
 // ---- check -------------------------------------------------------------------
@@ -756,13 +765,13 @@ export async function checkVaultTtl(opts = {}) {
   if (discoveryProblems.length || entryProblems.length)
     summary.healthy = false;
 
-  return {
+  return guardJsonTree({
     contractId, latestLedger, thresholdLedgers, extendToLedgers,
     discovered: { merchants: discovered.merchants, token: discovered.token,
       problems: discovered.problems.map((p) => p.message) },
     discoveryProblems, entryProblems,
     entries, summary,
-  };
+  });
 }
 
 /** JSON-safe view of a check/maintain report (drops XDR ledger keys).
@@ -911,7 +920,7 @@ export function ttlReportJson(report, depth = 0) {
         break; // unknown fields dropped, never read or rendered
     }
   }
-  return out;
+  return guardJsonTree(out);
 }
 
 // ---- extend / restore transactions -------------------------------------------
@@ -1184,7 +1193,7 @@ export async function extendDueEntries(report, opts) {
     });
     txs.push({ ...r, entries: chunk.map((e) => e.label) });
   }
-  return txs;
+  return guardJsonTree(txs);
 }
 
 /** Restore every archived-or-absent critical entry in a check report
@@ -1216,7 +1225,7 @@ export async function restoreArchivedEntries(report, opts) {
       failures.push({ entries: chunk.map((x) => x.label), error: sanitizeErrorText(e) });
     }
   }
-  return { txs, failures };
+  return guardJsonTree({ txs, failures });
 }
 
 /** Full keeper pass: check -> restore archived -> extend due ->
@@ -1277,8 +1286,8 @@ export async function maintainVaultTtl(opts = {}) {
     if (r.txs.length === 0 && x.length === 0) break; // no progress possible
     report = await checkVaultTtl(checkOpts);
   }
-  return {
+  return guardJsonTree({
     contractId: o.contractId, healthy: report.summary.healthy, rounds,
     restored, extended, restoreFailures, before, after: report,
-  };
+  });
 }

@@ -703,7 +703,9 @@ export function parseReportArgs(argv) {
     } else if (a === "--out") out.out = value;
     else out.registry = value;
   }
-  return out;
+  // Direct-return guard (2026-12-27 probe): the audit report
+  // tree was already guarded; the parsed-args object was not.
+  return guardJsonTree(out);
 }
 
 export async function main(argv = process.argv.slice(2), env = process.env) {
