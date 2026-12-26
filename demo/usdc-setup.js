@@ -5,7 +5,7 @@
 // Secrets arrive via env (stellar keys secret ...), never written to disk.
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { guardNoArgs } from "../src/no-args.js";
-import { sanitizeErrorText } from "../src/lint.js";
+import { sanitizeErrorText, guardJsonTree } from "../src/lint.js";
 import { assertEnvPresent, needSecret, optionalSecret } from "../src/demo-env.js";
 import { horizonFromEnv } from "../src/vault.js";
 
@@ -46,7 +46,7 @@ async function trustline(kp) {
     console.log(`trustline ${kp.publicKey().slice(0, 8)}… tx ${r.hash}`);
   } catch (e) {
     const codes = e?.response?.data?.extras?.result_codes;
-    console.log(`trustline ${kp.publicKey().slice(0, 8)}… already set or failed: ${codes ? sanitizeErrorText(JSON.stringify(codes)) : sanitizeErrorText(e)}`);
+    console.log(`trustline ${kp.publicKey().slice(0, 8)}… already set or failed: ${codes ? sanitizeErrorText(JSON.stringify(guardJsonTree(codes))) : sanitizeErrorText(e)}`);
   }
 }
 
@@ -59,4 +59,4 @@ const mint = await submit(issuer, (tx) => tx.addOperation(StellarSdk.Operation.p
   destination: owner.publicKey(), asset: usdcAsset, amount: "100",
 })));
 console.log(`issuer funded owner 100 USDC tx ${mint.hash}`);
-console.log(JSON.stringify({ issuer: issuer.publicKey(), merchant: merchantPub, mintTx: mint.hash }));
+console.log(JSON.stringify(guardJsonTree({ issuer: issuer.publicKey(), merchant: merchantPub, mintTx: mint.hash })));

@@ -37,19 +37,26 @@ import { randomBytes } from "node:crypto";
 import { simulate } from "../src/simulate.js";
 import { DENY_REASONS, fromStroops, toStroops } from "../src/vault.js";
 import { guardNoArgs } from "../src/no-args.js";
+import { guardJsonTree, guardFrozenTree, shadowPollution } from "../src/lint.js";
 
-const DENIAL_BY_CODE = Object.fromEntries(
-  Object.entries(DENY_REASONS).map(([n, d]) => [d.code, { errorCode: Number(n), ...d }]));
+// Frozen + guarded (2026-12-27 probe): entries are shared by
+// every gate denial, so a caller rewriting denied.code used to
+// retarget later denials, and toJSON pollution hijacked them.
+const DENIAL_BY_CODE = guardFrozenTree(Object.fromEntries(
+  Object.entries(DENY_REASONS).map(([n, d]) => [d.code, { errorCode: Number(n), ...d }])));
 
 // Owner policy: 5/day window, 0.5 per tx, human sign-off above 0.3,
 // the data API sub-capped at 0.5 so it cannot eat the day.
-export const QUICKSTART_POLICY = {
+// Frozen static tree (2026-12-27 probe): caller mutation used
+// to retarget the default offline gate; toJSON pollution
+// hijacked its stringify. Honest reads/bytes unchanged.
+export const QUICKSTART_POLICY = guardFrozenTree({
   perTxCap: 0.5, windowLimit: 5, windowLedgers: 17_280,
   maxTxsPerWindow: 200, approvalThreshold: 0.3,
   allowlist: ["GDATA_API", "GSEARCH_API"],
   merchantCaps: { GDATA_API: 0.5 },
   startLedger: 1_000_000,
-};
+});
 
 const CATALOG = {
   "/data":   { payTo: "GDATA_API",   amount: "0.25", resource: "premium dataset" },
@@ -74,7 +81,10 @@ export function createMerchant(ledger = createPaymentLedger()) {
         "referrer-policy": "no-referrer",
         ...extra,
       });
-      res.end(JSON.stringify(obj));
+      // Guard the plain literal tree: pre-existing toJSON
+      // pollution turned every quote/error body into the
+      // polluted shape (2026-12-27 probe).
+      res.end(JSON.stringify(guardJsonTree(obj)));
     };
     // GET-only resource: refuse other methods before any quote
     // or single-use proof redemption, so a stray DELETE/POST
@@ -109,28 +119,32 @@ export function createMerchant(ledger = createPaymentLedger()) {
  *  refused without burning the proof. */
 export function createPaymentLedger() {
   const payments = new Map(); // proof -> {to, stroops, asset, redeemed}
-  return {
-    record({ to, amount, asset = "XLM" }) {
+  // Function slots too: record/redeem inherit
+  // Object.prototype.toJSON, so stringifying the wrapper under
+  // pollution serialized each method as the polluted shape.
+  const ledger = shadowPollution({
+    record: shadowPollution(function record({ to, amount, asset = "XLM" }) {
       const proof = randomBytes(32).toString("hex");
       payments.set(proof,
         { to, stroops: toStroops(amount), asset, redeemed: false });
       return proof;
-    },
-    redeem(proof, { payTo, amount, asset = "XLM" }) {
+    }),
+    redeem: shadowPollution(function redeem(proof, { payTo, amount, asset = "XLM" }) {
       const payment = payments.get(proof);
       if (!payment)
-        return { ok: false, error: "unknown payment proof (no such payment)" };
+        return shadowPollution({ ok: false, error: "unknown payment proof (no such payment)" });
       if (payment.redeemed)
-        return { ok: false,
-                 error: "payment proof already redeemed (single-use)" };
+        return shadowPollution({ ok: false,
+                 error: "payment proof already redeemed (single-use)" });
       if (payment.to !== payTo || payment.asset !== asset ||
           payment.stroops !== toStroops(amount))
-        return { ok: false,
-                 error: "payment proof does not match this resource's quote" };
+        return shadowPollution({ ok: false,
+                 error: "payment proof does not match this resource's quote" });
       payment.redeemed = true;
-      return { ok: true };
-    },
-  };
+      return shadowPollution({ ok: true });
+    }),
+  });
+  return ledger;
 }
 
 /**
@@ -172,16 +186,18 @@ export function selectQuote(body, expect = {}) {
 }
 
 export function createAgent({ base, policyGate, log = () => {} }) {
-  const pending = [];   // #15 queue: owner decides, agent moves on
-  const journal = [];   // every attempt, for the summary/tests
-  async function buy(path, { fallbackPath } = {}) {
+  const pending = shadowPollution([]);   // #15 queue: owner decides, agent moves on
+  const journal = shadowPollution([]);   // every attempt, for the summary/tests
+  const buy = shadowPollution(async function buy(path, { fallbackPath } = {}) {
     const quoteRes = await fetch(`${base}${path}`);
     if (quoteRes.status !== 402) throw new Error(`expected 402 for ${path}`);
-    const quote = selectQuote(await quoteRes.json().catch(() => null));
+    // Guard the parsed plain trees: they ride into journal/
+    // buy returns, where toJSON pollution hijacked body.
+    const quote = selectQuote(guardJsonTree(await quoteRes.json().catch(() => null)));
     if (!quote) {
       log(`QUOTE ${path}: no payable tollgate-vault/XLM quote in the 402; refusing before the gate`);
-      journal.push({ path, outcome: "quote-rejected", code: "INVALID_QUOTE" });
-      return { status: "refused", path, code: "INVALID_QUOTE" };
+      journal.push(shadowPollution({ path, outcome: "quote-rejected", code: "INVALID_QUOTE" }));
+      return shadowPollution({ status: "refused", path, code: "INVALID_QUOTE" });
     }
     // Journal/pending entries carry only the validated quote
     // fields, built here — never a spread of the merchant's quote
@@ -193,18 +209,18 @@ export function createAgent({ base, policyGate, log = () => {} }) {
     if (!pay.ok) {
       const { code, fix } = pay.denied;
       log(`DENY ${quote.amount} -> ${quote.payTo} [${code}] fix: ${fix}`);
-      journal.push({ ...entry, outcome: "denied", code });
+      journal.push(shadowPollution({ ...entry, outcome: "denied", code }));
       if (code === "MERCHANT_CAP_EXCEEDED" && fallbackPath) {
         log(`  self-correct: falling back to ${fallbackPath}`);
         return buy(fallbackPath);
       }
       if (code === "APPROVAL_REQUIRED") {
-        pending.push({ ...entry });
+        pending.push(shadowPollution({ ...entry }));
         log(`  self-correct: queued for owner approval (request_spend live)`);
-        return { status: "queued", path };
+        return shadowPollution({ status: "queued", path });
       }
       log(`  self-correct: refusing to pay, moving on`);
-      return { status: "refused", path, code };
+      return shadowPollution({ status: "refused", path, code });
     }
     // The payment has left the gate; from here the journal must
     // record it whatever delivery does. A merchant that then
@@ -218,23 +234,23 @@ export function createAgent({ base, policyGate, log = () => {} }) {
     try {
       res = await fetch(`${base}${path}`,
         { headers: { "x-payment-proof": pay.proof } });
-      body = await res.json();
+      body = guardJsonTree(await res.json());
     } catch (e) {
       log(`PAID-UNDELIVERED ${quote.amount} -> ${quote.payTo} for ${path}: ` +
           `delivery unconfirmed (${e.message})`);
-      journal.push({ ...entry, outcome: "paid-undelivered", proof: pay.proof });
-      return { status: "paid-undelivered", path, proof: pay.proof,
-               error: e.message };
+      journal.push(shadowPollution({ ...entry, outcome: "paid-undelivered", proof: pay.proof }));
+      return shadowPollution({ status: "paid-undelivered", path, proof: pay.proof,
+               error: e.message });
     }
     log(`PAID ${quote.amount} -> ${quote.payTo} for ${path}: ${res.status} ${body.data ?? body.error}`);
     if (res.status !== 200) {
-      journal.push({ ...entry, outcome: "paid-undelivered", proof: pay.proof });
-      return { status: "paid-undelivered", path, body, proof: pay.proof };
+      journal.push(shadowPollution({ ...entry, outcome: "paid-undelivered", proof: pay.proof }));
+      return shadowPollution({ status: "paid-undelivered", path, body, proof: pay.proof });
     }
-    journal.push({ ...entry, outcome: "paid", proof: pay.proof });
-    return { status: "ok", path, body, proof: pay.proof };
-  }
-  return { buy, pending, journal };
+    journal.push(shadowPollution({ ...entry, outcome: "paid", proof: pay.proof }));
+    return shadowPollution({ status: "ok", path, body, proof: pay.proof });
+  });
+  return shadowPollution({ buy, pending, journal });
 }
 
 /** Offline policy gate backed by the contract-parity simulator. */
@@ -242,16 +258,16 @@ export function offlinePolicyGate(policy = QUICKSTART_POLICY,
                                   ledger = createPaymentLedger()) {
   const history = []; // allowed spends only; denials persist nothing
   let atLedger = policy.startLedger;
-  const gate = async (to, amount) => {
+  const gate = shadowPollution(async (to, amount) => {
     const attempt = { to, amount, ledger: atLedger++ };
     const verdict = simulate(policy, [...history, attempt]).verdicts.at(-1);
     if (!verdict.allowed)
-      return { ok: false, denied: DENIAL_BY_CODE[verdict.code] };
+      return shadowPollution({ ok: false, denied: DENIAL_BY_CODE[verdict.code] });
     history.push(attempt);
     // Record the payment; the proof stands in for the on-chain
     // spend tx hash the merchant then verifies (single-use there).
-    return { ok: true, proof: ledger.record({ to, amount }) };
-  };
+    return shadowPollution({ ok: true, proof: ledger.record({ to, amount }) });
+  });
   gate.ledger = ledger; // wire the merchant to the same "chain"
   return gate;
 }
@@ -274,7 +290,7 @@ export async function runQuickstart({ log = console.log } = {}) {
     const spent = agent.journal
       .filter((j) => j.outcome === "paid" || j.outcome === "paid-undelivered")
       .reduce((a, j) => a + toStroops(j.amount), 0n);
-    const summary = {
+    const summary = guardJsonTree({
       paid: agent.journal.filter((j) => j.outcome === "paid").length,
       undelivered: agent.journal
         .filter((j) => j.outcome === "paid-undelivered").length,
@@ -282,12 +298,12 @@ export async function runQuickstart({ log = console.log } = {}) {
         .map((j) => j.code),
       queued: agent.pending.length,
       spent: fromStroops(spent),
-    };
+    });
     log(`\n=> ${summary.paid} resources bought, spent ${summary.spent} of the 5/day window; ` +
         `denials handled ${JSON.stringify(summary.denied)}; ` +
         `${summary.queued} purchase waiting on the owner. ` +
         `Worst case was never the vault balance — it is the window budget.`);
-    return { agent, summary, base, server };
+    return shadowPollution({ agent, summary, base, server });
   } catch (e) {
     server.close();
     throw e;

@@ -13,6 +13,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { VaultClient, approveSpend, rejectSpend, getPending, rpcFromEnv, explorerContract, submitAndConfirmTx } from "../src/vault.js";
 import { guardNoArgs } from "../src/no-args.js";
+import { guardJsonTree } from "../src/lint.js";
 import { demoSimAssemble } from "../src/demo-sim.js";
 import { assertEnvPresent, needSecret, parseDemoJson, validateFleetRegistry, validateVaultDeployment } from "../src/demo-env.js";
 
@@ -117,7 +118,7 @@ evidence.requestId = req.requestId;
 const queue = await getPending({ contractId, sourceAccount: owner.publicKey(), rpcImpl: rpc });
 must("pending queue shows the request",
   queue.some((r) => r.id === req.requestId && r.amountXlm === "2" && r.to === merchant),
-  JSON.stringify(queue.map((r) => ({ id: r.id, amountXlm: r.amountXlm }))));
+  JSON.stringify(guardJsonTree(queue.map((r) => ({ id: r.id, amountXlm: r.amountXlm })))));
 
 // 4) Owner approves: money moves, queue drains.
 const approved = await approveSpend({ contractId, ownerKeypair: owner, id: req.requestId, rpcImpl: rpc });
@@ -139,15 +140,15 @@ must("queue empty after rejection", afterReject.length === 0);
 
 evidence.deployedAt = new Date().toISOString();
 writeFileSync(new URL("./approval-deployment.json", import.meta.url),
-  JSON.stringify(evidence, null, 2) + "\n");
-writeFileSync(new URL("./vault-deployment.json", import.meta.url), JSON.stringify({
+  JSON.stringify(guardJsonTree(evidence), null, 2) + "\n");
+writeFileSync(new URL("./vault-deployment.json", import.meta.url), JSON.stringify(guardJsonTree({
   network: "testnet", contractId, token,
   owner: owner.publicKey(), agent: agent.publicKey(), merchant,
   policy: { ...evidence.policy, merchantCapStroops: 0 },
   explorer: evidence.explorer, deployedAt: evidence.deployedAt,
-}, null, 2) + "\n");
+}), null, 2) + "\n");
 // Register for the dashboard/indexer (replace any prior approval
 // vault; registry was read + validated before any spend, above).
 registry.push({ name: "approval-agent", contractId, agent: agent.publicKey(), asset: "XLM", merchant });
-writeFileSync(registryPath, JSON.stringify(registry, null, 2) + "\n");
+writeFileSync(registryPath, JSON.stringify(guardJsonTree(registry), null, 2) + "\n");
 console.log("wrote demo/approval-deployment.json, demo/vault-deployment.json, demo/vaults.json");

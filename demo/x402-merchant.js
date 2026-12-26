@@ -22,7 +22,7 @@ import { VaultClient, rpcFromEnv, explorerTx, horizonFromEnv } from "../src/vaul
 import { selectQuote } from "../examples/buyer-quickstart.js";
 import { guardNoArgs } from "../src/no-args.js";
 import { needSecret, parseDemoJson, validateVaultDeployment } from "../src/demo-env.js";
-import { sanitizeErrorText, errorCauseOf } from "../src/lint.js";
+import { sanitizeErrorText, errorCauseOf, guardJsonTree } from "../src/lint.js";
 
 guardNoArgs("usage: node demo/x402-merchant.js  (no arguments; env: TOLLGATE_AGENT_SECRET, optional TOLLGATE_RPC_URL/TOLLGATE_HORIZON_URL own RPC/Horizon providers — running it pays 0.25 XLM testnet from the vault)");
 
@@ -72,7 +72,7 @@ const server = createServer(async (req, res) => {
       "referrer-policy": "no-referrer",
       ...extra,
     });
-    res.end(JSON.stringify(obj));
+    res.end(JSON.stringify(guardJsonTree(obj)));
   };
   // A verification read (RPC/Horizon) throwing inside this async
   // handler used to be an unhandled rejection that killed the
@@ -133,7 +133,7 @@ if (!quote) {
   server.close();
   process.exit(1);
 }
-console.log("   402:", JSON.stringify(quote));
+console.log("   402:", JSON.stringify(guardJsonTree(quote)));
 
 console.log("2) agent pays through the vault (policy enforced on-chain)");
 const pay = await vault.spend({ to: quote.payTo, amountXlm: quote.amount });
@@ -152,7 +152,7 @@ try {
   const res = await fetch(`${base}/data`, { headers: { "x-payment-tx": pay.hash } });
   const body = await res.json().catch(() => null);
   if (res.status !== 200 || body?.paidTx !== pay.hash)
-    deliveryError = `merchant answered ${res.status} ${JSON.stringify(body)}`;
+    deliveryError = `merchant answered ${res.status} ${JSON.stringify(guardJsonTree(body))}`;
   else delivered = body;
 } catch (e) { deliveryError = `retry fetch failed: ${sanitizeErrorText(errorCauseOf(e) ?? e)}`; }
 if (!delivered) {
@@ -162,5 +162,5 @@ if (!delivered) {
   server.close();
   process.exit(1);
 }
-console.log("  ", 200, JSON.stringify(delivered));
+console.log("  ", 200, JSON.stringify(guardJsonTree(delivered)));
 server.close();

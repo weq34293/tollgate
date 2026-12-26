@@ -30,7 +30,7 @@ import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
 import { buildFacilitatorPayment, facilitatorPost, facilitatorVerifyAccepted, facilitatorSettleVerdict } from "../src/facilitator.js";
 import { demoSimAssemble, demoSimResultNative, demoSimDenialOrOk } from "../src/demo-sim.js";
 import { guardNoArgs } from "../src/no-args.js";
-import { sanitizeErrorText } from "../src/lint.js";
+import { sanitizeErrorText, guardJsonTree } from "../src/lint.js";
 import { envBigInt, envInt, needSecret, parseDemoJson, validateFleetRegistry, validateVaultDeployment } from "../src/demo-env.js";
 
 guardNoArgs("usage: node demo/fleet-native-demo.js  (no arguments; env: TOLLGATE_AGENT_SECRET, optional TOLLGATE_RPC_URL own RPC provider — running it settles a real testnet payment from a fleet vault)");
@@ -86,7 +86,10 @@ const evidence = {
   steps: [],
 };
 const evidenceUrl = new URL("./fleet-native-evidence.json", import.meta.url);
-const save = () => writeFileSync(evidenceUrl, JSON.stringify(evidence, null, 2) + "\n");
+// Guard the whole evidence tree at write time: nested
+// attempt/step/policy literals are plain nodes toJSON
+// pollution would hijack in the evidence file (2026-12-27).
+const save = () => writeFileSync(evidenceUrl, JSON.stringify(guardJsonTree(evidence), null, 2) + "\n");
 save();
 
 const addr = (a) => StellarSdk.Address.fromString(a).toScVal();

@@ -35,7 +35,7 @@ import {
   facilitatorVerifyAccepted, facilitatorSettleVerdict,
 } from "../src/facilitator.js";
 import { guardNoArgs } from "../src/no-args.js";
-import { sanitizeErrorText } from "../src/lint.js";
+import { sanitizeErrorText, guardJsonTree } from "../src/lint.js";
 import {
   envBigInt, envInt, needEnv, needSecret,
   parseDemoJson, validateFacilitatorDeployment, validateFacilitatorEvidence,
@@ -76,7 +76,10 @@ const facilitatorUrl = needEnv("FACILITATOR_URL", process.env,
   "see header of demo/facilitator-demo.js");
 const apiKey = process.env.FACILITATOR_API_KEY || undefined;
 
-const save = () => writeFileSync(evidenceUrl, JSON.stringify(evidence, null, 2) + "\n");
+// Guard the whole evidence tree at write time: nested
+// attempt/step/policy literals are plain nodes toJSON
+// pollution would hijack in the evidence file (2026-12-27).
+const save = () => writeFileSync(evidenceUrl, JSON.stringify(guardJsonTree(evidence), null, 2) + "\n");
 // Optional append-only checkpoint log (CHECKPOINT_LOG=/path): intent is
 // appended BEFORE each request and the raw response right after it
 // returns, so a client-process death cannot lose a facilitator answer.

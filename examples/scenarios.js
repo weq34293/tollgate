@@ -8,10 +8,13 @@
 import { simulate } from "../src/simulate.js";
 import { parseStroops, fromStroops } from "../src/amount.js";
 import { guardNoArgs } from "../src/no-args.js";
+import { guardFrozenTree, shadowPollution } from "../src/lint.js";
 
 const DAY = 17_280; // ledgers/day at ~5s/ledger
 
-export const SCENARIOS = [
+// Frozen static tree (2026-12-27 probe): caller mutation used
+// to rewrite the backtest; toJSON pollution hijacked stringify.
+export const SCENARIOS = guardFrozenTree([
   {
     id: "api-credits",
     title: "Research agent buying API credits (x402)",
@@ -94,7 +97,7 @@ export const SCENARIOS = [
       "not the vault balance. With a bare agent key the same traffic " +
       "takes everything the key controls.",
   },
-];
+]);
 
 export function runScenario(s) {
   const r = simulate(s.policy, s.traffic);
@@ -114,11 +117,13 @@ export function runScenario(s) {
   }
   const spentExact = fromStroops(r.totalSpentStroops);
   const attemptedExact = fromStroops(attemptedStroops);
-  return {
+  // Shadow the spread top node: spread drops simulate's own
+  // shadow (2026-12-27 probe); verdicts/byCode stay guarded.
+  return shadowPollution({
     ...r,
     attempted: Number(attemptedExact), attemptedExact,
     spent: Number(spentExact), spentExact,
-  };
+  });
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
