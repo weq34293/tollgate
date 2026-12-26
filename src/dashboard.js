@@ -26,7 +26,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { indexFleet } from "./indexer.js";
 import { fromStroops, explorerTx, explorerContract, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
-import { lintPolicy, fmtStroops, checkStrKey, echoArg, sanitizeErrorText, isNamedError, jsonSafeValue } from "./lint.js";
+import { lintPolicy, fmtStroops, checkStrKey, echoArg, sanitizeErrorText, isNamedError, jsonSafeValue, snapshotArray } from "./lint.js";
 import { diffPolicies, ceilingRatioText } from "./diff.js";
 // Identity echo that preserves a muxed (M…) address: echoArg's seed
 // shape matches inside the 69-char muxed form and would hide the
@@ -398,7 +398,10 @@ function annotateFleetInner(data) {
   if (!data.totals || typeof data.totals !== "object"
       || Array.isArray(data.totals)) bad("totals is not an object");
   if (!Object.isExtensible(data.totals)) bad("totals is not writable");
-  const notes = Array.from(data.vaults, (v, i) => {
+  // Bounded snapshot (2026-12-26 probe): infinite/custom
+  // iterators and Proxy huge-length vaults hung bare Array.from.
+  const notes = snapshotArray(data.vaults,
+    "dashboard fleet malformed: vaults", 10_000).map((v, i) => {
     if (!v || typeof v !== "object" || Array.isArray(v))
       bad(`vaults[${i}] is not an object`);
     if (!Object.isExtensible(v)) bad(`vaults[${i}] is not writable`);

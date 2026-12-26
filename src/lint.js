@@ -89,6 +89,12 @@ function base32Decode(s) {
  */
 export function checkStrKey(value) {
   if (typeof value !== "string" || !value) return { error: "format" };
+  // Honest StrKeys are 56/69 chars; past a plausible length the
+  // decode is pure caller-sized work with an always-error
+  // verdict (2026-12-26 probe: 10M chars, ~0.5 s). Refuse
+  // before decoding; unknown-version classification only
+  // applies at plausible lengths.
+  if (value.length > 1024) return { error: "format" };
   const raw = base32Decode(value);
   if (!raw || raw.length < 3) return { error: "format" };
   const type = STRKEY_TYPES.get(raw[0]);
@@ -478,11 +484,16 @@ export const snapshotObject = (value, label) => {
     throw new Error(`${label} must be a readable object; value not echoed`);
   }
 };
-export const snapshotArray = (value, label) => {
+// maxElements: per-site budget (2026-12-26 Array.from sweep) —
+// tight where the honest shape is tight (event topics), past
+// the generic bound where an honest chain can exceed it
+// (indexed events/denials/report rows over RPC retention).
+export const snapshotArray = (value, label,
+    maxElements = SNAPSHOT_MAX_ELEMENTS) => {
   const refusals = new WeakSet();
   const tooBig = () => {
     const e = new Error(`${label} must be a readable array ` +
-      `of at most ${SNAPSHOT_MAX_ELEMENTS} elements; ` +
+      `of at most ${maxElements} elements; ` +
       "value not echoed");
     refusals.add(e);
     throw e;
@@ -530,7 +541,7 @@ export const snapshotArray = (value, label) => {
     if (!ld || !("value" in ld)
         || !Number.isInteger(ld.value) || ld.value < 0)
       throw new Error("unreadable length");
-    if (ld.value > SNAPSHOT_MAX_ELEMENTS) tooBig();
+    if (ld.value > maxElements) tooBig();
     const out = new Array(ld.value);
     for (let i = 0; i < ld.value; i++) {
       const desc = Object.getOwnPropertyDescriptor(value, i);

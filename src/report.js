@@ -42,7 +42,7 @@ import { fileURLToPath } from "node:url";
 import { fromStroops, explorerTx, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
 import { loadRegistry } from "./dashboard.js";
 import { OWNER_EVENTS } from "./indexer.js";
-import { termSafe, echoArg, checkStrKey, sanitizeErrorText, isNamedError } from "./lint.js";
+import { termSafe, echoArg, checkStrKey, sanitizeErrorText, isNamedError, snapshotArray } from "./lint.js";
 
 const amountFields = (amount) => amount == null
   ? { amountStroops: null, amount: null }
@@ -637,7 +637,11 @@ function reportToCsvInner(report) {
     return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
   };
   return [CSV_COLUMNS.join(","),
-    ...Array.from(rows, (r, i) => {
+    // Bounded snapshot (2026-12-26 probe): infinite/custom
+    // iterators and Proxy huge-length rows hung bare
+    // Array.from; budget past 100k for honest retention exports.
+    ...snapshotArray(rows, "audit report CSV: rows",
+      1_000_000).map((r, i) => {
       if (!isRecord(r))
         throw new Error(`audit report CSV: rows[${i}] is not an object; `
           + "refusing to export a malformed report");

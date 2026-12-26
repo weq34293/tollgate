@@ -50,7 +50,7 @@ import { VaultClient, rpcUrlFromEnv } from "./vault.js";
 import { simulate } from "./simulate.js";
 import { recommendPolicy } from "./recommend.js";
 import { guardNoArgs } from "./no-args.js";
-import { lintPolicy, sanitizeErrorText, checkStrKey, jsonSafeValue } from "./lint.js";
+import { lintPolicy, sanitizeErrorText, checkStrKey, jsonSafeValue, echoArg } from "./lint.js";
 import { diffPolicies } from "./diff.js";
 import { validateIntentPolicy } from "./intent.js";
 
@@ -583,6 +583,12 @@ export function vaultFromEnv(env = process.env) {
 // answered as if it had applied. Map-shaped objects (merchantCaps)
 // carry no properties and are left to the domain validators.
 const editDistance = (a, b) => {
+  // Only distance <=3 is ever used (did-you-mean filter), and
+  // edit distance is at least the length difference: a huge
+  // unknown key against short schema names returns the >3
+  // sentinel instead of building a key-length matrix per
+  // schema field (2026-12-26 probe: 200k-char key).
+  if (Math.abs(a.length - b.length) > 3) return 4;
   const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
   for (let j = 1; j <= b.length; j++) d[0][j] = j;
   for (let i = 1; i <= a.length; i++)
@@ -606,7 +612,7 @@ function checkKnownFields(schema, value, path, toolName) {
         .filter(([dist]) => dist <= 3)
         .sort((a, b) => a[0] - b[0])[0]?.[1];
       throw new Error(
-        `unknown ${path ? "field" : "argument"} "${key}"` +
+        `unknown ${path ? "field" : "argument"} "${echoArg(key)}"` +
         (path ? ` in ${path}` : ` for ${toolName}`) +
         (near ? ` — did you mean "${near}"?` : "") +
         " Unknown fields are rejected, never ignored: a typo'd" +

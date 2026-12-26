@@ -12,7 +12,7 @@
 // Plus live reads (policy / window / balance / allowlist) via simulation,
 // so the dashboard shows budget remaining as the contract itself sees it.
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { sanitizeErrorText, checkStrKey, echoArg, isNamedError, snapshotObject } from "./lint.js";
+import { sanitizeErrorText, checkStrKey, echoArg, isNamedError, snapshotObject, snapshotArray } from "./lint.js";
 import { DENY_REASONS, OWNER_ADMIN_METHODS, SOROBAN_RPC, HORIZON_URL, assertHorizonUrl, extractContractErrorCode, decodePendingQueue, decodeSimAmount, decodePolicyState, decodeWindowState, decodeMerchantWindowState, decodeAllowlist, isSimError, simResultNative } from "./vault.js";
 
 export { extractContractErrorCode };
@@ -129,10 +129,25 @@ const contractIdOf = (ev) => {
   if (typeof contractId === "string")
     return StellarSdk.StrKey.isValidContract(contractId)
       ? contractId : malformedEvent("contractId");
-  // SDK object form: ContractId wrapper carrying the 32 raw bytes.
-  let bytes;
-  try { bytes = Buffer.from(contractId?._id); } catch { bytes = null; }
-  return bytes?.length === 32
+  // SDK object form: ContractId wrapper carrying the 32 raw
+  // bytes. Bounded capture, not Buffer.from(_id) (2026-12-26
+  // probe): a sparse huge _id array densified hang before the
+  // length check, and flip elements re-read unchecked.
+  let id;
+  try { id = contractId?._id; } catch { id = undefined; }
+  let bytes = null;
+  if (id instanceof Uint8Array && id.length === 32)
+    bytes = Buffer.from(id);
+  else if (Array.isArray(id) && id.length === 32) {
+    const captured = [];
+    for (let i = 0; i < 32; i++) {
+      const b = id[i];
+      if (!Number.isSafeInteger(b) || b < 0 || b > 255) break;
+      captured.push(b);
+    }
+    if (captured.length === 32) bytes = Buffer.from(captured);
+  }
+  return bytes
     ? StellarSdk.StrKey.encodeContract(bytes)
     : malformedEvent("contractId");
 };
@@ -153,7 +168,14 @@ export function decodeEvent(ev) {
         typeof v === "string" ? StellarSdk.xdr.ScVal.fromXDR(v, "base64") : v);
     } catch { return malformedEvent(field); }
   };
-  const topics = Array.from(topic, (v) => native(v, "topic"));
+  // Bounded snapshot (2026-12-26 probe): a Proxy topic
+  // reporting huge length with valid elements converted
+  // forever; a custom iterator substituted the checked shape.
+  // Honest topics are <=4; 1000 is margin, not a shape claim.
+  let topicSnap;
+  try { topicSnap = snapshotArray(topic, "event topic", 1000); }
+  catch { malformedEvent("topic"); }
+  const topics = topicSnap.map((v) => native(v, "topic"));
   const known = topics[0] === "spend" || topics[0] === "revoked"
     || (topics[0] === "transfer" && topics.length >= 3)
     || APPROVAL_EVENTS.has(topics[0]) || OWNER_EVENTS.has(topics[0]);
@@ -254,8 +276,18 @@ export function decodeEvent(ev) {
  * token (the native SAC) over the lookback window exceeds the RPC
  * processing limit, and only transfers out of a vault are spends. */
 export function buildEventFilters(contractIds, tokenContractIds = [], maxPerFilter = 5) {
-  const vaultIds = [...new Set(Array.from(contractIds))];
-  tokenContractIds = Array.from(tokenContractIds);
+  // Arrays only, bounded (2026-12-26 probe): bare Array.from
+  // split a contract-id string into per-character filters,
+  // ran a generator/Set iterator unbounded, and densified a
+  // sparse huge id list. Honest fleets are dozens of vaults.
+  const ids = (v, field) => {
+    if (!Array.isArray(v))
+      throw new Error(
+        `buildEventFilters: ${field} must be an array of contract ids`);
+    return snapshotArray(v, `buildEventFilters: ${field}`, 1000);
+  };
+  const vaultIds = [...new Set(ids(contractIds, "contractIds"))];
+  tokenContractIds = ids(tokenContractIds, "tokenContractIds");
   const filters = [];
   for (let i = 0; i < vaultIds.length; i += maxPerFilter) {
     filters.push({ type: "contract", contractIds: vaultIds.slice(i, i + maxPerFilter) });
@@ -318,8 +350,16 @@ export async function fetchVaultEvents(contractIds, opts = {}) {
     throw new Error(
       `fetchVaultEvents: options could not be read (${sanitizeErrorText(e)})`);
   }
-  contractIds = Array.from(contractIds);
-  tokenContractIds = Array.from(tokenContractIds);
+  // Bounded id snapshots before any RPC (2026-12-26 probe):
+  // sparse/custom-iterator id lists hung bare Array.from.
+  const ids = (v, field) => {
+    if (!Array.isArray(v))
+      throw new Error(
+        `fetchVaultEvents: ${field} must be an array of contract ids`);
+    return snapshotArray(v, `fetchVaultEvents: ${field}`, 1000);
+  };
+  contractIds = ids(contractIds, "contractIds");
+  tokenContractIds = ids(tokenContractIds, "tokenContractIds");
   if (!Number.isSafeInteger(lookbackLedgers)
       || lookbackLedgers < 0 || lookbackLedgers > 4294967295)
     throw new Error("lookbackLedgers must be a u32 ledger count");
@@ -368,7 +408,17 @@ export async function fetchVaultEvents(contractIds, opts = {}) {
         if (!res || typeof res !== "object" || !Array.isArray(resEvents))
           throw new Error(
             "malformed getEvents response: events has the wrong shape");
-        for (const rawEv of Array.from(resEvents)) {
+        // Bounded page snapshot (2026-12-26 probe): a sparse
+        // huge page densified hang before any shape check; the
+        // requested page limit is 1000, budget is margin.
+        let pageEvents;
+        try {
+          pageEvents = snapshotArray(resEvents, "getEvents events");
+        } catch {
+          throw new Error(
+            "malformed getEvents response: events has the wrong shape");
+        }
+        for (const rawEv of pageEvents) {
           // Snapshot the envelope once: the segment ledger check
           // and decodeEvent used to read ev.* separately.
           let ev;
@@ -770,7 +820,19 @@ export async function fetchDenials(who, checkSpend, opts = {}) {
         stopped = true;
         break;
       }
-      batch = Array.from(batch);
+      // Bounded page snapshot (2026-12-26 probe): the >200
+      // check ran after bare Array.from densified a sparse
+      // huge page. An over-budget page is malformed-page
+      // incomplete coverage, like the shape refusal above;
+      // pages already fetched stay salvaged.
+      try {
+        batch = snapshotArray(batch, "Horizon records");
+      } catch {
+        errors.push(`malformed Horizon page ${page + 1}: `
+          + "_embedded.records have the wrong shape");
+        stopped = true;
+        break;
+      }
       found.pagesFetched += 1;
       if (batch.length > 200) {
         errors.push(`malformed Horizon page ${page + 1}: `
@@ -1184,7 +1246,13 @@ export function summarizeFleet(vaults) {
       const rawEvents = v.events;
       if (!Array.isArray(rawEvents))
         throw new Error(`${where}: events must be an array`);
-      const events = Array.from(rawEvents, (e, j) => {
+      // Bounded snapshots (2026-12-26 probe): infinite/custom
+      // iterators hung or substituted the checked index shape,
+      // Proxy huge-length valid elements hung the mapFn sites.
+      // Events/denials budget past 100k: an honest retention
+      // scan can return more.
+      const events = snapshotArray(rawEvents,
+        `${where} events`, 1_000_000).map((e, j) => {
         if (!e || typeof e !== "object" || Array.isArray(e))
           throw new Error(`${where}: event ${j + 1} must be an object`);
         const { kind, action, amount } = e;
@@ -1209,7 +1277,8 @@ export function summarizeFleet(vaults) {
       const rawDenials = v.denials;
       if (!Array.isArray(rawDenials))
         throw new Error(`${where}: denials must be an array`);
-      const denials = Array.from(rawDenials, (d, j) => {
+      const denials = snapshotArray(rawDenials,
+        `${where} denials`, 1_000_000).map((d, j) => {
         if (!d || typeof d !== "object" || Array.isArray(d))
           throw new Error(`${where}: denial ${j + 1} must be an object`);
         const { via } = d;
@@ -1253,7 +1322,8 @@ export function summarizeFleet(vaults) {
         if (pending !== undefined) {
           if (!Array.isArray(pending))
             throw new Error(`${where}: state.pending must be an array`);
-          pendingCount = Array.from(pending, (entry, j) => {
+          pendingCount = snapshotArray(pending,
+            `${where} state.pending`).map((entry, j) => {
             if (!entry || typeof entry !== "object" || Array.isArray(entry))
               throw new Error(
                 `${where}: state.pending ${j + 1} must be an object`);
@@ -1290,7 +1360,8 @@ export function summarizeFleet(vaults) {
   };
   let records;
   try {
-    records = Array.from(vaults, snapshot);
+    records = snapshotArray(vaults, "summarizeFleet: vaults",
+      10_000).map(snapshot);
   } catch (e) {
     if (isNamedError(e, "summarizeFleet")) throw e;
     throw new Error(
@@ -1395,9 +1466,12 @@ export async function indexFleet(registry, opts = {}) {
   if (!registry.length)
     throw new Error("indexFleet: registry names no vaults (empty array)");
   const seenIds = new Set(), seenNames = new Set();
-  // Array.from, not .map: a hole in the registry must refuse named
-  // as entry N, not slip through as undefined stateResults.
-  const entries = Array.from(registry, (raw, i) => {
+  // Bounded snapshot then .map: a hole in the registry must
+  // refuse named as entry N, not slip through as undefined
+  // stateResults; bare Array.from hung on sparse/infinite-
+  // iterator registries (2026-12-26 probe).
+  const entries = snapshotArray(registry, "indexFleet: registry",
+    10_000).map((raw, i) => {
     const where = `indexFleet: registry entry ${i + 1}`;
     let entry;
     try {

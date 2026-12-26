@@ -6,7 +6,7 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { checkVaultTtl, maintainVaultTtl, SOROBAN_RPC_URL } from "./ttl.js";
 import { toStroops, fromStroops, I128_MAX } from "./amount.js";
 import { checkIntent, validateIntentPolicy } from "./intent.js";
-import { checkStrKey, echoArg, sanitizeErrorText, sanitizeRpcErrorText, isNamedError, snapshotObject } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, sanitizeRpcErrorText, isNamedError, snapshotObject, snapshotArray } from "./lint.js";
 import { standaloneOpts, kindArg, keypairArg as ownerKeypairArg } from "./opts.js";
 
 export { toStroops, fromStroops } from "./amount.js";
@@ -488,12 +488,23 @@ export function extractContractErrorCode(diagnosticEvents, contractId, ...rest) 
       if (typeof cidRaw === "string") cid = cidRaw;
       else if (cidRaw && typeof cidRaw === "object") {
         const value = cidRaw.value;
-        const bytes = value instanceof Uint8Array && value.length === 32
-          ? value
-          : Array.isArray(value) && value.length === 32
-              && value.every((b) => Number.isSafeInteger(b)
-                && b >= 0 && b <= 255)
-            ? Uint8Array.from(value) : null;
+        // Capture each byte once (2026-12-26 probe): every()
+        // checked one byte set and Uint8Array.from re-read
+        // another, so flip accessors matched a contract the
+        // checked bytes did not name.
+        let bytes = null;
+        if (value instanceof Uint8Array && value.length === 32)
+          bytes = value;
+        else if (Array.isArray(value) && value.length === 32) {
+          const captured = [];
+          for (let i = 0; i < 32; i++) {
+            const b = value[i];
+            if (!Number.isSafeInteger(b) || b < 0 || b > 255) break;
+            captured.push(b);
+          }
+          if (captured.length === 32)
+            bytes = Uint8Array.from(captured);
+        }
         if (bytes) cid = StellarSdk.StrKey.encodeContract(Buffer.from(bytes));
       }
       if (cid === contractId) return code;
@@ -1261,7 +1272,10 @@ export function decodeAllowlist(raw) {
   // check read one address and the spread returned another (a
   // seed); a hole slipped some() and returned undefined.
   let elements;
-  try { elements = Array.from(raw); } catch {
+  // Bounded snapshot, not bare Array.from (2026-12-26 probe):
+  // a sparse length-2e8 allowlist densified hang and a custom
+  // iterator substituted the index shape checked below.
+  try { elements = snapshotArray(raw, "allowlist"); } catch {
     throw new Error("malformed simulation: allowlist has the wrong shape");
   }
   const out = [];
@@ -1364,7 +1378,10 @@ export function decodePendingQueue(raw) {
   };
   if (!Array.isArray(raw)) bad("queue");
   let elements;
-  try { elements = Array.from(raw); } catch { bad("queue"); }
+  // Bounded snapshot (2026-12-26 probe): sparse/custom-iterator
+  // queues hung or substituted the checked index shape.
+  try { elements = snapshotArray(raw, "queue"); }
+  catch { bad("queue"); }
   return elements.map((r) => {
     if (!r || typeof r !== "object" || Array.isArray(r)) bad("request");
     // Fields read once (2026-12-26 probe): id/to/amount/ledgers
