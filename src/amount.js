@@ -24,8 +24,21 @@ const MAX_AMOUNT_DIGITS = 128;
 
 // Errors name the amount without echoing it whole: a 1M-char input
 // used to produce a 1M-char message into lint findings/logs/JSON.
-const showAmount = (s) =>
-  s.length <= 48 ? s : `${s.slice(0, 32)}…(${s.length} chars)`;
+// Seed/credentialed-URL shapes redact before truncation (mirrors
+// lint.js redactShapes seedOnly): truncation alone left a seed
+// pasted as an amount as a 32-char prefix, which downstream
+// sanitizeErrorText redacted but raw surfaces (buildNotification,
+// fmtStroops, this module's public API) echoed verbatim
+// (2026-12-26 probe). The length suffix still names the original
+// input size, so sanitized downstream text is byte-identical.
+// Honest amount text (digits/sign/dot/exponent, short junk) never
+// matches either shape and passes through unchanged.
+const showAmount = (s) => {
+  const r = s.replace(/https?:\/\/\S+/gi, "[url]")
+    .replace(/\/\/[^\s/@]+:[^\s/@]+@\S+/g, "[url]")
+    .replace(/S[A-Z2-7]{31,}/g, "[strkey]");
+  return s.length <= 48 ? r : `${r.slice(0, 32)}…(${s.length} chars)`;
+};
 
 /** Signed XLM decimal -> stroops BigInt, exact. Accepts exponent
  *  form ("1e-7", how JS prints one stroop as a number), ".5", "1.",
@@ -116,7 +129,24 @@ export function fromStroops(stroops) {
     if (sig.length > MAX_AMOUNT_DIGITS)
       throw new Error(`stroops ${showAmount(s)} is out of range`);
     v = sig === "" ? 0n : BigInt((s.startsWith("-") ? "-" : "") + sig);
-  } else throw new Error(`stroops ${showAmount(String(stroops))} is not an integer`);
+  } else {
+    // Echo only primitives whose String() runs no user code: an
+    // object amount's toString/valueOf/Symbol.toPrimitive (or a
+    // toString getter, an array element's, a String object's seed
+    // content) executed here and its return rode the error as a
+    // 32-char seed prefix, at every ungated caller — fmtStroops,
+    // buildNotification's amount, dashboard window/budget/
+    // merchant-window/pending amounts and history-row amt()
+    // (2026-12-26 probe; only dashboard policyFromState gated).
+    // Symbol descriptions and function source echoed the same way.
+    // parseStroops/toStroops need no gate: they type-check first
+    // and only number/string primitives reach their echoes.
+    const shown = typeof stroops === "string"
+        || typeof stroops === "number" || typeof stroops === "boolean"
+        || stroops == null
+      ? showAmount(String(stroops)) : "(value not echoed)";
+    throw new Error(`stroops ${shown} is not an integer`);
+  }
   // BigInt comparison reads bit length first, so this stays O(1)-ish
   // even when the caller already allocated a giant value; the error
   // never stringifies it whole.
