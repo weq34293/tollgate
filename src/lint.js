@@ -197,7 +197,14 @@ export const echoArg = (v) => {
 // seed char-/byte-wise past the string redaction, reconstructable
 // whole (2026-12-26 probe) — it labels "(value not echoed)"
 // instead, as does a revoked Proxy whose prototype read throws.
-// A Proxy trap may still throw on descriptors; callers sanitize.
+// A Proxy descriptor/ownKeys trap throwing labels its subtree
+// instead of riding its seed out bare (callers sanitized, but
+// this export is itself a surface; 2026-12-26 probe). A plain
+// object from another realm (vm context, embedder) walks like a
+// local one: its prototype is that realm's Object.prototype —
+// null-prototyped, carrying a constructor named Object whose
+// prototype it is — while a class extending null (constructor
+// is the class) stays exotic and labels.
 export const jsonSafeValue = (v) => {
   const walk = (x, seen, depth) => {
     if (typeof x === "bigint") return x.toString();
@@ -214,8 +221,14 @@ export const jsonSafeValue = (v) => {
     try {
       if (!Array.isArray(x)) {
         const proto = Object.getPrototypeOf(x);
-        if (proto !== Object.prototype && proto !== null)
-          return "(value not echoed)";
+        if (proto !== Object.prototype && proto !== null) {
+          const ctor = Object.getPrototypeOf(proto) === null
+            ? Object.getOwnPropertyDescriptor(proto, "constructor")
+              ?.value : undefined;
+          if (!(typeof ctor === "function" && ctor.name === "Object"
+              && ctor.prototype === proto))
+            return "(value not echoed)";
+        }
       }
     } catch { return "(value not echoed)"; }
     if (seen.has(x)) return "(circular value not echoed)";
@@ -251,7 +264,8 @@ export const jsonSafeValue = (v) => {
         if (val !== undefined) put(val);
       }
       return out;
-    } finally { seen.delete(x); }
+    } catch { return "(value not echoed)"; }
+    finally { seen.delete(x); }
   };
   return walk(v, new Set(), 0);
 };
@@ -359,6 +373,22 @@ export const fmtStroops = (stroops) => fromStroops(stroops);
 // merchantCaps / merchants nests) freezes the checked value as
 // the used value; honest plain data is byte-identical. Internal:
 // shared by those modules, not package entry surface.
+//
+// Inherited fields freeze too (2026-12-26 probe): own-only
+// snapshots dropped prototype-carried guard fields, so a class
+// policy with paused/revoked on its prototype simulated allowed,
+// linted clean and diffed as no change, a sim struct's
+// prototype kill-switches decoded false, and a throwing
+// prototype guard getter was silently ignored. The walk stops
+// before Object.prototype (global pollution is not a field of
+// this object), is bounded against getPrototypeOf traps that
+// mint a fresh prototype per read, and skips data-function
+// fields (class methods / constructor are behavior, not data);
+// inherited accessors and data fields freeze with their
+// enumerability intact, so a non-enumerable class getter stays
+// direct-read-visible without entering keys/spread. toJSON
+// never rides a snapshot: it is behavior a later stringify
+// would run (a traffic toJSON rode the simulate verdict out).
 export const snapshotObject = (value, label) => {
   try {
     // Descriptor-preserving: a plain spread drops non-enumerable
@@ -367,13 +397,44 @@ export const snapshotObject = (value, label) => {
     // field changed verdict). Every own field is read once and
     // frozen as data with its enumerability intact.
     const snap = {};
-    for (const key of Reflect.ownKeys(value)) {
-      const desc = Object.getOwnPropertyDescriptor(value, key);
-      if (!desc) continue;
+    const seen = new Set();
+    const put = (key, desc, val) => {
+      seen.add(key);
       Object.defineProperty(snap, key, {
-        value: value[key], enumerable: desc.enumerable,
+        value: val, enumerable: desc.enumerable,
         writable: true, configurable: true,
       });
+    };
+    for (const key of Reflect.ownKeys(value)) {
+      if (key === "toJSON") { seen.add(key); continue; }
+      const desc = Object.getOwnPropertyDescriptor(value, key);
+      if (!desc) continue;
+      put(key, desc, value[key]);
+    }
+    let proto = Object.getPrototypeOf(value);
+    const chain = new Set();
+    let inherited = 0;
+    while (proto !== null && proto !== Object.prototype) {
+      if (chain.has(proto) || chain.size >= 100)
+        throw new Error("prototype chain too deep");
+      chain.add(proto);
+      for (const key of Reflect.ownKeys(proto)) {
+        if (seen.has(key)) continue;
+        if (++inherited > 10000)
+          throw new Error("too many inherited fields");
+        const desc = Object.getOwnPropertyDescriptor(proto, key);
+        if (!desc) continue;
+        if (key === "toJSON") { seen.add(key); continue; }
+        // Methods are behavior: a data-function field is not
+        // frozen as data (an accessor is read once and frozen,
+        // whatever it returns, like an own getter).
+        if ("value" in desc && typeof desc.value === "function") {
+          seen.add(key);
+          continue;
+        }
+        put(key, desc, value[key]);
+      }
+      proto = Object.getPrototypeOf(proto);
     }
     return snap;
   } catch {

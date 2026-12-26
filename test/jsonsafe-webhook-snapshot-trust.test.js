@@ -23,8 +23,10 @@
 //     tollgate.approval type without a vault refuses, generic
 //     plain payloads snapshot too); honest bytes are identical,
 //     identity is not — the identity pins updated with this test
-//     say so. Non-object / exotic generic payloads (null, number,
-//     string, array, Date) keep identity: no fields to validate.
+//     say so. Non-object / exact builtin exotic generic payloads
+//     (null, number, string, Date) keep identity: no fields to
+//     validate. (Array/class generic payloads joined the deep
+//     snapshot in the snapshot-semantics round.)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { jsonSafeValue } from "../src/lint.js";
@@ -106,10 +108,17 @@ test("formatWebhookPayload json: honest bytes identical, no identity", () => {
   assert.notEqual(gout, generic);
   assert.deepEqual(gout, generic);
   assert.equal(JSON.stringify(gout), JSON.stringify(generic));
-  // Non-object / exotic generic payloads keep identity + bytes.
-  for (const v of [null, 42, "hi", [1, 2], new Date(0)]) {
+  // Non-object / exact builtin exotic generic payloads keep
+  // identity + bytes. An array payload snapshots like the
+  // object shapes (2026-12-26 probe: an array toJSON/flip
+  // element rode identity into stringify/POST); bytes identical.
+  for (const v of [null, 42, "hi", new Date(0)]) {
     assert.equal(formatWebhookPayload(v, "json"), v);
   }
+  const arr = [1, 2];
+  assert.notEqual(formatWebhookPayload(arr, "json"), arr);
+  assert.equal(JSON.stringify(formatWebhookPayload(arr, "json")),
+    "[1,2]");
 });
 
 test("formatWebhookPayload json: flip/toJSON/extra cannot ride stringify", async () => {

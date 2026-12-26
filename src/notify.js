@@ -66,7 +66,8 @@ import { fileURLToPath } from "node:url";
 import { fetchVaultEvents } from "./indexer.js";
 import { getPending, fromStroops, rpcFromEnv } from "./vault.js";
 import { parseDemoJson, validateVaultDeployment } from "./demo-env.js";
-import { checkStrKey, echoArg, sanitizeErrorText } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText,
+  snapshotObject } from "./lint.js";
 
 export const DEFAULT_INTERVAL_SEC = 15;
 /** Re-notify a pending request this many ledgers before it expires
@@ -213,13 +214,13 @@ function assertNotificationFields(label, f) {
 // probe): message/vault flipped to a seed between assert and the
 // Slack render, the webhook POST stringify, and the
 // Idempotency-Key mint. toJSON never rides the snapshot into a
-// later JSON.stringify.
+// later JSON.stringify. Prototype-carried fields freeze too
+// (snapshotObject): a class notification whose vault/type lived
+// on the prototype evaded the assert and the type-claim refusal
+// while its own seed message posted (2026-12-26 probe).
 function snapshotNotification(input) {
-  let snap;
-  try { snap = { ...input }; } catch {
+  try { return snapshotObject(input, "notification"); } catch {
     fieldRefusal("notification", "a readable notification object"); }
-  delete snap.toJSON;
-  return snap;
 }
 // The exact field set buildNotification produces. An unknown
 // extra field rode the json payload — and the deliverWebhook
@@ -234,13 +235,13 @@ const NOTIFICATION_FIELDS = new Set([
 ]);
 function assertHandBuiltNotification(input) {
   const n = snapshotNotification(input);
-  for (const k of Object.keys(n))
+  // Every key the snapshot carries, enumerable or not, symbol or
+  // string: a non-enumerable extra rode the returned snapshot
+  // past the enumerable-only check (2026-12-26 probe).
+  for (const k of Reflect.ownKeys(n))
     if (!NOTIFICATION_FIELDS.has(k))
       fieldRefusal("notification",
         "only the fields buildNotification produces");
-  if (Object.getOwnPropertySymbols(n).length)
-    fieldRefusal("notification",
-      "only the fields buildNotification produces");
   assertVaultId(n.vault, "notification vault");
   if (n.type !== undefined && n.type !== "tollgate.approval")
     fieldRefusal("notification type", "tollgate.approval");
@@ -305,7 +306,30 @@ function assertHandBuiltNotification(input) {
       fieldRefusal(`notification ${name}`,
         "the exact command synthesized for this vault, event and request id");
   }
-  return n;
+  // A known field carried non-enumerably (prototype getter,
+  // defineProperty) validated above but would vanish from the
+  // JSON payload — a vault-less-looking approval body. Make it
+  // enumerable in buildNotification's field order; enumerable
+  // fields keep their supplied order and bytes.
+  const order = [...NOTIFICATION_FIELDS];
+  const keys = Reflect.ownKeys(n);
+  const moved = keys.filter((k) =>
+    !Object.getOwnPropertyDescriptor(n, k).enumerable
+    && n[k] !== undefined);
+  if (!moved.length) return n;
+  const rest = keys.filter((k) => !moved.includes(k));
+  for (const k of moved.sort(
+      (a, b) => order.indexOf(a) - order.indexOf(b))) {
+    const at = rest.findIndex((r) => order.indexOf(r) > order.indexOf(k));
+    rest.splice(at === -1 ? rest.length : at, 0, k);
+  }
+  const out = {};
+  for (const k of rest)
+    Object.defineProperty(out, k, { value: n[k],
+      enumerable: moved.includes(k)
+        || Object.getOwnPropertyDescriptor(n, k).enumerable,
+      writable: true, configurable: true });
+  return out;
 }
 
 // The containers carrying those fields get the same discipline
@@ -1102,6 +1126,90 @@ const commandLines = (n) => n.event === "expired"
     n.rejectHint ?? cliHint(n.vault, "reject_spend", n.requestId),
   ];
 
+// Deep snapshot of a vaultless generic payload (2026-12-26
+// probe): a class instance kept identity, so its toJSON/flip
+// getter put a seed into the caller's stringify and the
+// deliverWebhook POST; nested flip/toJSON fields and array
+// payloads rode the same way under a plain top level. The walk
+// freezes every enumerable field once (accessors read once,
+// toJSON dropped at every level, extra array props dropped as
+// JSON drops them) within a node/depth budget, and refuses
+// circular/unreadable shapes named instead of letting a later
+// stringify throw unnamed or run caller code. Exact builtin
+// exotics whose JSON form ignores or lacks own fields (Date,
+// primitive wrappers, Map/Set/RegExp/Promise/Error/ArrayBuffer/
+// DataView with no own enumerable fields, Buffer) keep identity
+// and bytes when no own toJSON shadows the builtin; anything
+// else snapshots its own enumerable fields, which is exactly
+// what JSON.stringify would have emitted for it. Honest generic
+// JSON data is byte-identical; identity and prototype behavior
+// are not preserved.
+const GENERIC_BUILTIN_IDENTITY = new Set([
+  Date.prototype, String.prototype, Number.prototype,
+  Boolean.prototype]);
+const GENERIC_BUILTIN_EMPTY = new Set([
+  Map.prototype, Set.prototype, WeakMap.prototype,
+  WeakSet.prototype, RegExp.prototype, Promise.prototype,
+  Error.prototype, ArrayBuffer.prototype, DataView.prototype]);
+function snapshotGenericPayload(top) {
+  let budget = 10000;
+  // Sentinel, not a message match: a getter throwing a forged
+  // refusal prefix must not ride its seed out through the catch.
+  const refusals = new WeakSet();
+  const refuse = (shape) => {
+    const e = new Error(`notification must be ${shape}; ` +
+      "value not echoed in case a secret seed was pasted");
+    refusals.add(e);
+    throw e;
+  };
+  const walk = (v, seen, depth) => {
+    if (v === null || typeof v !== "object") return v;
+    if (--budget < 0 || depth > 1000 || seen.has(v))
+      refuse("a readable generic payload (acyclic, bounded size)");
+    seen.add(v);
+    try {
+      if (Array.isArray(v)) {
+        const len = v.length;
+        if (!Number.isSafeInteger(len) || len < 0 || len > budget)
+          refuse("a readable generic payload (acyclic, bounded size)");
+        budget -= len;
+        const out = new Array(len);
+        for (let i = 0; i < len; i++)
+          if (i in v) out[i] = walk(v[i], seen, depth + 1);
+        return out;
+      }
+      const proto = Object.getPrototypeOf(v);
+      const keys = Reflect.ownKeys(v);
+      if (keys.length > budget)
+        refuse("a readable generic payload (acyclic, bounded size)");
+      budget -= keys.length;
+      const descs = new Map(keys.map((k) =>
+        [k, Object.getOwnPropertyDescriptor(v, k)]));
+      const ownToJson = descs.has("toJSON");
+      if (!ownToJson && (GENERIC_BUILTIN_IDENTITY.has(proto)
+          || (typeof Buffer !== "undefined" && Buffer.isBuffer(v)
+            && proto === Buffer.prototype)
+          || (GENERIC_BUILTIN_EMPTY.has(proto)
+            && ![...descs.values()].some((d) => d?.enumerable))))
+        return v;
+      const out = {};
+      for (const k of keys) {
+        if (k === "toJSON") continue;
+        const d = descs.get(k);
+        if (!d?.enumerable) continue;
+        Object.defineProperty(out, k, {
+          value: walk("value" in d ? d.value : v[k], seen, depth + 1),
+          enumerable: true, writable: true, configurable: true });
+      }
+      return out;
+    } catch (e) {
+      if (refusals.has(e)) throw e;
+      refuse("a readable generic payload");
+    } finally { seen.delete(v); }
+  };
+  return walk(top, new Set(), 0);
+}
+
 /** Render one notification in the endpoint's native payload shape:
  *  Slack text/blocks, Discord content/embeds, or the generic JSON
  *  notification as its validated snapshot. */
@@ -1114,10 +1222,10 @@ export function formatWebhookPayload(notification, format = "json") {
     // later JSON.stringify, after the assert had seen honest
     // values. Honest plain data stringifies byte-identical from
     // the snapshot; identity alone is gone. A vaultless generic
-    // plain payload snapshots the same way (getters freeze,
-    // toJSON drops); non-object and exotic generic payloads
-    // (null, number, string, array, Date) keep identity — they
-    // carry no fields to validate.
+    // payload — plain, class instance, or array — deep-snapshots
+    // the same way (getters freeze, toJSON drops at every level);
+    // primitives and exact builtin exotics (Date, wrappers, an
+    // empty Map) keep identity and bytes.
     if (!isObjectElement(n)) {
       let vault;
       try { vault = n?.vault; } catch {
@@ -1126,20 +1234,29 @@ export function formatWebhookPayload(notification, format = "json") {
       if (vault !== undefined)
         fieldRefusal("notification",
           "an approval notification object");
-      return n;
+      return Array.isArray(n) ? snapshotGenericPayload(n) : n;
     }
     const snap = snapshotNotification(n);
     if (snap.vault !== undefined)
       return assertHandBuiltNotification(snap);
     // Claiming our type without a vault is an approval shape
     // evading validation (vault flipping undefined->valid at
-    // stringify time), not a generic payload.
+    // stringify time, or the claim carried on the prototype),
+    // not a generic payload.
     if (snap.type === "tollgate.approval")
       fieldRefusal("notification vault",
         "a valid C… contract id (checksum StrKey)");
+    // Walk the snapshot, not the original: top-level fields were
+    // already read once into it, and a second read is the flip.
+    // An exact builtin exotic has no fields in the snapshot and
+    // keeps identity through the walk's own check.
     let proto;
     try { proto = Object.getPrototypeOf(n); } catch { proto = null; }
-    return proto === Object.prototype || proto === null ? snap : n;
+    return GENERIC_BUILTIN_IDENTITY.has(proto)
+        || GENERIC_BUILTIN_EMPTY.has(proto)
+        || (typeof Buffer !== "undefined" && Buffer.isBuffer(n))
+      ? snapshotGenericPayload(n)
+      : snapshotGenericPayload(snap);
   }
   // Slack/Discord shapes are approval notifications, never generic:
   // a vaultless seed message rode them verbatim (2026-12-25 probe).
@@ -1321,8 +1438,8 @@ export async function deliverWebhook(url, notification, {
   // A vault notification is asserted and posted from one snapshot:
   // format + event-id + stringify each re-read the original, so a
   // message flipping after the asserts posted a seed. A vaultless
-  // generic plain payload posts from formatWebhookPayload's
-  // snapshot; exotic generic payloads post unchanged.
+  // generic payload posts from formatWebhookPayload's deep
+  // snapshot, class instances and arrays included.
   let vaultField;
   try { vaultField = notification?.vault; } catch {
     fieldRefusal("notification", "a readable notification object"); }

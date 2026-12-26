@@ -1145,7 +1145,16 @@ export function decodeSimAmount(raw, field) {
  *  rides merchantCapsError with the cap kept. Legacy structs
  *  missing newer optional fields keep their exact defaults
  *  (threshold/max-txs/expires 0, paused/revoked false,
- *  effective_spent = spent); unknown extra fields pass through. */
+ *  effective_spent = spent). Unknown extra fields drop
+ *  (2026-12-26 probe): pass-through rode a seed-shaped extra
+ *  value/key, a symbol extra and a toJSON extra into the
+ *  returned struct and a caller's stringify, while every
+ *  downstream consumer (dashboard, policyFromState, preview)
+ *  reads known fields only — the struct return was the
+ *  reachable surface. Dropping, not refusing, keeps a newer
+ *  contract's added field from darkening the whole state read;
+ *  known fields keep their supplied order, so an honest legacy
+ *  struct is byte-identical. */
 const simStruct = (raw, name) => {
   if (!raw || typeof raw !== "object" || Array.isArray(raw))
     throw new Error(`malformed simulation: ${name} has the wrong shape`);
@@ -1190,9 +1199,20 @@ const simAddrField = (raw, name, field) => {
       `malformed simulation: ${name}.${field} has the wrong shape`);
   return v;
 };
+// Rebuild a decoded struct with only its known fields, in the
+// order the snapshot carried them (missing known fields append
+// in decode order, as the old spread-then-override literal did).
+const knownStruct = (snap, decoded) => {
+  const out = {};
+  for (const key of Reflect.ownKeys(snap))
+    if (Object.hasOwn(decoded, key)) out[key] = decoded[key];
+  for (const key of Object.keys(decoded))
+    if (!Object.hasOwn(out, key)) out[key] = decoded[key];
+  return out;
+};
 export function decodePolicyState(raw) {
   const p = simStruct(raw, "policy");
-  return { ...p,
+  return knownStruct(p, {
     owner: simAddrField(p, "policy", "owner"),
     agent: simAddrField(p, "policy", "agent"),
     token: simAddrField(p, "policy", "token"),
@@ -1206,12 +1226,12 @@ export function decodePolicyState(raw) {
       { fallback: 0 }),
     revoked: simBoolField(p, "policy", "revoked"),
     paused: simBoolField(p, "policy", "paused"),
-  };
+  });
 }
 export function decodeWindowState(raw) {
   const w = simStruct(raw, "window");
   const spent = simAmountField(w, "window", "spent");
-  return { ...w,
+  return knownStruct(w, {
     window_start_ledger: simU32Field(w, "window", "window_start_ledger",
       { fallback: 0 }),
     spent,
@@ -1220,19 +1240,19 @@ export function decodeWindowState(raw) {
     prev_tx_count: simU32Field(w, "window", "prev_tx_count",
       { fallback: 0 }),
     effective_spent: simAmountField(w, "window", "effective_spent", spent),
-  };
+  });
 }
 export function decodeMerchantWindowState(raw) {
   const w = simStruct(raw, "merchant window");
   const spent = simAmountField(w, "merchant window", "spent");
-  return { ...w,
+  return knownStruct(w, {
     window_start_ledger: simU32Field(w, "merchant window",
       "window_start_ledger", { fallback: 0 }),
     spent,
     prev_spent: simAmountField(w, "merchant window", "prev_spent", 0n),
     effective_spent: simAmountField(w, "merchant window",
       "effective_spent", spent),
-  };
+  });
 }
 export function decodeAllowlist(raw) {
   if (!Array.isArray(raw))
