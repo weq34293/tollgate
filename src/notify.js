@@ -69,7 +69,7 @@ import { getPending, fromStroops, rpcFromEnv } from "./vault.js";
 import { parseDemoJson, validateVaultDeployment } from "./demo-env.js";
 import { checkStrKey, echoArg, sanitizeErrorText,
   snapshotObject, snapshotArray, snapshotArgv, fieldValue,
-  shadowPollution, guardJsonTree } from "./lint.js";
+  shadowPollution, guardJsonTree, guardFrozenTree } from "./lint.js";
 
 export const DEFAULT_INTERVAL_SEC = 15;
 /** Re-notify a pending request this many ledgers before it expires
@@ -95,12 +95,14 @@ const isCursorLedger = (v) =>
 // delivery): the shared sanitizeErrorText recipe (lint.js).
 const sanitizeTransportError = sanitizeErrorText;
 
-export const WEBHOOK_FORMATS = ["slack", "discord", "json"];
+export const WEBHOOK_FORMATS = guardFrozenTree(
+  ["slack", "discord", "json"]);
 
 /** Split a vault list value ("C…,C…" or a single id) into clean ids. */
 export function parseVaultList(value) {
-  if (!value) return [];
-  return String(value).split(",").map((s) => s.trim()).filter(Boolean);
+  if (!value) return guardJsonTree([]);
+  return guardJsonTree(
+    String(value).split(",").map((s) => s.trim()).filter(Boolean));
 }
 
 /** Every named vault must be a checksum C… contract StrKey — the
@@ -482,14 +484,14 @@ export function parseWebhookMap(value, label = "--webhook") {
     assertVaultId(vault, `${label} entry vault`); // checksum, not just shape
     map[vault] = assertWebhookUrl(url, `${label} for vault ${vault}`);
   }
-  return map;
+  return guardJsonTree(map);
 }
 
 /** Normalize a webhookByVault option (plain object or Map) and
  *  validate it against the vaults actually being watched: a route
  *  for an unwatched vault is a config error, not a silent no-op. */
 export function normalizeWebhookByVault(webhookByVault, vaults = null) {
-  if (!webhookByVault) return {};
+  if (!webhookByVault) return guardJsonTree({});
   // Bounded entries (2026-12-26 spread probe): a Map with an
   // overridden entries() yielded forever into the spread, a
   // huge-ownKeys object hung Object.entries, and an infinite
@@ -530,7 +532,7 @@ export function normalizeWebhookByVault(webhookByVault, vaults = null) {
         `${unknown.map(echoArg).join(", ")} — add them with --vault or remove the route`);
     }
   }
-  return map;
+  return guardJsonTree(map);
 }
 
 /** The webhook a vault's notifications go to: its dedicated route
@@ -696,7 +698,7 @@ export function parseArgs(argv, env = process.env) {
   }
   if (!(opts.intervalSec > 0)) throw new Error("--interval must be a positive number of seconds");
   if (!(opts.lookbackLedgers > 0)) throw new Error("--lookback-ledgers must be positive");
-  return opts;
+  return guardJsonTree(opts);
 }
 
 export const HELP = `Tollgate approval notifier — tell the owner a large spend is waiting.
@@ -759,9 +761,10 @@ export function deploymentDefaults(demoDir = null) {
     const d = validateVaultDeployment(
       parseDemoJson(text, `demo/${name}`), `demo/${name}`,
       { require: ["contractId"] });
-    return { vault: d.contractId, sourceAccount: d.owner ?? d.agent ?? null };
+    return guardJsonTree({ vault: d.contractId,
+      sourceAccount: d.owner ?? d.agent ?? null });
   }
-  return { vault: null, sourceAccount: null };
+  return guardJsonTree({ vault: null, sourceAccount: null });
 }
 
 // ---- state (dedupe) -------------------------------------------------
@@ -844,18 +847,23 @@ export function saveState(statePath, state) {
   // [...copy.seen] densified/iterated a sparse/infinite seen
   // before isSeenList could bound either. Seen budget is
   // MAX_SEEN_ACCEPTED, the same bound validation enforces.
+  // shadowPollution, not delete (2026-12-27 probe):
+  // snapshotObject already drops a caller toJSON, so deleting
+  // snap.toJSON removed only the pollution shadow — under
+  // pre-existing Object.prototype.toJSON pollution the persisted
+  // file was the polluted shape, not the validated state.
   let snap;
   try {
     snap = snapshotObject(state, "notify state");
-    delete snap.toJSON;
+    shadowPollution(snap);
     if (isObjectElement(snap.vaults)) {
       snap.vaults = snapshotObject(snap.vaults, "notify state vaults");
-      delete snap.vaults.toJSON;
+      shadowPollution(snap.vaults);
       for (const k of Object.keys(snap.vaults)) {
         const v = snap.vaults[k];
         if (isObjectElement(v)) {
           const copy = snapshotObject(v, "notify state vault");
-          delete copy.toJSON;
+          shadowPollution(copy);
           if (Array.isArray(copy.seen))
             copy.seen = snapshotArray(copy.seen,
               "notify state seen", MAX_SEEN_ACCEPTED);

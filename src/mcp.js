@@ -50,7 +50,7 @@ import { VaultClient, rpcUrlFromEnv } from "./vault.js";
 import { simulate } from "./simulate.js";
 import { recommendPolicy } from "./recommend.js";
 import { guardNoArgs } from "./no-args.js";
-import { lintPolicy, sanitizeErrorText, checkStrKey, jsonSafeValue, echoArg, shadowPollution, guardJsonTree } from "./lint.js";
+import { lintPolicy, sanitizeErrorText, checkStrKey, jsonSafeValue, echoArg, shadowPollution, guardJsonTree, guardFrozenTree } from "./lint.js";
 import { diffPolicies } from "./diff.js";
 import { validateIntentPolicy } from "./intent.js";
 
@@ -455,6 +455,16 @@ export const TOOLS = [
     },
   },
 ];
+// Static schema tree (2026-12-27 probe): the export is guarded
+// against pre-existing/later Object.prototype.toJSON pollution
+// but stays caller-mutable — an existing consumer sorts a
+// schema's required array in place, and freezing the export
+// broke it. Validation and tools/list therefore read a private
+// guard+frozen clone: a caller push/rename/inputSchema rewrite
+// of the export cannot retarget later tools/list bytes or the
+// tools/call name validation (find/some).
+guardJsonTree(TOOLS);
+const TOOLS_INTERNAL = guardFrozenTree(structuredClone(TOOLS));
 
 // Every answer rides jsonSafeValue (2026-12-26 probe): bare
 // JSON.stringify over an injected vault's result ran evil
@@ -625,7 +635,7 @@ function checkKnownFields(schema, value, path, toolName) {
         path ? `${path}.${key}` : key, toolName);
 }
 function validateArgs(name, args) {
-  const tool = TOOLS.find((t) => t.name === name);
+  const tool = TOOLS_INTERNAL.find((t) => t.name === name);
   if (!tool) return; // unknown tool: handled by the switch default
   checkKnownFields(tool.inputSchema, args, "", name);
   // Required top-level arguments, named before any env/vault
@@ -768,8 +778,8 @@ export async function callTool(name, args = {}, deps = {}) {
 // otherwise it answers with the newest supported one and the
 // client decides whether to proceed (MCP lifecycle spec) — blindly
 // echoing an unknown version would claim support we do not have.
-export const SUPPORTED_PROTOCOL_VERSIONS =
-  ["2025-06-18", "2025-03-26", "2024-11-05"];
+export const SUPPORTED_PROTOCOL_VERSIONS = guardFrozenTree(
+  ["2025-06-18", "2025-03-26", "2024-11-05"]);
 
 const isPlainObject = (v) =>
   v !== null && typeof v === "object" && !Array.isArray(v);
@@ -819,7 +829,7 @@ export async function handleMessage(msg, deps = {}) {
     case "ping":
       return reply(shadowPollution({}));
     case "tools/list":
-      return reply(shadowPollution({ tools: TOOLS }));
+      return reply(shadowPollution({ tools: TOOLS_INTERNAL }));
     case "tools/call": {
       // Structural problems are protocol errors (-32602); domain
       // problems inside a well-formed call stay isError results.
@@ -831,7 +841,7 @@ export async function handleMessage(msg, deps = {}) {
         return rpcError(msgId, -32602,
           "invalid params: tools/call needs {name, arguments?}");
       }
-      if (!TOOLS.some((t) => t.name === toolName)) {
+      if (!TOOLS_INTERNAL.some((t) => t.name === toolName)) {
         return rpcError(msgId, -32602, `unknown tool: ${toolName}`);
       }
       return reply(await callTool(toolName, toolArgs ?? {}, deps));

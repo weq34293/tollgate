@@ -431,7 +431,13 @@ function annotateFleetInner(data) {
   data.totals.lintErrors = lintErrors;
   data.totals.lintWarnings = lintWarnings;
   data.totals.lintUnavailable = lintUnavailable;
-  return data;
+  // In-place annotation API (identity preserved), but the
+  // annotated tree is what callers stringify: guard every plain
+  // node so pre-existing/later Object.prototype.toJSON pollution
+  // cannot hijack it (2026-12-27 probe). Own enumerable toJSON
+  // data is never shadowed over; frozen nested nodes are left
+  // as-is by guardJsonTree.
+  return guardJsonTree(data);
 }
 
 /**
@@ -525,14 +531,18 @@ export function buildPreview(v, params) {
         proposed.merchantCaps[echoArg(trimmed)] = "";
     }
   }
-  return {
+  // Direct-return guard (2026-12-27 probe): proposed is a spread
+  // of the guarded current policy — spreads drop the non-
+  // enumerable toJSON shadow, so the whole preview tree rode
+  // later pollution. Guard every plain node built here.
+  return guardJsonTree({
     vault: { name: identitySlot(v.name, echoArg),
       contractId: identitySlot(v.contractId, echoArg),
       asset: identitySlot(v.asset, echoArg) },
     current, proposed,
     lint: lintPolicy(proposed),
     diff: diffPolicies(current, proposed),
-  };
+  });
 }
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) =>

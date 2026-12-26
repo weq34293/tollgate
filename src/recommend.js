@@ -41,7 +41,7 @@
 // never recommended, however well simulate() scores it.
 import { simulate } from "./simulate.js";
 import { lintPolicy, echoArg, snapshotObject, snapshotArray,
-  snapshotPolicy } from "./lint.js";
+  snapshotPolicy, guardJsonTree } from "./lint.js";
 import { toStroops, fromStroops } from "./vault.js";
 
 const DAY = 17_280; // ledgers/day at ~5s/ledger, as in examples/scenarios.js
@@ -344,7 +344,12 @@ export function recommendPolicy(traffic, options = {}) {
     const merchantCaps = {};
     for (const addr of [...meta.merchantCapsStroops.keys()].sort())
       merchantCaps[addr] = xlm(meta.merchantCapsStroops.get(addr));
-    return {
+    // Guarded at build: compareCandidates JSON.stringify(policy)
+    // is the candidate tie-break — under pre-existing
+    // Object.prototype.toJSON pollution every policy stringified
+    // to the polluted shape and the tie-break went blind
+    // (2026-12-27 probe: candidatesEvaluated also collapsed).
+    return guardJsonTree({
       perTxCap: xlm(meta.perTxCapStroops),
       windowLimit: xlm(meta.windowLimitStroops),
       windowLedgers: opts.windowLedgers,
@@ -363,7 +368,7 @@ export function recommendPolicy(traffic, options = {}) {
       ...(opts.agent ? { agent: opts.agent } : {}),
       ...(opts.vault ? { vault: opts.vault } : {}),
       ...(opts.token ? { token: opts.token } : {}),
-    };
+    });
   };
   const candidate = (meta) => {
     const policy = buildPolicy(meta);
@@ -439,6 +444,7 @@ export function recommendPolicy(traffic, options = {}) {
     // recommended, below).
     if (!baselinePolicy.paused) delete baselinePolicy.paused;
     if (!baselinePolicy.revoked) delete baselinePolicy.revoked;
+    guardJsonTree(baselinePolicy);
   } else if (legit.length) {
     const maxTrail = legitTrail.sums.reduce((a, s) => (s > a ? s : a), 0n);
     baselineMeta = {
@@ -555,7 +561,11 @@ export function recommendPolicy(traffic, options = {}) {
           const cap = level === 2 ? sums[sums.length - 1] * 2n : quantile(sums, level);
           if (cap > 0n) caps.set(addr, cap);
         }
-      const key = JSON.stringify([...caps.entries()].map(([a, c]) => [a, String(c)]));
+      // Manual key, not JSON.stringify: under pre-existing
+      // toJSON pollution every profile key collapsed to the
+      // polluted shape and distinct profiles deduped away.
+      const key = [...caps.entries()]
+        .map(([a, c]) => `${a}=${c}`).join(",");
       if (!seenProfiles.has(key)) { seenProfiles.add(key); profiles.push(caps); }
     }
     candidateCounts = {
@@ -625,7 +635,10 @@ export function recommendPolicy(traffic, options = {}) {
       && best.meta.approvalThresholdStroops >= best.meta.perTxCapStroops)
     notes.push("no live approval tier in the recommendation: a threshold at/above perTxCap can never fire (#5 beats #15), so approvalThreshold is emitted as 0 (disabled)");
 
-  return {
+  // Direct-return guard (2026-12-27 probe): see simulate.js.
+  // The whole tree is built here (baseline policy rides the
+  // snapshotPolicy copy), so guard every plain node.
+  return guardJsonTree({
     policy: best.policy,
     report: {
       ...publicMetrics(best.metrics),
@@ -649,5 +662,5 @@ export function recommendPolicy(traffic, options = {}) {
       } : null,
       notes,
     },
-  };
+  });
 }

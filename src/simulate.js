@@ -27,7 +27,7 @@
 
 import { parseStroops, I128_MIN, I128_MAX } from "./amount.js";
 import { sanitizeErrorText, termSafe, showValue, snapshotPolicy,
-  snapshotObject, snapshotArray } from "./lint.js";
+  snapshotObject, snapshotArray, shadowPollution } from "./lint.js";
 
 const U32_MAX = 4294967295;
 
@@ -250,12 +250,21 @@ export function simulate(policy, traffic) {
       verdicts.push({ ...p, allowed: true });
     }
   }
-  return {
+  // Direct-return guard (2026-12-27 probe): a caller stringifying
+  // the result after Object.prototype.toJSON pollution got the
+  // polluted shape (the MCP path was already jsonSafeValue-safe).
+  // Shadow only the nodes built here — result, verdicts array,
+  // each verdict, byCode; nested extra traffic fields stay
+  // caller-owned identity, like snapshotArray elements.
+  shadowPollution(verdicts);
+  for (const v of verdicts) shadowPollution(v);
+  shadowPollution(byCode);
+  return shadowPollution({
     verdicts,
     allowed: verdicts.filter((v) => v.allowed).length,
     denied: verdicts.filter((v) => !v.allowed).length,
     byCode,
     totalSpentStroops: totalSpent.toString(),
     firstDenial: verdicts.find((v) => !v.allowed) ?? null,
-  };
+  });
 }

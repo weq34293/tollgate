@@ -71,3 +71,5 @@ export declare const fieldValue: (obj: unknown, key: string) => unknown;
 export declare const shadowPollution: <T extends object>(out: T) => T;
 /** Pre-shadow toJSON on every plain node of a constructed tree. */
 export declare const guardJsonTree: <T>(v: T) => T;
+/** Guard then deep-freeze a static exported tree. */
+export declare const guardFrozenTree: <T>(v: T) => T;

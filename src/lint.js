@@ -279,6 +279,30 @@ export const guardJsonTree = (v, seen = new Set()) => {
   }
   return v;
 };
+// Static exported trees (MCP TOOLS schemas, DENY_REASONS,
+// WEBHOOK_FORMATS — 2026-12-27 probe): guardJsonTree alone left
+// them caller-mutable, and a pushed/renamed tool or rewritten
+// denial code rode into later tools/list bytes, tool-name
+// validation and denial text. Guard then deep-freeze: honest
+// bytes and reads are unchanged (no in-repo consumer mutates
+// these trees — grep-pinned by the trust test), mutation now
+// throws instead of silently retargeting validation.
+export const guardFrozenTree = (v, seen = new Set()) => {
+  guardJsonTree(v);
+  const freeze = (x) => {
+    if (!x || typeof x !== "object" || seen.has(x)) return;
+    seen.add(x);
+    for (const k of Reflect.ownKeys(x)) {
+      let d;
+      try { d = Object.getOwnPropertyDescriptor(x, k); }
+      catch { continue; }
+      if (d && "value" in d) freeze(d.value);
+    }
+    try { Object.freeze(x); } catch { /* already frozen */ }
+  };
+  freeze(v);
+  return v;
+};
 
 // JSON-safe copy of a direct-feed value for a JSON twin surface
 // (dashboard /api/fleet + /api/preview, MCP text/structuredContent

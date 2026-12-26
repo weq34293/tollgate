@@ -41,7 +41,7 @@
 
 import { parseStroops } from "./amount.js";
 import { sanitizeErrorText, termSafe, showValue, snapshotObject,
-  snapshotArray } from "./lint.js";
+  snapshotArray, guardJsonTree } from "./lint.js";
 
 const POLICY_FIELDS = new Set(["merchants", "requireIntent"]);
 const MERCHANT_FIELDS = new Set(["category", "maxAmount", "hosts"]);
@@ -156,8 +156,14 @@ function normalizePolicy(policy) {
            requireIntent: policy.requireIntent ?? true };
 }
 
+// Direct-return guard (2026-12-27 probe): verdicts stringified
+// by a library caller rode later Object.prototype.toJSON
+// pollution. validateIntentPolicy still returns the caller's
+// policy by identity and a gate's own result passes through
+// untouched — caller-owned surfaces, pinned in the trust test.
 const deny = (code, message, fix) =>
-  ({ ok: false, denied: { code, message, fix } });
+  guardJsonTree({ ok: false, denied: { code, message, fix } });
+const okVerdict = () => guardJsonTree({ ok: true });
 
 // Amount echo for the INTENT_AMOUNT_INVALID denial: `amount` keeps
 // the JSON rendering via showValue's primitive gate; the
@@ -230,14 +236,14 @@ export function checkIntent(intentPolicy, payment) {
 
   const decl = policy.merchants.get(to);
   if (!decl) {
-    if (!policy.requireIntent) return { ok: true };
+    if (!policy.requireIntent) return okVerdict();
     return deny("INTENT_UNDECLARED_MERCHANT",
       `no purpose declared for merchant ${sanitizeErrorText(termSafe(to))}`,
       "ask the owner to declare what this merchant is for " +
       "(category, hosts, ceiling) before paying it");
   }
   if (intent == null) {
-    if (!policy.requireIntent) return { ok: true };
+    if (!policy.requireIntent) return okVerdict();
     return deny("INTENT_MISSING",
       `payment to ${sanitizeErrorText(termSafe(to))} declares no intent; the owner funded it ` +
       `for "${decl.category}"`,
@@ -297,7 +303,7 @@ export function checkIntent(intentPolicy, payment) {
         "fetch the resource from a declared https host; a " +
         "lookalike host in a 402 quote is a substitution attempt");
   }
-  return { ok: true };
+  return okVerdict();
 }
 
 /**

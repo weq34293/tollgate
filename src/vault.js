@@ -6,8 +6,23 @@ import * as StellarSdk from "@stellar/stellar-sdk";
 import { checkVaultTtl, maintainVaultTtl, SOROBAN_RPC_URL } from "./ttl.js";
 import { toStroops, fromStroops, I128_MAX } from "./amount.js";
 import { checkIntent, validateIntentPolicy } from "./intent.js";
-import { checkStrKey, echoArg, sanitizeErrorText, sanitizeRpcErrorText, isNamedError, snapshotObject, snapshotArray, fieldValue } from "./lint.js";
+import { checkStrKey, echoArg, sanitizeErrorText, sanitizeRpcErrorText, isNamedError, snapshotObject, snapshotArray, fieldValue, shadowPollution, guardJsonTree, guardFrozenTree } from "./lint.js";
+
 import { standaloneOpts, kindArg, keypairArg as ownerKeypairArg } from "./opts.js";
+
+// Direct-return guard (2026-12-27 probe): result objects handed
+// to a library caller stringified through Object.prototype.toJSON
+// polluted before or after construction (MCP/dashboard paths
+// were already jsonSafeValue-safe). Shadow the result node and
+// its denied node — both built here; RPC-owned identity values
+// riding inside (returnValue, diagnosticEvents) stay untouched,
+// like snapshotArray elements.
+function guardResult(r) {
+  shadowPollution(r);
+  if (r.denied && typeof r.denied === "object")
+    shadowPollution(r.denied);
+  return r;
+}
 
 export { toStroops, fromStroops } from "./amount.js";
 
@@ -141,9 +156,9 @@ export function rpcUrlFromEnv(env = process.env) {
  *  going through the public endpoint. */
 export function rpcFromEnv(env = process.env) {
   const rpcUrl = rpcUrlFromEnv(env);
-  return rpcUrl === undefined
+  return shadowPollution(rpcUrl === undefined
     ? { rpcImpl: rpc, rpcUrl: null }
-    : { rpcImpl: resolveRpc({ rpcUrl }).rpcImpl, rpcUrl };
+    : { rpcImpl: resolveRpc({ rpcUrl }).rpcImpl, rpcUrl });
 }
 
 /** Own Horizon endpoint from env, validated eagerly: trimmed,
@@ -171,10 +186,11 @@ export function horizonUrlFromEnv(env = process.env) {
  *  never the URL. */
 export function horizonFromEnv(env = process.env) {
   const horizonUrl = horizonUrlFromEnv(env) ?? null;
-  return { horizonUrl, horizonBase: horizonUrl ?? HORIZON_URL };
+  return guardJsonTree(
+    { horizonUrl, horizonBase: horizonUrl ?? HORIZON_URL });
 }
 
-export const DENY_REASONS = {
+export const DENY_REASONS = guardFrozenTree({
   1: { code: "REVOKED", message: "policy revoked by owner", fix: "stop spending; ask the owner for a new vault (agent rotation cannot un-revoke)" },
   2: { code: "PAUSED", message: "policy paused by owner", fix: "wait for the owner to unpause" },
   3: { code: "EXPIRED", message: "policy expired", fix: "ask the owner to extend or replace the policy" },
@@ -195,7 +211,7 @@ export const DENY_REASONS = {
   18: { code: "APPROVAL_QUEUE_FULL", message: "pending approval queue is full (32)", fix: "wait for the owner to approve or reject queued requests" },
   19: { code: "UNSUPPORTED_AUTH_CONTEXT", message: "native x402 authorization is not exactly one transfer of the policy token out of the vault", fix: "authorize a single transfer(from=vault, to=merchant, amount) on the policy token; allowances, other assets and batched calls are never authorized" },
   20: { code: "UNSUPPORTED_AGENT_KEY", message: "agent is not a plain ed25519 (G) account, so the native x402 signature cannot be verified", fix: "rotate the agent to a G account for native x402 payments, or keep using spend" },
-};
+});
 
 /** Owner admin entry points (lib.rs): every state-changing method
  *  that is not a spend path. Typed refusals: deposit/withdraw #4
@@ -207,7 +223,20 @@ export const DENY_REASONS = {
  *  denial history must still surface (diagnostic-or-unknown,
  *  never an invented code). Internal: not part of the package
  *  entry surface. */
-export const OWNER_ADMIN_METHODS = new Set([
+// Read-only Set (2026-12-27 probe): a caller add("spend") /
+// delete("pause") retargeted every consumer's admin-method
+// classification (dashboard/report/indexer import this same
+// set). Still a real Set for has/iteration; mutation throws.
+class FrozenSet extends Set {
+  constructor(values) {
+    super();
+    for (const v of values) super.add(v);
+  }
+  add() { throw new TypeError("OWNER_ADMIN_METHODS is read-only"); }
+  delete() { throw new TypeError("OWNER_ADMIN_METHODS is read-only"); }
+  clear() { throw new TypeError("OWNER_ADMIN_METHODS is read-only"); }
+}
+export const OWNER_ADMIN_METHODS = new FrozenSet([
   "deposit", "withdraw", "set_allowlist", "add_merchant",
   "remove_merchant", "update_limits", "rotate_agent", "revoke",
   "pause", "unpause", "set_merchant_cap",
@@ -337,7 +366,7 @@ export function simResultNative(sim) {
   try { retval = sim.result?.retval; } catch { retval = undefined; }
   if (retval === undefined || retval === null)
     throw new Error("malformed simulation: result has the wrong shape");
-  try { return StellarSdk.scValToNative(retval); }
+  try { return guardJsonTree(StellarSdk.scValToNative(retval)); }
   catch {
     throw new Error("malformed simulation: result has the wrong shape");
   }
@@ -382,6 +411,11 @@ export function assertSimSuccess(sim) {
   if (!snap)
     throw new Error(
       "malformed simulation: success response has the wrong shape");
+  // Shadow the wrapper nodes built here (snap/result/
+  // transactionData); auth/_parsed stay RPC-owned identity.
+  shadowPollution(snap);
+  shadowPollution(snap.result);
+  shadowPollution(snap.transactionData);
   return snap;
 }
 
@@ -648,7 +682,7 @@ async function invokeContractOnce({ contractId, method, args, signer,
   const sim = await rpcImpl.simulateTransaction(tx);
   if (isSimError(sim)) {
     const { denied, text } = simErrorDenied(sim);
-    if (denied) return { ok: false, denied };
+    if (denied) return guardResult({ ok: false, denied });
     throw new Error(`simulation failed: ${sanitizeErrorText(text)}`);
   }
   // Not-an-error is not success: garbage sim shapes name the
@@ -695,7 +729,7 @@ async function invokeContractOnce({ contractId, method, args, signer,
         sent.diagnosticEvents ?? sent.diagnosticEventsXdr, contractId))
       ?? parseContractError(
         jsonTextOrUndefined(() => sent.errorResult ?? sent));
-    if (denied) return { ok: false, denied, hash };
+    if (denied) return guardResult({ ok: false, denied, hash });
     throw submitError("SEND_FAILED", hash,
       `send failed: ${sanitizeErrorText(
         jsonTextOrUndefined(() => sent))}`);
@@ -711,15 +745,15 @@ async function invokeContractOnce({ contractId, method, args, signer,
     }
     const gotStatus = rpcField(got, "status");
     if (gotStatus === "SUCCESS") {
-      return { ok: true, hash, ledger: rpcLedger(got),
-        returnValue: rpcField(got, "returnValue") };
+      return guardResult({ ok: true, hash, ledger: rpcLedger(got),
+        returnValue: rpcField(got, "returnValue") });
     }
     if (gotStatus === "FAILED") {
       const denied = bestEffortDenied(() => deniedFromDiagnostics(
           got.diagnosticEventsXdr ?? got.diagnosticEvents, contractId))
         ?? parseContractError(
           jsonTextOrUndefined(() => got.resultXdr ?? got));
-      if (denied) return { ok: false, denied, hash };
+      if (denied) return guardResult({ ok: false, denied, hash });
       throw submitError("TX_FAILED", hash, `tx failed: ${hash}`);
     }
     if (i + 1 < pollAttempts) await sleepImpl(pollIntervalMs);
@@ -848,11 +882,11 @@ export async function submitAndConfirmTx(tx, opts, ...rest) {
     }
     const gotStatus = rpcField(got, "status");
     if (gotStatus === "SUCCESS" || gotStatus === "FAILED") {
-      return {
+      return shadowPollution({
         hash, status: gotStatus, ledger: rpcLedger(got),
         diagnosticEvents: rpcField(got, "diagnosticEvents"),
         diagnosticEventsXdr: rpcField(got, "diagnosticEventsXdr"),
-      };
+      });
     }
     if (i + 1 < pollAttempts) await sleepImpl(pollIntervalMs);
   }
@@ -1219,7 +1253,7 @@ const knownStruct = (snap, decoded) => {
     if (Object.hasOwn(decoded, key)) out[key] = decoded[key];
   for (const key of Object.keys(decoded))
     if (!Object.hasOwn(out, key)) out[key] = decoded[key];
-  return out;
+  return guardJsonTree(out);
 };
 export function decodePolicyState(raw) {
   const p = simStruct(raw, "policy");
@@ -1287,7 +1321,7 @@ export function decodeAllowlist(raw) {
       throw new Error("malformed simulation: allowlist has the wrong shape");
     out.push(a);
   }
-  return out;
+  return guardJsonTree(out);
 }
 
 /** Read a merchant's sub-budget cap via simulation (no signing):
@@ -1324,7 +1358,8 @@ export async function getMerchantCap(opts, ...rest) {
       typeof text === "string" ? text : undefined)}`);
   }
   const capStroops = decodeSimAmount(simResultNative(sim), "merchant cap");
-  return { ok: true, capStroops, capXlm: fromStroops(capStroops) };
+  return guardJsonTree(
+    { ok: true, capStroops, capXlm: fromStroops(capStroops) });
 }
 
 /** Owner approves a queued request (approve_spend). The contract
@@ -1382,7 +1417,7 @@ export function decodePendingQueue(raw) {
   // queues hung or substituted the checked index shape.
   try { elements = snapshotArray(raw, "queue"); }
   catch { bad("queue"); }
-  return elements.map((r) => {
+  return guardJsonTree(elements.map((r) => {
     if (!r || typeof r !== "object" || Array.isArray(r)) bad("request");
     // Fields read once (2026-12-26 probe): id/to/amount/ledgers
     // flipped after their checks and the queue carried a seed
@@ -1407,7 +1442,7 @@ export function decodePendingQueue(raw) {
     return { id: Number(id), to, amount,
       requestedLedger: requested_ledger,
       expiresLedger: expires_ledger };
-  });
+  }));
 }
 
 /** Strict shape for a confirmed request_spend return value.
@@ -1457,11 +1492,11 @@ export async function getPending(opts, ...rest) {
     throw new Error(`simulation failed: ${sanitizeErrorText(
       typeof text === "string" ? text : undefined)}`);
   }
-  return decodePendingQueue(simResultNative(sim))
+  return guardJsonTree(decodePendingQueue(simResultNative(sim))
     .map((r) => ({ id: r.id, to: r.to, amountStroops: r.amount,
       amountXlm: fromStroops(r.amount),
       requestedLedger: r.requestedLedger,
-      expiresLedger: r.expiresLedger }));
+      expiresLedger: r.expiresLedger })));
 }
 
 export class VaultClient {
@@ -1629,7 +1664,8 @@ export class VaultClient {
     if (this.intentPolicy === undefined) return null;
     const verdict = checkIntent(this.intentPolicy,
       { to, amount: amountXlm, intent });
-    return verdict.ok ? null : { ok: false, denied: verdict.denied };
+    return verdict.ok ? null
+      : guardResult({ ok: false, denied: verdict.denied });
   }
 
   /** Spend from the vault. Returns {ok:true,hash,ledger} or
@@ -1667,7 +1703,7 @@ export class VaultClient {
     const sim = await this.rpcImpl.simulateTransaction(tx);
     if (isSimError(sim)) {
       const { denied, text } = simErrorDenied(sim);
-      if (denied) return { ok: false, denied };
+      if (denied) return guardResult({ ok: false, denied });
       throw new Error(`simulation failed: ${sanitizeErrorText(text)}`);
     }
     // Not-an-error is not success: sim={} / {result:{}} answered
@@ -1675,7 +1711,7 @@ export class VaultClient {
     // (2026-12-25 probe). The success evidence is a decodable
     // ScVal result.retval (void for check_spend).
     assertSimRetval(sim);
-    return { ok: true };
+    return guardResult({ ok: true });
   }
 
   /** Queue a large spend for owner approval (request_spend). The
@@ -1845,7 +1881,9 @@ export class OwnerClient {
     // different verdict on each read (2026-12-26 probe). Honest
     // {ok,hash,ledger,denied} results are byte-identical.
     if (!result || typeof result !== "object") return result;
-    try { return snapshotObject(result, "invoke result"); } catch {
+    try {
+      return guardResult(snapshotObject(result, "invoke result"));
+    } catch {
       throw new Error(
         "invoke result must be a readable object; value not echoed");
     }
