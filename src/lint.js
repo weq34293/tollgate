@@ -389,7 +389,38 @@ export const fmtStroops = (stroops) => fromStroops(stroops);
 // direct-read-visible without entering keys/spread. toJSON
 // never rides a snapshot: it is behavior a later stringify
 // would run (a traffic toJSON rode the simulate verdict out).
+//
+// Snapshot work is budgeted (2026-12-26 probe): own keys were
+// uncharged, so a Proxy reporting millions of ownKeys drove a
+// descriptor trap per key and a 500k-field object froze whole,
+// and snapshotArray was a bare Array.from — a sparse
+// length-2e9 array, an infinite custom iterator and an
+// incrementing length getter hung, a sparse 10M array
+// densified to ~150 MB, and a custom iterator silently
+// replaced the index shape downstream checks. One field
+// budget (10,000, own + inherited, charged before each key
+// loop it bounds — the facilitator/notify bound) and one
+// element budget (100,000) refuse over-limit shapes named
+// instead: honest policy / merchantCaps / merchants shapes
+// are <=64 fields by contract, a traffic backtest stays whole
+// orders past demo scale, and an over-long allowlist still
+// lints ALLOWLIST_TOO_LARGE far below the bound. Array length
+// and data elements read from descriptors once (a Proxy get
+// trap runs for accessor elements and holes only, as
+// Array.from read them); a non-standard iterator refuses
+// named rather than run. Over-limit refusals are
+// sentinel-guarded: a getter forging the refusal prefix must
+// not ride its seed out through the catch.
+const SNAPSHOT_MAX_FIELDS = 10_000;
+const SNAPSHOT_MAX_ELEMENTS = 100_000;
 export const snapshotObject = (value, label) => {
+  const refusals = new WeakSet();
+  const tooBig = () => {
+    const e = new Error(`${label} must be a readable object ` +
+      `of at most ${SNAPSHOT_MAX_FIELDS} fields; value not echoed`);
+    refusals.add(e);
+    throw e;
+  };
   try {
     // Descriptor-preserving: a plain spread drops non-enumerable
     // fields, so a non-enumerable throwing category/auth getter
@@ -398,6 +429,8 @@ export const snapshotObject = (value, label) => {
     // frozen as data with its enumerability intact.
     const snap = {};
     const seen = new Set();
+    let budget = SNAPSHOT_MAX_FIELDS;
+    const spend = (n) => { budget -= n; if (budget < 0) tooBig(); };
     const put = (key, desc, val) => {
       seen.add(key);
       Object.defineProperty(snap, key, {
@@ -405,7 +438,9 @@ export const snapshotObject = (value, label) => {
         writable: true, configurable: true,
       });
     };
-    for (const key of Reflect.ownKeys(value)) {
+    const ownKeys = Reflect.ownKeys(value);
+    spend(ownKeys.length);
+    for (const key of ownKeys) {
       if (key === "toJSON") { seen.add(key); continue; }
       const desc = Object.getOwnPropertyDescriptor(value, key);
       if (!desc) continue;
@@ -413,15 +448,16 @@ export const snapshotObject = (value, label) => {
     }
     let proto = Object.getPrototypeOf(value);
     const chain = new Set();
-    let inherited = 0;
     while (proto !== null && proto !== Object.prototype) {
       if (chain.has(proto) || chain.size >= 100)
         throw new Error("prototype chain too deep");
       chain.add(proto);
-      for (const key of Reflect.ownKeys(proto)) {
+      // Charged before the loop, seen keys included: the scan
+      // itself is the work being bounded.
+      const protoKeys = Reflect.ownKeys(proto);
+      spend(protoKeys.length);
+      for (const key of protoKeys) {
         if (seen.has(key)) continue;
-        if (++inherited > 10000)
-          throw new Error("too many inherited fields");
         const desc = Object.getOwnPropertyDescriptor(proto, key);
         if (!desc) continue;
         if (key === "toJSON") { seen.add(key); continue; }
@@ -437,12 +473,75 @@ export const snapshotObject = (value, label) => {
       proto = Object.getPrototypeOf(proto);
     }
     return snap;
-  } catch {
+  } catch (e) {
+    if (refusals.has(e)) throw e;
     throw new Error(`${label} must be a readable object; value not echoed`);
   }
 };
 export const snapshotArray = (value, label) => {
-  try { return Array.from(value); } catch {
+  const refusals = new WeakSet();
+  const tooBig = () => {
+    const e = new Error(`${label} must be a readable array ` +
+      `of at most ${SNAPSHOT_MAX_ELEMENTS} elements; ` +
+      "value not echoed");
+    refusals.add(e);
+    throw e;
+  };
+  try {
+    // Iterator shape by descriptor only, never run: the
+    // standard Array iterator (or a non-function, where
+    // Array.from fell back to the index walk) snapshots by
+    // index; a custom or accessor iterator is a shape whose
+    // iterated view is not the index view downstream checks,
+    // so it refuses named instead of executing.
+    const chain = new Set();
+    for (let o = value, steps = 0; o !== null;
+        o = Object.getPrototypeOf(o), steps++) {
+      if (steps >= 100 || chain.has(o))
+        throw new Error("prototype chain too deep");
+      chain.add(o);
+      const iter = Object.getOwnPropertyDescriptor(o,
+        Symbol.iterator);
+      if (!iter) continue;
+      if (!("value" in iter)) throw new Error("accessor iterator");
+      if (typeof iter.value === "function"
+          && iter.value !== Array.prototype[Symbol.iterator]) {
+        // A cross-realm Array.prototype carries its own realm's
+        // iterator (=== its values): descriptor pattern, as
+        // jsonSafeValue recognises a cross-realm plain object.
+        const ctor = Object.getOwnPropertyDescriptor(o,
+          "constructor");
+        const vals = Object.getOwnPropertyDescriptor(o, "values");
+        const realmArrayProto = ctor && "value" in ctor
+          && typeof ctor.value === "function"
+          && ctor.value.name === "Array"
+          && Object.getOwnPropertyDescriptor(ctor.value,
+            "prototype")?.value === o
+          && vals && "value" in vals && vals.value === iter.value;
+        if (!realmArrayProto)
+          throw new Error("non-standard iterator");
+      }
+      break;
+    }
+    // Length from its own descriptor, read once: a plain
+    // value.length read ran a Proxy get trap per iteration,
+    // and an incrementing length never converged.
+    const ld = Object.getOwnPropertyDescriptor(value, "length");
+    if (!ld || !("value" in ld)
+        || !Number.isInteger(ld.value) || ld.value < 0)
+      throw new Error("unreadable length");
+    if (ld.value > SNAPSHOT_MAX_ELEMENTS) tooBig();
+    const out = new Array(ld.value);
+    for (let i = 0; i < ld.value; i++) {
+      const desc = Object.getOwnPropertyDescriptor(value, i);
+      // Data elements freeze from the descriptor (no get trap);
+      // accessor elements and holes read once, as Array.from
+      // read them (a hole still sees an inherited index).
+      out[i] = desc && "value" in desc ? desc.value : value[i];
+    }
+    return out;
+  } catch (e) {
+    if (refusals.has(e)) throw e;
     throw new Error(`${label} must be a readable array; value not echoed`);
   }
 };
