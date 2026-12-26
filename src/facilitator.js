@@ -659,7 +659,16 @@ export async function facilitatorPost(opts, ...rest) {
   // string body, and apiKey "true"/"1" corrupted JSON syntax
   // into an unnamed SyntaxError. Strings and keys redact at
   // any depth; booleans/numbers are never touched.
-  if (apiKey) {
+  // The bounded rebuild runs whether or not a key is set
+  // (2026-12-26 probe): gating it on apiKey meant the same
+  // deeply nested body was depth-capped with a key and handed
+  // back raw without one, so a caller's JSON.stringify of the
+  // returned body took a bare RangeError from facilitator-
+  // controlled input. With no key the rebuild is the identity
+  // on honest shallow bodies (byte-identical stringify,
+  // __proto__ keys stay own data properties).
+  {
+    const hasKey = apiKey !== undefined;
     // Short-key tradeoff (2026-12-26 probe): substring-scrubbing
     // a short plain-word key ("e", "success") cut response
     // FIELD NAMES apart (success -> succ[redacted]ss) and mangles
@@ -674,9 +683,9 @@ export async function facilitatorPost(opts, ...rest) {
     // surrogate — substring collision with honest fields is
     // implausible, pinned behavior), keep substring scrubbing
     // everywhere.
-    const substringScrub = apiKey.length >= 8
-      || /[^A-Za-z0-9_-]/.test(apiKey);
-    const scrubText = (s) => substringScrub
+    const substringScrub = hasKey && (apiKey.length >= 8
+      || /[^A-Za-z0-9_-]/.test(apiKey));
+    const scrubText = (s) => !hasKey ? s : substringScrub
       ? s.split(apiKey).join("[redacted]")
       : s === apiKey ? "[redacted]" : s;
     const scrubKey = (k) => substringScrub
