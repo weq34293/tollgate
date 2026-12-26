@@ -422,42 +422,112 @@ export async function facilitatorPost(opts, ...rest) {
   // caller inspected before sending, and the seed scan below
   // only ever saw the rewritten shape. Accessor/toJSON shapes
   // (own or inherited — Date, Buffer, class instances with
-  // toJSON) refuse named; no user code runs. Honest plain JSON
+  // toJSON) refuse named; no accessor/toJSON user code runs
+  // (a Proxy's own traps necessarily run — the snapshot they
+  // report is the shape sent and scanned). Honest plain JSON
   // (buildFacilitatorPayment's output) snapshots byte-identical:
   // undefined/function/Symbol omit in objects and null in
   // arrays, symbol keys and non-enumerables drop, shared (DAG)
   // references copy at each site, as JSON.stringify did.
+  // Depth/Proxy bounds (2026-12-26 probe): the prototype walk
+  // had no bound (a getPrototypeOf trap returning itself or a
+  // fresh proxy each time hung the send), array length was a
+  // plain property read (a get trap ran every iteration and a
+  // growing length never converged), and total size was
+  // unbounded (sparse length 2e9, a depth-28 DAG copied at
+  // every site, five million reported own keys — all hung
+  // instead of refusing). A top-level revoked proxy threw a
+  // bare TypeError, wrapper/Map shapes silently mangled to {}
+  // and inherited enumerable fields silently dropped, so the
+  // sent shape was not the inspected shape. Now: a total
+  // node/key/length budget, descriptor-read array length, a
+  // capped repeat-checked prototype walk that also refuses
+  // inherited enumerable fields and exotic (Symbol.toStringTag
+  // / wrapper) shapes, all named, no fetch.
   const bodyArg = (field, value) => {
-    if (!value || typeof value !== "object" || Array.isArray(value))
-      throw new Error(`facilitatorPost argument ${field} must be ` +
-        `an object (build one with buildFacilitatorPayment)`);
     const bad = () => {
       throw new Error(`facilitatorPost argument ${field} must be ` +
         `JSON-serializable plain data (no accessor or toJSON ` +
         `shapes); value not echoed`);
     };
+    let isArr;
+    try { isArr = Array.isArray(value); } catch { bad(); }
+    if (!value || typeof value !== "object" || isArr)
+      throw new Error(`facilitatorPost argument ${field} must be ` +
+        `an object (build one with buildFacilitatorPayment)`);
+    // Total snapshot work per field: every value, reported
+    // key and array slot spends from one budget, charged
+    // BEFORE the loop it bounds. The honest x402 body is a
+    // few dozen nodes; 10k is generous headroom, and a shape
+    // past it refuses named instead of hanging the send.
+    let budget = 10_000;
+    const spend = (n) => { budget -= n; if (budget < 0) bad(); };
     const snapshot = (v, seen, depth) => {
+      spend(1);
       if (v === null || typeof v === "string"
           || typeof v === "number" || typeof v === "boolean")
         return v;
       if (typeof v !== "object" || depth >= 1000) bad();
       if (seen.has(v)) bad();
-      // toJSON anywhere JSON.stringify would find it: own
-      // (enumerable or not) or inherited callable/accessor.
-      for (let o = v; o && o !== Object.prototype;
-           o = Object.getPrototypeOf(o)) {
-        const d = Object.getOwnPropertyDescriptor(o, "toJSON");
-        if (d) {
-          if (!("value" in d) || typeof d.value === "function")
-            bad();
-          break; // own/inherited data toJSON shadows the rest
+      const arr = Array.isArray(v);
+      // Prototype walk, capped and repeat-checked: toJSON
+      // anywhere JSON.stringify would find it (own enumerable
+      // or not, or inherited callable/accessor), any inherited
+      // enumerable field (the snapshot would silently drop a
+      // field a caller inspected — amount/payTo included), and
+      // exotic shapes carrying Symbol.toStringTag (Map/Set/
+      // Promise/typed arrays snapshot to a mangled {} or index
+      // object) all refuse. Well-known prototypes are checked
+      // for enumerable pollution but not charged to the budget
+      // (their key sets are fixed and trap-free).
+      let toJsonChecked = false;
+      const protos = new Set();
+      for (let o = v, steps = 0; o;
+           o = Object.getPrototypeOf(o), steps++) {
+        if (steps >= 100 || protos.has(o)) bad();
+        protos.add(o);
+        if (!toJsonChecked) {
+          const d = Object.getOwnPropertyDescriptor(o, "toJSON");
+          if (d) {
+            if (!("value" in d) || typeof d.value === "function")
+              bad();
+            toJsonChecked = true; // data toJSON shadows the rest
+          }
+        }
+        if (Object.getOwnPropertyDescriptor(o, Symbol.toStringTag))
+          bad();
+        // Primitive wrappers (String/Number/Boolean/BigInt/
+        // Symbol) carry no toStringTag of their own but JSON
+        // unboxes them (or throws for BigInt) while a
+        // descriptor snapshot mangles them to {} / an index
+        // object. Prototype identity, not toString.call: that
+        // would Get Symbol.toStringTag and run a Proxy get trap.
+        if (o === String.prototype || o === Number.prototype
+            || o === Boolean.prototype || o === BigInt.prototype
+            || o === Symbol.prototype) bad();
+        if (o !== v) {
+          const keys = Reflect.ownKeys(o);
+          if (o !== Object.prototype && o !== Array.prototype)
+            spend(keys.length);
+          for (const k of keys) {
+            if (typeof k !== "string") continue;
+            const d = Object.getOwnPropertyDescriptor(o, k);
+            if (d && d.enumerable) bad();
+          }
         }
       }
       seen.add(v);
       try {
-        if (Array.isArray(v)) {
-          const out = new Array(v.length);
-          for (let i = 0; i < v.length; i++) {
+        if (arr) {
+          // Length from its own descriptor, read once: a plain
+          // v.length read ran a Proxy get trap every iteration.
+          const ld = Object.getOwnPropertyDescriptor(v, "length");
+          if (!ld || !("value" in ld)
+              || !Number.isInteger(ld.value) || ld.value < 0
+              || ld.value > 4294967295) bad();
+          spend(ld.value);
+          const out = new Array(ld.value);
+          for (let i = 0; i < ld.value; i++) {
             const d = Object.getOwnPropertyDescriptor(v, i);
             if (!d || !d.enumerable) { out[i] = null; continue; }
             if (!("value" in d)) bad();
@@ -468,10 +538,13 @@ export async function facilitatorPost(opts, ...rest) {
           }
           return out;
         }
+        const keys = Reflect.ownKeys(v);
+        spend(keys.length);
         const out = {};
-        for (const [k, d] of Object.entries(
-            Object.getOwnPropertyDescriptors(v))) {
-          if (!d.enumerable) continue;
+        for (const k of keys) {
+          if (typeof k !== "string") continue;
+          const d = Object.getOwnPropertyDescriptor(v, k);
+          if (!d || !d.enumerable) continue;
           if (!("value" in d)) bad();
           if (d.value === undefined
               || typeof d.value === "function"
@@ -522,7 +595,9 @@ export async function facilitatorPost(opts, ...rest) {
           || scan(val, [...path, k]));
       return false;
     };
-    if (scan(parsed, []))
+    let seedHit;
+    try { seedHit = scan(parsed, []); } catch { bad(); }
+    if (seedHit)
       throw new Error(`facilitatorPost argument ${field} must ` +
         `not carry a secret seed; value not echoed`);
     return parsed;
