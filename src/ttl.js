@@ -401,16 +401,22 @@ export function parseInstanceEntry(entry) {
   }
   const exec = instance.executable;
   const hash = exec?.value;
-  if (exec?.type === "contractExecutableWasm"
+  // Type read once and echoed through echoArg: re-reading it in
+  // the problem text flipped junk -> seed into the report
+  // (2026-12-26 probe); honest type names byte-identical.
+  const execType = exec?.type;
+  if (execType === "contractExecutableWasm"
       && ((hash instanceof Uint8Array && hash.length === 32)
         || (typeof hash === "string" && /^[0-9a-fA-F]{64}$/.test(hash)))) {
     out.wasmHash = hash;
   } else {
     problem("executable",
-      `instance executable is ${exec?.type ?? "missing"}, not a wasm ` +
+      `instance executable is ${execType == null ? "missing"
+        : echoArg(execType)}, not a wasm ` +
       "hash; contract code entry untracked");
   }
-  if (!Array.isArray(instance.storage)) {
+  const storage = instance.storage;
+  if (!Array.isArray(storage)) {
     problem("storage",
       "instance storage is not an array; Allowlist/Policy discovery " +
       "incomplete, merchant/token entries may be untracked");
@@ -429,15 +435,16 @@ export function parseInstanceEntry(entry) {
     && scKey.value.length === 1
     && scKey.value[0]?.type === "scvSymbol"
     && StellarSdk.scValToNative(scKey.value[0]) === variant;
-  instance.storage.forEach((item, i) => {
+  storage.forEach((item, i) => {
     try {
-      const key = StellarSdk.scValToNative(item.key);
+      const itemKey = item.key, itemVal = item.val;
+      const key = StellarSdk.scValToNative(itemKey);
       const variant = Array.isArray(key) ? key[0] : key;
       if (variant === "Allowlist" || variant === "Policy") {
         const area = variant === "Allowlist" ? "allowlist" : "policy";
         const seen = variant === "Allowlist" ? allowSeen : policySeen;
         if (variant === "Allowlist") allowSeen = true; else policySeen = true;
-        if (!isUnitVariantKey(item.key, variant)) {
+        if (!isUnitVariantKey(itemKey, variant)) {
           problem(area,
             `${variant} storage key is not the contract's ` +
             "vec[symbol] DataKey shape; discovery ambiguous, " +
@@ -454,11 +461,11 @@ export function parseInstanceEntry(entry) {
         }
       }
       if (variant === "Allowlist") {
-        const list = StellarSdk.scValToNative(item.val);
+        const list = StellarSdk.scValToNative(itemVal);
         // Elements must be scvAddress, not scvString posing as one:
         // scValToNative returns the same JS string for both.
-        const rawElems = item.val?.type === "scvVec"
-          && Array.isArray(item.val.value) ? item.val.value : null;
+        const rawElems = itemVal?.type === "scvVec"
+          && Array.isArray(itemVal.value) ? itemVal.value : null;
         if (!Array.isArray(list) || !rawElems) {
           problem("allowlist",
             "Allowlist storage value is not an address array; " +
@@ -484,20 +491,20 @@ export function parseInstanceEntry(entry) {
       } else if (variant === "Policy") {
         // A map carrying the token key twice would let
         // scValToNative's last-wins pick the tracked token silently.
-        const rawEntries = item.val?.type === "scvMap"
-          && Array.isArray(item.val.value) ? item.val.value : null;
+        const rawEntries = itemVal?.type === "scvMap"
+          && Array.isArray(itemVal.value) ? itemVal.value : null;
         const tokenKeys = rawEntries
           ? rawEntries.filter((e) =>
               StellarSdk.scValToNative(e.key) === "token").length
           : 0;
-        const policy = StellarSdk.scValToNative(item.val);
+        const policy = StellarSdk.scValToNative(itemVal);
         if (tokenKeys > 1) {
           problem("policy",
             "Policy storage value carries the token key more than " +
             "once; token-balance entry untracked");
         } else if (typeof policy?.token === "string"
             && StellarSdk.StrKey.isValidContract(policy.token)) {
-          out.token = policy.token;
+          out.token = policy.token; // policy is scValToNative plain data
         } else {
           problem("policy",
             "Policy storage value carries no valid token contract " +

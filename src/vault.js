@@ -1127,13 +1127,15 @@ const simStruct = (raw, name) => {
   return raw;
 };
 const simAmountField = (raw, name, field, fallback) => {
-  if (raw[field] === undefined && fallback !== undefined) return fallback;
-  try { return decodeSimAmount(raw[field], field); }
+  const v = raw[field];
+  if (v === undefined && fallback !== undefined) return fallback;
+  try { return decodeSimAmount(v, field); }
   catch { throw new Error(
     `malformed simulation: ${name}.${field} has the wrong shape`); }
 };
 const simU32Field = (raw, name, field, { min = 0, fallback } = {}) => {
-  const v = raw[field] === undefined ? fallback : raw[field];
+  const rawValue = raw[field];
+  const v = rawValue === undefined ? fallback : rawValue;
   if (typeof v !== "number" || !Number.isSafeInteger(v)
       || v < min || v > 4294967295)
     throw new Error(
@@ -1141,7 +1143,8 @@ const simU32Field = (raw, name, field, { min = 0, fallback } = {}) => {
   return v;
 };
 const simBoolField = (raw, name, field) => {
-  const v = raw[field] === undefined ? false : raw[field];
+  const rawValue = raw[field];
+  const v = rawValue === undefined ? false : rawValue;
   if (typeof v !== "boolean")
     throw new Error(
       `malformed simulation: ${name}.${field} has the wrong shape`);
@@ -1202,12 +1205,21 @@ export function decodeMerchantWindowState(raw) {
   };
 }
 export function decodeAllowlist(raw) {
-  if (!Array.isArray(raw)
-      || raw.some((a) => typeof a !== "string"
-        || !(StellarSdk.StrKey.isValidEd25519PublicKey(a)
-             || StellarSdk.StrKey.isValidContract(a))))
+  if (!Array.isArray(raw))
     throw new Error("malformed simulation: allowlist has the wrong shape");
-  return [...raw];
+  // Snapshot each element once (2026-12-26 probe): the some()
+  // check read one address and the spread returned another (a
+  // seed); a hole slipped some() and returned undefined.
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    const a = raw[i];
+    if (typeof a !== "string"
+        || !(StellarSdk.StrKey.isValidEd25519PublicKey(a)
+             || StellarSdk.StrKey.isValidContract(a)))
+      throw new Error("malformed simulation: allowlist has the wrong shape");
+    out.push(a);
+  }
+  return out;
 }
 
 /** Read a merchant's sub-budget cap via simulation (no signing):
@@ -1299,20 +1311,25 @@ export function decodePendingQueue(raw) {
   if (!Array.isArray(raw)) bad("queue");
   return raw.map((r) => {
     if (!r || typeof r !== "object" || Array.isArray(r)) bad("request");
-    if (typeof r.id !== "bigint" || r.id < 0n
-        || r.id > BigInt(Number.MAX_SAFE_INTEGER)) bad("id");
-    if (typeof r.to !== "string"
-        || !(StellarSdk.StrKey.isValidEd25519PublicKey(r.to)
-             || StellarSdk.StrKey.isValidContract(r.to))) bad("to");
-    if (typeof r.amount !== "bigint" || r.amount < 0n
-        || r.amount > I128_MAX) bad("amount");
-    for (const f of ["requested_ledger", "expires_ledger"]) {
-      if (typeof r[f] !== "number" || !Number.isSafeInteger(r[f])
-          || r[f] < 0 || r[f] > U32_MAX) bad(f);
+    // Fields read once (2026-12-26 probe): id/to/amount/ledgers
+    // flipped after their checks and the queue carried a seed
+    // payee / NaN id as fact.
+    const { id, to, amount, requested_ledger, expires_ledger } = r;
+    if (typeof id !== "bigint" || id < 0n
+        || id > BigInt(Number.MAX_SAFE_INTEGER)) bad("id");
+    if (typeof to !== "string"
+        || !(StellarSdk.StrKey.isValidEd25519PublicKey(to)
+             || StellarSdk.StrKey.isValidContract(to))) bad("to");
+    if (typeof amount !== "bigint" || amount < 0n
+        || amount > I128_MAX) bad("amount");
+    for (const [f, v] of [["requested_ledger", requested_ledger],
+        ["expires_ledger", expires_ledger]]) {
+      if (typeof v !== "number" || !Number.isSafeInteger(v)
+          || v < 0 || v > U32_MAX) bad(f);
     }
-    return { id: Number(r.id), to: r.to, amount: r.amount,
-      requestedLedger: r.requested_ledger,
-      expiresLedger: r.expires_ledger };
+    return { id: Number(id), to, amount,
+      requestedLedger: requested_ledger,
+      expiresLedger: expires_ledger };
   });
 }
 

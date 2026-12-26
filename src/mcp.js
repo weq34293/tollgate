@@ -486,7 +486,11 @@ const errorText = (message) => ({
 });
 
 // A typed policy denial is a business error the agent can act on.
-const result = (obj) => text(obj, obj?.ok === false);
+// obj is the jsonSafeValue copy (plain data, accessor slots are
+// placeholders), so ok cannot flip here — but a non-boolean ok
+// (accessor placeholder, missing) must read as an error, never
+// as success (2026-12-26 probe). Honest ok:true/false unchanged.
+const result = (obj) => text(obj, obj?.ok !== true);
 
 // JSON-safe copy: BigInt stroops become strings, evil
 // toJSON/getters never run, seed/URL strings redact.
@@ -630,21 +634,62 @@ function validateArgs(name, args) {
   // typed INTENT_* denials from checkIntent. Unknown intent fields
   // were already rejected above via the schema. intent:null reads
   // as "not declared", matching checkIntent.
-  if (args.intent != null &&
+  const intent = args.intent;
+  if (intent != null &&
       tool.inputSchema.properties?.intent) {
-    const intent = args.intent;
     if (typeof intent !== "object" || Array.isArray(intent))
       throw new Error(
         `intent must be an object {category, resourceUrl?} for ${name}`);
-    for (const key of ["category", "resourceUrl"])
-      if (intent[key] != null && typeof intent[key] !== "string")
+    for (const key of ["category", "resourceUrl"]) {
+      const v = intent[key];
+      if (v != null && typeof v !== "string")
         throw new Error(`intent.${key} must be a string for ${name}`);
+    }
+  }
+}
+
+// Deep single-read snapshot of tool arguments (2026-12-26
+// probe): validateArgs/checkKnownFields read args, then the
+// switch and the vault re-read them, so a direct-feed flip
+// getter showed the unknown-field guard a clean policy and
+// lint a typo'd guard, and showed intent validation one
+// category and the vault a seed. JSON-RPC-parsed args are plain
+// data and snapshot byte-identical; a getter runs once and its
+// value is what validates and executes. Cycles/depth past any
+// schema refuse named instead of recursing bare.
+function snapshotArgs(value, depth = 0, seen = new WeakSet()) {
+  if (value === null || typeof value !== "object") return value;
+  if (depth > 100 || seen.has(value))
+    throw new Error("tool arguments must be JSON-shaped " +
+      "(no cycles, nesting at most 100); value not echoed");
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const out = [];
+      out.length = value.length;
+      for (let i = 0; i < value.length; i++)
+        if (i in value) out[i] = snapshotArgs(value[i], depth + 1, seen);
+      return out;
+    }
+    const out = {};
+    for (const key of Object.keys(value))
+      Object.defineProperty(out, key, { enumerable: true,
+        writable: true, configurable: true,
+        value: snapshotArgs(value[key], depth + 1, seen) });
+    return out;
+  } catch (e) {
+    if (e?.message?.startsWith("tool arguments must be JSON-shaped"))
+      throw e;
+    throw new Error("tool arguments must be readable; value not echoed");
+  } finally {
+    seen.delete(value);
   }
 }
 
 export async function callTool(name, args = {}, deps = {}) {
   const getVault = deps.getVault ?? (() => vaultFromEnv(deps.env));
   try {
+    args = snapshotArgs(args);
     validateArgs(name, args);
     switch (name) {
       case "tollgate_diff":
@@ -724,19 +769,24 @@ export async function handleMessage(msg, deps = {}) {
     }
     return replies.length ? replies : null;
   }
+  // Envelope fields read once (2026-12-26 probe): params.name
+  // flipped check_spend -> spend between the known-tool check
+  // and callTool. JSON-RPC-parsed messages are plain data; this
+  // seals the direct-feed handleMessage surface.
+  const msgId = msg?.id, msgMethod = msg?.method, msgParams = msg?.params;
   if (!isPlainObject(msg) || msg.jsonrpc !== "2.0"
-      || typeof msg.method !== "string") {
-    return rpcError(isValidId(msg?.id) ? msg.id : null,
+      || typeof msgMethod !== "string") {
+    return rpcError(isValidId(msgId) ? msgId : null,
       -32600, "invalid request");
   }
   // No id = notification: never reply, and never execute — a
   // notification-shaped tools/call must not move money silently.
-  if (msg.id === undefined) return null;
-  if (!isValidId(msg.id)) return rpcError(null, -32600, "invalid request");
-  const reply = (result) => ({ jsonrpc: "2.0", id: msg.id, result });
-  switch (msg.method) {
+  if (msgId === undefined) return null;
+  if (!isValidId(msgId)) return rpcError(null, -32600, "invalid request");
+  const reply = (result) => ({ jsonrpc: "2.0", id: msgId, result });
+  switch (msgMethod) {
     case "initialize": {
-      const requested = msg.params?.protocolVersion;
+      const requested = msgParams?.protocolVersion;
       return reply({
         protocolVersion: SUPPORTED_PROTOCOL_VERSIONS.includes(requested)
           ? requested : SUPPORTED_PROTOCOL_VERSIONS[0],
@@ -751,20 +801,21 @@ export async function handleMessage(msg, deps = {}) {
     case "tools/call": {
       // Structural problems are protocol errors (-32602); domain
       // problems inside a well-formed call stay isError results.
-      const params = msg.params;
-      if (!isPlainObject(params) || typeof params.name !== "string"
-          || (params.arguments !== undefined
-              && !isPlainObject(params.arguments))) {
-        return rpcError(msg.id, -32602,
+      const params = msgParams;
+      const toolName = params?.name, toolArgs = params?.arguments;
+      if (!isPlainObject(params) || typeof toolName !== "string"
+          || (toolArgs !== undefined
+              && !isPlainObject(toolArgs))) {
+        return rpcError(msgId, -32602,
           "invalid params: tools/call needs {name, arguments?}");
       }
-      if (!TOOLS.some((t) => t.name === params.name)) {
-        return rpcError(msg.id, -32602, `unknown tool: ${params.name}`);
+      if (!TOOLS.some((t) => t.name === toolName)) {
+        return rpcError(msgId, -32602, `unknown tool: ${toolName}`);
       }
-      return reply(await callTool(params.name, params.arguments ?? {}, deps));
+      return reply(await callTool(toolName, toolArgs ?? {}, deps));
     }
     default:
-      return rpcError(msg.id, -32601, `method not found: ${msg.method}`);
+      return rpcError(msgId, -32601, `method not found: ${msgMethod}`);
   }
 }
 

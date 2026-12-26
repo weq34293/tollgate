@@ -71,10 +71,18 @@ export function parseArgs(argv, env = {}) {
   // Unvalidated, a null/number/Symbol element crashed unnamed on
   // startsWith and an evil element's startsWith/toString were
   // called and its marker echoed (2026-12-26 probe).
-  if (!Array.isArray(argv)
-      || argv.some((a) => typeof a !== "string"))
+  const argvSnap = Array.isArray(argv) ? [...argv] : null;
+  if (!argvSnap || argvSnap.some((a) => typeof a !== "string"))
     throw new Error("parseArgs argument argv must be an " +
       "array of strings; value not echoed");
+  argv = argvSnap;
+  // Env fields read once (TOLLGATE_VAULT flipped between the
+  // set-but-empty check and the vault list build).
+  const envSnap = {};
+  for (const k of ["TOLLGATE_VAULT", "TOLLGATE_TTL_THRESHOLD_LEDGERS",
+      "TOLLGATE_TTL_EXTEND_TO_LEDGERS"])
+    envSnap[k] = env[k];
+  env = envSnap;
   // A TOLLGATE_VAULT that is set but parses to no ids (",", spaces)
   // is a config error, not "keep the demo fleet": silently falling
   // back would maintain (and fee-spend on) the wrong vaults and
@@ -108,7 +116,8 @@ export function parseArgs(argv, env = {}) {
       if (v === undefined || v.startsWith("--")) {
         throw new Error(`${a} needs a value (see --help)`);
       }
-      return argv[++i];
+      i++;
+      return v;
     };
     const vaultArg = (raw) => {
       const ids = parseVaultList(raw);
@@ -176,14 +185,15 @@ export function fleetVaults(
   if (!fleet.length)
     throw new Error(`fleet registry ${echoArg(registryPath)} names no vaults (empty array)`);
   const ids = fleet.map((entry, i) => {
-    const check = checkStrKey(entry?.contractId);
+    const contractId = entry?.contractId;
+    const check = checkStrKey(contractId);
     if (!entry || typeof entry !== "object" || Array.isArray(entry)
         || check.error || check.kind !== "contract")
       throw new Error(
         `fleet registry entry ${i + 1} in ${echoArg(registryPath)}: contractId ` +
         `must be a valid C… StrKey` +
-        (entry?.contractId ? ` (got ${shownEntryValue(entry.contractId)})` : " (missing)"));
-    return entry.contractId;
+        (contractId ? ` (got ${shownEntryValue(contractId)})` : " (missing)"));
+    return contractId;
   });
   return [...new Set(ids)];
 }

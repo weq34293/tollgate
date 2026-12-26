@@ -183,9 +183,11 @@ function assertNotificationFields(label, f) {
     fieldRefusal(`${label} id`, "a request id (safe integer >= 0)");
   if (!isAddress(f.to))
     fieldRefusal(`${label} to`, "a valid G… account or C… contract id (checksum StrKey)");
-  for (const name of ["expiresLedger", "ledger"])
-    if (f[name] != null && !isCursorLedger(f[name]))
+  for (const name of ["expiresLedger", "ledger"]) {
+    const v = f[name];
+    if (v != null && !isCursorLedger(v))
       fieldRefusal(`${label} ${name}`, "a ledger sequence (integer 0..4294967295) or null");
+  }
   if (f.txHash != null
       && !(typeof f.txHash === "string" && TX_HASH_RE.test(f.txHash)))
     fieldRefusal(`${label} txHash`, "a 64-hex transaction hash or null");
@@ -207,7 +209,20 @@ function assertNotificationFields(label, f) {
  *  junk merchant/amount/message/hints posted verbatim in the
  *  webhook body. Absent fields stay absent (a vaultless generic
  *  payload never reaches here); present fields refuse named. */
-function assertHandBuiltNotification(n) {
+// One read per field, snapshot is what renders/posts (2026-12-26
+// probe): message/vault flipped to a seed between assert and the
+// Slack render, the webhook POST stringify, and the
+// Idempotency-Key mint. toJSON never rides the snapshot into a
+// later JSON.stringify.
+function snapshotNotification(input) {
+  let snap;
+  try { snap = { ...input }; } catch {
+    fieldRefusal("notification", "a readable notification object"); }
+  delete snap.toJSON;
+  return snap;
+}
+function assertHandBuiltNotification(input) {
+  const n = snapshotNotification(input);
   assertVaultId(n.vault, "notification vault");
   if (n.type !== undefined && n.type !== "tollgate.approval")
     fieldRefusal("notification type", "tollgate.approval");
@@ -266,10 +281,13 @@ function assertHandBuiltNotification(n) {
         ? `rejectSpend({ contractId: "${n.vault}", ownerKeypair, id: ${n.requestId} }) from src/vault.js`
         : undefined,
   };
-  for (const name of ["approveHint", "rejectHint", "jsHint"])
-    if (n[name] !== undefined && n[name] !== expected[name])
+  for (const name of ["approveHint", "rejectHint", "jsHint"]) {
+    const hint = n[name];
+    if (hint !== undefined && hint !== expected[name])
       fieldRefusal(`notification ${name}`,
         "the exact command synthesized for this vault, event and request id");
+  }
+  return n;
 }
 
 // The containers carrying those fields get the same discipline
@@ -331,12 +349,24 @@ function assertVaultState(vaultState) {
   try { seen = vaultState.seen; seeded = vaultState.seeded; }
   catch { fieldRefusal("planNotifications vaultState",
     "a readable state object"); }
-  if (seen !== undefined && !isSeenList(seen))
-    fieldRefusal("planNotifications vaultState.seen",
-      `an array of at most ${MAX_SEEN_ACCEPTED} dedupe keys (action:requestId)`);
+  // Seen elements read once into the copy that dedupes: checking
+  // then spreading re-read them (flip seed into the seen set).
+  let seenCopy = [];
+  if (seen !== undefined) {
+    if (!Array.isArray(seen) || seen.length > MAX_SEEN_ACCEPTED)
+      fieldRefusal("planNotifications vaultState.seen",
+        `an array of at most ${MAX_SEEN_ACCEPTED} dedupe keys (action:requestId)`);
+    for (let i = 0; i < seen.length; i++) {
+      const k = seen[i];
+      if (!(i in seen) || !isSeenKey(k))
+        fieldRefusal("planNotifications vaultState.seen",
+          `an array of at most ${MAX_SEEN_ACCEPTED} dedupe keys (action:requestId)`);
+      seenCopy.push(k);
+    }
+  }
   if (seeded !== undefined && typeof seeded !== "boolean")
     fieldRefusal("planNotifications vaultState.seeded", "a boolean");
-  return { seen: seen ? [...seen] : [], seeded: seeded === true };
+  return { seen: seenCopy, seeded: seeded === true };
 }
 
 // ---- webhook routing --------------------------------------------------
@@ -465,10 +495,19 @@ export function parseArgs(argv, env = process.env) {
   // unnamed in next(), and a startsWith/trim object in --state
   // value position was accepted as the state path itself
   // (2026-12-26 probe).
-  if (!Array.isArray(argv)
-      || argv.some((a) => typeof a !== "string"))
+  const argvSnap = Array.isArray(argv) ? [...argv] : null;
+  if (!argvSnap || argvSnap.some((a) => typeof a !== "string"))
     throw new Error("parseArgs argument argv must be an " +
       "array of strings; value not echoed");
+  argv = argvSnap;
+  // Env fields read once: TOLLGATE_VAULT flipped between the
+  // set-but-empty check and the vault list build.
+  const envSnap = {};
+  for (const k of ["TOLLGATE_VAULT", "TOLLGATE_NOTIFY_WEBHOOK",
+      "TOLLGATE_NOTIFY_WEBHOOKS", "TOLLGATE_NOTIFY_FORMAT",
+      "TOLLGATE_NOTIFY_STATE", "TOLLGATE_SOURCE_ACCOUNT"])
+    envSnap[k] = env[k];
+  env = envSnap;
   // A TOLLGATE_VAULT that is set but parses to no ids (",", spaces)
   // is a config error, not "watch the deployment demo vault":
   // silently falling back reports the wrong vault healthy while
@@ -516,7 +555,8 @@ export function parseArgs(argv, env = process.env) {
       if (v === undefined || v.startsWith("--")) {
         throw new Error(`${a} needs a value (try --help)`);
       }
-      return argv[++i];
+      i++;
+      return v;
     };
     const nextText = () => {
       const v = next();
@@ -716,7 +756,30 @@ export function saveState(statePath, state) {
   // persist verbatim (2026-12-25 probe). Value never echoed.
   const bad = () => fieldRefusal("notify state",
     "a version-1 state object with C… vault keys and dedupe-key seen lists");
-  if (!isObjectElement(state) || state.version !== 1
+  if (!isObjectElement(state)) bad();
+  // Validate and write the same snapshot (2026-12-26 probe): a
+  // seen getter flipped a seed between validation and the
+  // JSON.stringify that persisted it. Key order preserved.
+  let snap;
+  try {
+    snap = { ...state };
+    delete snap.toJSON;
+    if (isObjectElement(snap.vaults)) {
+      snap.vaults = { ...snap.vaults };
+      delete snap.vaults.toJSON;
+      for (const k of Object.keys(snap.vaults)) {
+        const v = snap.vaults[k];
+        if (isObjectElement(v)) {
+          const copy = { ...v };
+          delete copy.toJSON;
+          if (Array.isArray(copy.seen)) copy.seen = [...copy.seen];
+          snap.vaults[k] = copy;
+        }
+      }
+    }
+  } catch { bad(); }
+  state = snap;
+  if (state.version !== 1
       || !isObjectElement(state.vaults)
       || Object.keys(state).some((k) => k !== "version" && k !== "vaults"))
     bad();
@@ -1040,31 +1103,31 @@ export function formatWebhookPayload(notification, format = "json") {
   if (!isObjectElement(n) || n.vault === undefined)
     fieldRefusal("notification",
       "an approval notification with a vault for slack/discord formats");
-  assertHandBuiltNotification(n);
-  const fields = notificationFields(n);
-  const commands = commandLines(n).join("\n");
+  const snap = assertHandBuiltNotification(n);
+  const fields = notificationFields(snap);
+  const commands = commandLines(snap).join("\n");
   if (format === "slack") {
     return {
-      text: `${n.message}\n` +
+      text: `${snap.message}\n` +
         fields.map(([k, v]) => `${k}: ${v}`).join("\n") +
-        (n.event === "expired"
-          ? `\nReject: ${commandLines(n)[0]}`
-          : `\nApprove: ${commandLines(n)[0]}\nReject: ${commandLines(n)[1]}`),
+        (snap.event === "expired"
+          ? `\nReject: ${commandLines(snap)[0]}`
+          : `\nApprove: ${commandLines(snap)[0]}\nReject: ${commandLines(snap)[1]}`),
       blocks: [
         {
           type: "header",
           text: {
             type: "plain_text",
-            text: n.event === "requested"
-              ? `Tollgate approval needed: request #${n.requestId}`
-              : n.event === "expiring"
-                ? `Tollgate approval expiring soon: request #${n.requestId}`
-                : `Tollgate approval ${n.event}: request #${n.requestId}`,
+            text: snap.event === "requested"
+              ? `Tollgate approval needed: request #${snap.requestId}`
+              : snap.event === "expiring"
+                ? `Tollgate approval expiring soon: request #${snap.requestId}`
+                : `Tollgate approval ${snap.event}: request #${snap.requestId}`,
           },
         },
         {
           type: "section",
-          text: { type: "mrkdwn", text: n.message },
+          text: { type: "mrkdwn", text: snap.message },
           fields: fields.map(([k, v]) => ({ type: "mrkdwn", text: `*${k}:*\n${v}` })),
         },
         {
@@ -1076,21 +1139,21 @@ export function formatWebhookPayload(notification, format = "json") {
   }
   if (format === "discord") {
     return {
-      content: n.message,
+      content: snap.message,
       embeds: [{
-        title: n.event === "requested"
-          ? `Tollgate approval needed: request #${n.requestId}`
-          : n.event === "expiring"
-            ? `Tollgate approval expiring soon: request #${n.requestId}`
-            : `Tollgate approval ${n.event}: request #${n.requestId}`,
-        description: n.message,
-        color: n.event === "requested" || n.event === "expiring" ? 0xf5a623
-          : n.event === "approved" ? 0x2ecc71 : 0xe74c3c,
+        title: snap.event === "requested"
+          ? `Tollgate approval needed: request #${snap.requestId}`
+          : snap.event === "expiring"
+            ? `Tollgate approval expiring soon: request #${snap.requestId}`
+            : `Tollgate approval ${snap.event}: request #${snap.requestId}`,
+        description: snap.message,
+        color: snap.event === "requested" || snap.event === "expiring" ? 0xf5a623
+          : snap.event === "approved" ? 0x2ecc71 : 0xe74c3c,
         fields: [
           ...fields.map(([k, v]) => ({ name: k, value: String(v), inline: true })),
           { name: "Approve / reject", value: `\`\`\`\n${commands}\n\`\`\``, inline: false },
         ],
-        footer: { text: `tollgate.approval · ${n.event} · via ${n.source}` },
+        footer: { text: `tollgate.approval · ${snap.event} · via ${snap.source}` },
       }],
     };
   }
@@ -1104,13 +1167,18 @@ export function formatWebhookPayload(notification, format = "json") {
  *  carries the same Idempotency-Key / X-Tollgate-Event-Id and the
  *  receiver can drop duplicates instead of re-alerting the owner. */
 export function notificationEventId(notification) {
-  const { vault, event, requestId } = notification ?? {};
-  // The id rides Idempotency-Key headers; junk vault/event/
-  // requestId must refuse named instead of minting a header
-  // carrying it (a seed, say).
-  if (vault !== undefined) assertHandBuiltNotification(notification);
-  return vault && event && requestId != null
-    ? `tollgate:${vault}:${event}:${requestId}` : null;
+  if (!notification || (typeof notification !== "object"
+      && typeof notification !== "function")) return null;
+  // Snapshot first, mint from the snapshot: destructuring then
+  // asserting re-read vault, so a seed first read minted the
+  // Idempotency-Key while the assert saw a valid vault
+  // (2026-12-26 probe). The id rides headers; junk must refuse
+  // named instead of minting a header carrying it.
+  const snap = snapshotNotification(notification);
+  if (snap.vault === undefined) return null;
+  assertHandBuiltNotification(snap);
+  return snap.vault && snap.event && snap.requestId != null
+    ? `tollgate:${snap.vault}:${snap.event}:${snap.requestId}` : null;
 }
 
 const MAX_RETRY_AFTER_MS = 60_000; // a longer stated wait defers to next poll
@@ -1207,8 +1275,17 @@ export async function deliverWebhook(url, notification, {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 120_000)
     throw new Error("webhook timeoutMs must be an integer 0..120000");
   const format = detectWebhookFormat(url, webhookFormat);
-  const payload = formatWebhookPayload(notification, format);
-  const eventId = notificationEventId(notification);
+  // A vault notification is asserted and posted from one snapshot:
+  // format + event-id + stringify each re-read the original, so a
+  // message flipping after the asserts posted a seed. A vaultless
+  // generic payload stays the caller's object, unchanged.
+  let vaultField;
+  try { vaultField = notification?.vault; } catch {
+    fieldRefusal("notification", "a readable notification object"); }
+  const snap = vaultField !== undefined
+    ? assertHandBuiltNotification(notification) : null;
+  const payload = formatWebhookPayload(snap ?? notification, format);
+  const eventId = notificationEventId(snap ?? notification);
   const headers = { "content-type": "application/json",
     ...(eventId ? { "idempotency-key": eventId,
       "x-tollgate-event-id": eventId } : {}) };
@@ -1226,25 +1303,31 @@ export async function deliverWebhook(url, notification, {
       // rode the permanent error and the success return, ok:"yes"
       // with status 500 read as delivered, and a null response
       // crashed unnamed. Real fetch guarantees ok === 2xx.
+      // Status/ok read once: a response flipping 500 -> 200
+      // between the consistency check and the return read
+      // delivered (2026-12-26 probe).
+      let status, ok;
+      try { status = res?.status; ok = res?.ok; }
+      catch { status = undefined; ok = undefined; }
       if (!res || typeof res !== "object" || Array.isArray(res)
-          || !Number.isSafeInteger(res.status)
-          || res.status < 100 || res.status > 599
-          || typeof res.ok !== "boolean"
-          || res.ok !== (res.status >= 200 && res.status < 300))
-        throw new Error("malformed webhook response (expected an HTTP "
-          + "status 100..599 with a matching ok flag); value not echoed");
-      if (res.ok) return { attempts: attempt, status: res.status, format, eventId };
+          || !Number.isSafeInteger(status)
+          || status < 100 || status > 599
+          || typeof ok !== "boolean"
+          || ok !== (status >= 200 && status < 300))
+        throw new Error("malformed webhook response (expected an HTTP " +
+          "status 100..599 with a matching ok flag); value not echoed");
+      if (ok) return { attempts: attempt, status, format, eventId };
       // Drain the body (bounded) so the connection can be
       // reused/closed cleanly and Discord's retry_after read.
       const bodyText = await readWebhookBody(res);
-      const retryable = res.status === 408 || res.status === 429 || res.status >= 500;
+      const retryable = status === 408 || status === 429 || status >= 500;
       if (!retryable) {
         permanent = new Error(
-          `webhook delivery failed (permanent HTTP ${res.status}, not retried — ` +
+          `webhook delivery failed (permanent HTTP ${status}, not retried — ` +
           `fix the webhook URL, token, or payload)`);
         throw permanent;
       }
-      lastError = `webhook responded HTTP ${res.status}`;
+      lastError = `webhook responded HTTP ${status}`;
       waitMs = retryAfterMs(res, bodyText) ?? waitMs;
     } catch (e) {
       // Sentinel, not a message regex: a forged "permanent" prefix
@@ -1292,8 +1375,17 @@ async function pollVault(vaultState, {
         malformedEvents = true;
   if (malformedEvents)
     throw new Error("malformed events from event fetch (expected an array of event objects)");
-  if (events.some((e) => e.ledger != null && !isLedgerSequence(e.ledger)))
-    throw new Error("malformed event ledger from event fetch (expected a ledger sequence 1..4294967295)");
+  // Ledger/kind read once for the check, the cursor and the
+  // summary: re-reading after the check let a flip move the
+  // persisted cursor past the checked value.
+  const eventLedgers = [], eventKinds = [];
+  for (const e of events) {
+    const ledger = e.ledger;
+    if (ledger != null && !isLedgerSequence(ledger))
+      throw new Error("malformed event ledger from event fetch (expected a ledger sequence 1..4294967295)");
+    eventLedgers.push(ledger ?? 0);
+    eventKinds.push(e.kind);
+  }
   let pending = [];
   let pendingError = null;
   if (sourceAccount) {
@@ -1359,13 +1451,13 @@ async function pollVault(vaultState, {
     cursorLedger: Math.max(
       isCursorLedger(vaultState.cursorLedger ?? 0)
         ? vaultState.cursorLedger ?? 0 : 0,
-      ...events.map((e) => e.ledger ?? 0), 0),
+      ...eventLedgers, 0),
     updatedAt: new Date().toISOString(),
   };
 
   const summary = {
     type: "tollgate.notify.summary", vault,
-    approvalEvents: events.filter((e) => e.kind === "approval").length,
+    approvalEvents: eventKinds.filter((k) => k === "approval").length,
     pending: pending.length, pendingError,
     notified: delivered, failures: failures.length, seededNow,
   };

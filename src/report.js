@@ -231,40 +231,79 @@ const countOf = (value, where, what) => {
 };
 function denialsCoverageOf(value, where) {
   if (value == null) return null;
-  if (!isRecord(value) || typeof value.complete !== "boolean")
+  if (!isRecord(value))
     badRecord(where, "denialsCoverage.complete is not a boolean");
-  const out = { complete: value.complete };
-  if (value.pagesFetched !== undefined)
-    out.pagesFetched = countOf(value.pagesFetched, where,
+  // Single reads: complete/truncated flipping after the boolean
+  // check exported a seed as complete (2026-12-26 probe).
+  const complete = value.complete;
+  if (typeof complete !== "boolean")
+    badRecord(where, "denialsCoverage.complete is not a boolean");
+  const out = { complete };
+  const pagesFetched = value.pagesFetched;
+  if (pagesFetched !== undefined)
+    out.pagesFetched = countOf(pagesFetched, where,
       "denialsCoverage.pagesFetched");
   for (const f of ["truncated", "ownerScanned"]) {
-    if (value[f] !== undefined) {
-      if (typeof value[f] !== "boolean")
+    const flag = value[f];
+    if (flag !== undefined) {
+      if (typeof flag !== "boolean")
         badRecord(where, `denialsCoverage.${f} is not a boolean`);
-      out[f] = value[f];
+      out[f] = flag;
     }
   }
-  if (value.error !== undefined)
-    out.error = errorTextOf(value.error, where, "denialsCoverage.error");
-  if (value.malformedRecords !== undefined)
-    out.malformedRecords = countOf(value.malformedRecords, where,
+  const error = value.error;
+  if (error !== undefined)
+    out.error = errorTextOf(error, where, "denialsCoverage.error");
+  const malformedRecords = value.malformedRecords;
+  if (malformedRecords !== undefined)
+    out.malformedRecords = countOf(malformedRecords, where,
       "denialsCoverage.malformedRecords");
   return out;
 }
 function coverageOf(value) {
   if (value == null) return null;
-  if (!isRecord(value) || typeof value.complete !== "boolean")
+  if (!isRecord(value))
     badRecord("coverage", "complete is not a boolean");
-  const out = { complete: value.complete };
+  const complete = value.complete;
+  if (typeof complete !== "boolean")
+    badRecord("coverage", "complete is not a boolean");
+  const out = { complete };
   for (const f of ["stateUnavailable", "denialsIncomplete",
-      "pendingUnavailable", "merchantCapsUnavailable"])
-    if (value[f] !== undefined)
-      out[f] = countOf(value[f], "coverage", `coverage.${f}`);
-  if (value.eventsError !== undefined)
-    out.eventsError = errorTextOf(value.eventsError, "coverage",
+      "pendingUnavailable", "merchantCapsUnavailable"]) {
+    const count = value[f];
+    if (count !== undefined)
+      out[f] = countOf(count, "coverage", `coverage.${f}`);
+  }
+  const eventsError = value.eventsError;
+  if (eventsError !== undefined)
+    out.eventsError = errorTextOf(eventsError, "coverage",
       "coverage.eventsError");
   return out;
 }
+// One read per known record field (2026-12-26 probe): event/denial
+// fields were re-read after validation, so a flip getter showed
+// the gate a valid ledger/txHash/id/via/action and the row a seed.
+// The snapshot is plain; every later read is the checked value.
+// data keeps its length with only the tuple head read once;
+// reason collapses to its code read once.
+function snapshotRecord(rec, fields) {
+  const out = {};
+  for (const f of fields) out[f] = rec[f];
+  if (Array.isArray(out.data)) {
+    const raw = out.data, len = raw.length, data = [];
+    data.length = len;
+    for (let i = 0; i < Math.min(len, 6); i++) data[i] = raw[i];
+    out.data = data;
+  }
+  if (isRecord(out.reason)) out.reason = { code: out.reason.code };
+  return out;
+}
+const EVENT_FIELDS = ["kind", "ledger", "txHash", "at", "amount", "to",
+  "via", "action", "id", "expiresLedger", "cap", "limits", "count",
+  "merchant", "newAgent", "oldAgent", "data"];
+const DENIAL_FIELDS = ["ledger", "txHash", "at", "amount", "errorCode",
+  "via", "reasonSource", "reason", "to", "merchant", "newAgent", "cap",
+  "merchantCount", "limits", "requestId"];
 
 /** Pure: indexer fleet data -> audit report (JSON-safe, no BigInt).
  *  Index coverage rides along (top-level + per vault): a partial
@@ -296,26 +335,33 @@ function buildAuditReportInner(input) {
     if (seenVaults.has(v))
       badRecord(`vaults[${vi}]`, "is the same vault object twice");
     seenVaults.add(v);
-    const where = `vault ${typeof v.name === "string"
-      ? echoArg(v.name) : vi}`;
-    for (const field of ["events", "denials"]) {
-      if (v[field] !== undefined && !Array.isArray(v[field]))
+    // Vault envelope fields read once (2026-12-26 probe): name
+    // flipped string -> object into the export, asset flipped to
+    // a trim() bucket, denials flipped to a fake length after
+    // iteration — the checked value is the used value.
+    const rawName = v.name, rawEvents = v.events, rawDenials = v.denials;
+    const where = `vault ${typeof rawName === "string"
+      ? echoArg(rawName) : vi}`;
+    for (const [field, list] of [["events", rawEvents],
+        ["denials", rawDenials]]) {
+      if (list !== undefined && !Array.isArray(list))
         badRecord(where, `${field} is not an array`);
     }
-    if (v.name != null && typeof v.name !== "string")
+    if (rawName != null && typeof rawName !== "string")
       badRecord(where, "vault name is not a string");
     const contractId = addressOf(v.contractId, where, "contractId", { kinds: ["contract"] });
     if (seenIds.has(contractId))
       badRecord(where, "duplicate contractId in fleet");
     seenIds.add(contractId);
-    const name = typeof v.name === "string" ? echoArg(v.name) : v.name;
+    const name = typeof rawName === "string" ? echoArg(rawName) : rawName;
     if (typeof name === "string" && name) {
       if (seenNames.has(name)) badRecord(where, "duplicate vault name in fleet");
       seenNames.add(name);
     }
     const agent = addressOf(v.agent, where, "agent", { kinds: ["account"], nullable: true });
-    const asset = typeof v.asset === "string" && v.asset.trim()
-      ? echoArg(v.asset.trim()) : "unknown";
+    const rawAsset = v.asset;
+    const asset = typeof rawAsset === "string" && rawAsset.trim()
+      ? echoArg(rawAsset.trim()) : "unknown";
     const base = { vault: name, contractId, asset };
     const spentByMerchant = Object.create(null);
     const denialsByCode = Object.create(null);
@@ -323,8 +369,9 @@ function buildAuditReportInner(input) {
     let spent = 0n, spends = 0, nativeX402Spends = 0, ownerActions = 0;
     let deposited = 0n, withdrawn = 0n;
 
-    for (const [ei, e] of (v.events ?? []).entries()) {
-      if (!isRecord(e)) badRecord(where, `events[${ei}] is not an object`);
+    for (const [ei, rawEvent] of (rawEvents ?? []).entries()) {
+      if (!isRecord(rawEvent)) badRecord(where, `events[${ei}] is not an object`);
+      const e = snapshotRecord(rawEvent, EVENT_FIELDS);
       ledgerOf(e, `${where} events[${ei}]`);
       const txHash = txHashOf(e, `${where} events[${ei}]`);
       const at = atOf(e.at, `${where} events[${ei}]`);
@@ -420,8 +467,9 @@ function buildAuditReportInner(input) {
         badRecord(where, `unknown event kind ${shownValue(e.kind)} at ledger ${e.ledger}`);
       }
     }
-    for (const [di, d] of (v.denials ?? []).entries()) {
-      if (!isRecord(d)) badRecord(where, `denials[${di}] is not an object`);
+    for (const [di, rawDenial] of (rawDenials ?? []).entries()) {
+      if (!isRecord(rawDenial)) badRecord(where, `denials[${di}] is not an object`);
+      const d = snapshotRecord(rawDenial, DENIAL_FIELDS);
       ledgerOf(d, `${where} denials[${di}]`);
       const txHash = txHashOf(d, `${where} denials[${di}]`);
       const at = atOf(d.at, `${where} denials[${di}]`);
@@ -508,7 +556,7 @@ function buildAuditReportInner(input) {
       depositedStroops: deposited.toString(), deposited: fromStroops(deposited),
       withdrawnStroops: withdrawn.toString(), withdrawn: fromStroops(withdrawn),
       spends, nativeX402Spends,
-      denials: (v.denials ?? []).length,
+      denials: (rawDenials ?? []).length,
       spentByMerchant: Object.fromEntries(Object.entries(spentByMerchant)
         .map(([m, x]) => [m, { stroops: x.stroops.toString(),
           amount: fromStroops(x.stroops), spends: x.spends }])),
@@ -521,7 +569,7 @@ function buildAuditReportInner(input) {
     t.spent += spent; t.deposited += deposited; t.withdrawn += withdrawn;
     t.spends += spends;
     t.nativeX402Spends += nativeX402Spends;
-    t.denials += (v.denials ?? []).length; t.vaults += 1;
+    t.denials += (rawDenials ?? []).length; t.vaults += 1;
   }
 
   rows.sort((a, b) => a.ledger - b.ledger
@@ -553,7 +601,8 @@ export function reportToCsv(report) {
   }
 }
 function reportToCsvInner(report) {
-  if (!isRecord(report) || !Array.isArray(report.rows))
+  const rows = isRecord(report) ? report.rows : undefined;
+  if (!Array.isArray(rows))
     throw new Error("audit report CSV: report.rows is not an array; "
       + "refusing to export a malformed report");
   const esc = (x, col) => {
@@ -588,7 +637,7 @@ function reportToCsvInner(report) {
     return /[",\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
   };
   return [CSV_COLUMNS.join(","),
-    ...Array.from(report.rows, (r, i) => {
+    ...Array.from(rows, (r, i) => {
       if (!isRecord(r))
         throw new Error(`audit report CSV: rows[${i}] is not an object; `
           + "refusing to export a malformed report");
@@ -619,10 +668,14 @@ export function parseReportArgs(argv) {
   // description rode the refusal, and a startsWith()=>false
   // object in --out value position was accepted as the path
   // itself (2026-12-26 probe).
-  if (!Array.isArray(argv)
-      || argv.some((a) => typeof a !== "string"))
+  // Snapshot elements once: an element flipping string -> object
+  // after the typeof scan crashed unnamed on startsWith
+  // (2026-12-26 probe). The snapshot is what parses.
+  const args = Array.isArray(argv) ? [...argv] : null;
+  if (!args || args.some((a) => typeof a !== "string"))
     throw new Error("parseReportArgs argument argv must be an " +
       "array of strings; value not echoed");
+  argv = args;
   const out = { format: "json", out: null, registry: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
