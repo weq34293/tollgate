@@ -46,11 +46,11 @@ deploy_vault() { # agent_key token cap window maxtxs approval_threshold
 }
 # Testnet RPC preflight queue fills under load ("preflight queue full;
 # retry later"): retry invokes with backoff instead of aborting the
-# whole fleet deploy half-way. ONLY pre-submission rejections retry
-# (preflight queue / 429 / connection refused: the tx provably never
-# landed). Retrying every failure re-executed spends whose CLI call
-# errored ambiguously after landing (double-pay), and burned 6
-# attempts on contract denials; those now fail fast, error surfaced.
+# whole fleet deploy half-way. ONLY the provably pre-submission
+# preflight queue retries (_tollgate_invoke_retryable in
+# lib-endpoints.sh): 429 / rate limit / connection refused also fire
+# while submitting or polling a tx that already landed, so retrying
+# them re-executed spends (double-pay); they fail fast, error surfaced.
 invoke() {
   local attempt out err
   err=$(mktemp) || return 1
@@ -59,7 +59,7 @@ invoke() {
       [ -n "$out" ] && printf '%s\n' "$out"
       cat "$err" >&2; rm -f "$err"; return 0
     fi
-    if [ "$attempt" = 6 ] || ! grep -qiE 'preflight queue|429|too many requests|rate.?limit|connection refused' "$err"; then
+    if [ "$attempt" = 6 ] || ! _tollgate_invoke_retryable "$err"; then
       [ -n "$out" ] && printf '%s\n' "$out"
       cat "$err" >&2; rm -f "$err"; return 1
     fi

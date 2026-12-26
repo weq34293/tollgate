@@ -48,10 +48,11 @@ VAULT=$(stellar contract deploy --wasm "$WASM" --source tollgate-owner --network
 _tollgate_assert_id "vault contract id" "$VAULT" C
 echo "vault=$VAULT"
 
-# Retry ONLY pre-submission rejections (preflight queue / 429 /
-# connection refused: the tx provably never landed). Retrying every
-# failure re-executed a deposit whose CLI call errored ambiguously
-# after landing (double-fund); contract denials fail fast, surfaced.
+# Retry ONLY the provably pre-submission preflight queue
+# (_tollgate_invoke_retryable in lib-endpoints.sh): 429 / rate limit /
+# connection refused also fire while submitting or polling a tx that
+# already landed, so retrying them re-executed a deposit
+# (double-fund); everything else fails fast, error surfaced.
 invoke() {
   local attempt out err
   err=$(mktemp) || return 1
@@ -60,7 +61,7 @@ invoke() {
       [ -n "$out" ] && printf '%s\n' "$out"
       cat "$err" >&2; rm -f "$err"; return 0
     fi
-    if [ "$attempt" = 6 ] || ! grep -qiE 'preflight queue|429|too many requests|rate.?limit|connection refused' "$err"; then
+    if [ "$attempt" = 6 ] || ! _tollgate_invoke_retryable "$err"; then
       [ -n "$out" ] && printf '%s\n' "$out"
       cat "$err" >&2; rm -f "$err"; return 1
     fi

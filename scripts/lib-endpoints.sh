@@ -110,3 +110,23 @@ _tollgate_assert_id() {
     return 1
   fi
 }
+
+# invoke() retry classifier, shared by deploy-fleet/native-x402.
+# $1 = file holding the failed stellar CLI call's stderr. Returns 0
+# only for a provably pre-submission rejection: the RPC preflight
+# (simulation) queue, which fills before signing, so the tx never
+# landed and re-invoking cannot double-pay. 429 / rate limit /
+# connection refused are phase-ambiguous -- they also fire while
+# submitting or polling a tx that already landed -- and bare '429'
+# substring-matches amounts and endpoint-URL echoes, so they fail
+# fast with the CLI error surfaced (operator re-runs the script).
+# Any submission-stage marker (signing/submitting line, explorer
+# link, 64-hex tx hash) anywhere in stderr vetoes retry even when
+# the preflight phrase is present (mixed multi-line output). CLI
+# wording changes degrade to fail-fast, never to re-execution.
+_tollgate_invoke_retryable() {
+  if grep -qiE 'signing transaction|submitting transaction|submitted|stellar\.expert|[0-9a-f]{64}' "$1"; then
+    return 1
+  fi
+  grep -qiE '(^|[^a-z])preflight queue([^a-z]|$)' "$1"
+}
