@@ -50,7 +50,7 @@ import { VaultClient, rpcUrlFromEnv } from "./vault.js";
 import { simulate } from "./simulate.js";
 import { recommendPolicy } from "./recommend.js";
 import { guardNoArgs } from "./no-args.js";
-import { lintPolicy, sanitizeErrorText, checkStrKey } from "./lint.js";
+import { lintPolicy, sanitizeErrorText, checkStrKey, jsonSafeValue } from "./lint.js";
 import { diffPolicies } from "./diff.js";
 import { validateIntentPolicy } from "./intent.js";
 
@@ -456,11 +456,20 @@ export const TOOLS = [
   },
 ];
 
-const text = (obj, isError = false) => ({
-  content: [{ type: "text", text: JSON.stringify(obj, null, 2) }],
-  structuredContent: obj,
-  ...(isError ? { isError: true } : {}),
-});
+// Every answer rides jsonSafeValue (2026-12-26 probe): bare
+// JSON.stringify over an injected vault's result ran evil
+// toJSON/getters and echoed seed/credentialed-URL fields to the
+// MCP client, circular/deep results degraded to an unnamed
+// error, and an unknown tool name echoed a seed verbatim.
+// Data-descriptor walk only; honest results byte-identical.
+const text = (obj, isError = false) => {
+  const safe = jsonSafeValue(obj);
+  return {
+    content: [{ type: "text", text: JSON.stringify(safe, null, 2) }],
+    structuredContent: safe,
+    ...(isError ? { isError: true } : {}),
+  };
+};
 
 // Generic failures (bad args, missing config, network) carry NO
 // structuredContent: {error} alone would violate every tool's
@@ -472,16 +481,16 @@ const text = (obj, isError = false) => ({
 // structuredContent (see result() and the lint/diff branches).
 const errorText = (message) => ({
   content: [{ type: "text",
-    text: JSON.stringify({ error: message }, null, 2) }],
+    text: JSON.stringify(jsonSafeValue({ error: message }), null, 2) }],
   isError: true,
 });
 
 // A typed policy denial is a business error the agent can act on.
 const result = (obj) => text(obj, obj?.ok === false);
 
-// JSON-safe copy: BigInt stroops become strings.
-const jsonSafe = (v) =>
-  JSON.parse(JSON.stringify(v, (_, x) => (typeof x === "bigint" ? x.toString() : x)));
+// JSON-safe copy: BigInt stroops become strings, evil
+// toJSON/getters never run, seed/URL strings redact.
+const jsonSafe = (v) => jsonSafeValue(v);
 
 // Owner intent policy from env, parsed and validated eagerly:
 // malformed JSON or a malformed policy throws named here (startup

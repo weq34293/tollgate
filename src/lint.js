@@ -174,6 +174,74 @@ export const echoArg = (v) => {
     ? `${chars.slice(0, 200).join("")}…(${chars.length} chars)` : s;
 };
 
+// JSON-safe copy of a direct-feed value for a JSON twin surface
+// (dashboard /api/fleet + /api/preview, MCP text/structuredContent
+// — 2026-12-26 probe): bare JSON.stringify over hand-built fleet
+// data / injected-vault results ran evil toJSON/getters and
+// echoed a seed/credentialed URL whole, and circular/deeply
+// nested values threw unnamed TypeError/RangeError, while the
+// HTML/label twins of the same data were already hardened. This
+// walker reads own enumerable DATA descriptors only — no toJSON,
+// getter or toString ever runs; accessor slots name "(value not
+// echoed)", circular/deep slots label themselves, BigInt becomes
+// its decimal string (the replacer shape both surfaces already
+// used), and strings/keys ride echoArg's seed/URL redaction with
+// a JSON-body-sized cap (honest finding/error text runs past
+// echoArg's 200-char argv cap). Shared (DAG) references serialize
+// at each site, holes/undefined/function/Symbol keep JSON's
+// omit-in-object / null-in-array shape, and honest plain data is
+// byte-identical. A Proxy trap may still throw; callers sanitize.
+export const jsonSafeValue = (v) => {
+  const walk = (x, seen, depth) => {
+    if (typeof x === "bigint") return x.toString();
+    if (typeof x === "string") {
+      const s = redactShapes(termSafe(x), true);
+      const chars = [...s];
+      return chars.length > 4096
+        ? `${chars.slice(0, 4096).join("")}…(${chars.length} chars)`
+        : s;
+    }
+    if (x === null || typeof x === "number"
+        || typeof x === "boolean") return x;
+    if (typeof x !== "object") return undefined;
+    if (seen.has(x)) return "(circular value not echoed)";
+    if (depth >= 100) return "(value nested too deep; not echoed)";
+    seen.add(x);
+    try {
+      const descs = Object.getOwnPropertyDescriptors(x);
+      if (Array.isArray(x)) {
+        const len = Math.min(x.length, 100000);
+        const out = new Array(len);
+        for (let i = 0; i < len; i++) {
+          const d = descs[i];
+          if (!d || !d.enumerable) { out[i] = null; continue; }
+          out[i] = "value" in d
+            ? walk(d.value, seen, depth + 1) ?? null
+            : "(value not echoed)";
+        }
+        if (x.length > len) out.push("(array truncated; not echoed)");
+        return out;
+      }
+      const out = {};
+      for (const [k, d] of Object.entries(descs)) {
+        if (!d.enumerable) continue;
+        const key = walk(k, seen, depth + 1);
+        // defineProperty, not assignment: a "__proto__" key (an
+        // asset label, a merchantCaps key) must stay an own data
+        // property, never become the copy's prototype and vanish.
+        const put = (val) => Object.defineProperty(out, key,
+          { value: val, enumerable: true, writable: true,
+            configurable: true });
+        if (!("value" in d)) { put("(value not echoed)"); continue; }
+        const val = walk(d.value, seen, depth + 1);
+        if (val !== undefined) put(val);
+      }
+      return out;
+    } finally { seen.delete(x); }
+  };
+  return walk(v, new Set(), 0);
+};
+
 // Error text for visible surfaces that carry a thrown message
 // (transport/RPC failures, CLI stderr, HTTP 500 bodies, MCP tool
 // errors, keeper logs): keep the honest message (rpc down), strip

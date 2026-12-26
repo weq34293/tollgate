@@ -15,6 +15,11 @@ export declare const termSafe: (s: unknown) => string;
  *  line: termSafe-escaped and length-capped (200 chars), so a
  *  crafted flag/value cannot forge terminal lines or flood logs. */
 export declare const echoArg: (v: unknown) => string;
+/** JSON-safe copy of a direct-feed value: data descriptors only
+ *  (no toJSON/getter runs), seed/URL-redacted strings/keys,
+ *  BigInt as decimal string, circular/deep/accessor slots
+ *  labelled; honest plain data byte-identical. */
+export declare const jsonSafeValue: (v: unknown) => unknown;
 /** Error text for visible surfaces carrying a thrown message:
  *  controls/bidi stripped, URL/StrKey shapes redacted, length
  *  bounded; non-Error throws name "unknown error". */

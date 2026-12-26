@@ -1063,7 +1063,11 @@ export function summarizeFleet(vaults) {
           "ownerActionCount", "approvalCounts", "pendingCount",
           "budgetRemaining"]) {
         const d = Object.getOwnPropertyDescriptor(v, f);
-        if (d ? (!d.writable && !d.set) : !Object.isExtensible(v))
+        // An accessor derived field is refused too: its setter
+        // ran mid-aggregation and threw its seed raw after
+        // earlier vaults were already mutated (2026-12-26 probe).
+        if (d ? !("value" in d) || !d.writable
+            : !Object.isExtensible(v))
           throw new Error(
             `${where} is not extensible for derived field ${f}`);
       }
@@ -1094,11 +1098,18 @@ export function summarizeFleet(vaults) {
       // a bucket (anything else is unlabeled = "unknown"), through
       // echoArg so a seed/URL/ANSI label never mints its own
       // bucket; honest short labels byte-identical.
-      const asset = echoArg(typeof v.asset === "string" && v.asset.trim()
-        ? v.asset.trim() : "unknown");
-      if (!Array.isArray(v.events))
+      // Single reads throughout the snapshot: re-reading a field
+      // after checking it let a flip getter show the check one
+      // value and the totals another (asset XLM -> seed bucket,
+      // events [] -> unchecked spends, coverage false -> "yes"
+      // reading complete; 2026-12-26 probe).
+      const rawAsset = v.asset;
+      const asset = echoArg(typeof rawAsset === "string"
+        && rawAsset.trim() ? rawAsset.trim() : "unknown");
+      const rawEvents = v.events;
+      if (!Array.isArray(rawEvents))
         throw new Error(`${where}: events must be an array`);
-      const events = Array.from(v.events, (e, j) => {
+      const events = Array.from(rawEvents, (e, j) => {
         if (!e || typeof e !== "object" || Array.isArray(e))
           throw new Error(`${where}: event ${j + 1} must be an object`);
         const { kind, action, amount } = e;
@@ -1120,9 +1131,10 @@ export function summarizeFleet(vaults) {
         }
         return { kind, action, amount };
       });
-      if (!Array.isArray(v.denials))
+      const rawDenials = v.denials;
+      if (!Array.isArray(rawDenials))
         throw new Error(`${where}: denials must be an array`);
-      const denials = Array.from(v.denials, (d, j) => {
+      const denials = Array.from(rawDenials, (d, j) => {
         if (!d || typeof d !== "object" || Array.isArray(d))
           throw new Error(`${where}: denial ${j + 1} must be an object`);
         const { via } = d;
@@ -1136,11 +1148,17 @@ export function summarizeFleet(vaults) {
       const coverage = v.denialsCoverage;
       let denialsIncomplete;
       if (coverage == null) denialsIncomplete = true;
-      else if (typeof coverage !== "object" || Array.isArray(coverage)
-          || typeof coverage.complete !== "boolean")
+      else if (typeof coverage !== "object"
+          || Array.isArray(coverage))
         throw new Error(
           `${where}: denialsCoverage.complete must be a boolean`);
-      else denialsIncomplete = !coverage.complete;
+      else {
+        const complete = coverage.complete;
+        if (typeof complete !== "boolean")
+          throw new Error(
+            `${where}: denialsCoverage.complete must be a boolean`);
+        denialsIncomplete = !complete;
+      }
       const state = v.state;
       let stateRec = null;
       if (state != null) {
@@ -1312,9 +1330,16 @@ export async function indexFleet(registry, opts = {}) {
         throw new Error(
           `${where} must be an object {contractId, agent, name?, asset?}`);
       entry = {};
+      // One read per field: the presence check and the store
+      // used to read raw[f] twice, so a flip getter showed one
+      // value and stored another (name silently defaulted,
+      // merchant stored undefined; 2026-12-26 probe). The value
+      // validated below is the value stored.
       for (const f of ["name", "contractId", "agent", "asset",
-                       "merchant", "owner", "network"])
-        if (raw[f] !== undefined) entry[f] = raw[f];
+                       "merchant", "owner", "network"]) {
+        const value = raw[f];
+        if (value !== undefined) entry[f] = value;
+      }
     } catch (e) {
       if (isNamedError(e, where)) throw e;
       throw new Error(

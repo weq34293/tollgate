@@ -26,7 +26,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { indexFleet } from "./indexer.js";
 import { fromStroops, explorerTx, explorerContract, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
-import { lintPolicy, fmtStroops, checkStrKey, echoArg, sanitizeErrorText, isNamedError } from "./lint.js";
+import { lintPolicy, fmtStroops, checkStrKey, echoArg, sanitizeErrorText, isNamedError, jsonSafeValue } from "./lint.js";
 import { diffPolicies, ceilingRatioText } from "./diff.js";
 // Identity echo that preserves a muxed (M…) address: echoArg's seed
 // shape matches inside the 69-char muxed form and would hide the
@@ -818,8 +818,23 @@ export function dashboardHeaders() {
 const respond = (status, contentType, body) => ({ status,
   contentType: `${contentType}; charset=utf-8`,
   headers: dashboardHeaders(), body });
-const json = (status, value) => respond(status, "application/json",
-  JSON.stringify(value, (k, x) => typeof x === "bigint" ? x.toString() : x, 2));
+// The JSON twin of the hardened HTML page (2026-12-26 probe):
+// bare JSON.stringify over direct-feed fleet/preview data ran
+// evil toJSON/getters, echoed seed/credentialed-URL fields whole
+// and threw unnamed on circular/deep values. jsonSafeValue walks
+// data descriptors only (BigInt -> string as the old replacer
+// did); a Proxy trap that still throws labels itself 500
+// sanitized instead of crashing the route unnamed.
+const json = (status, value) => {
+  try {
+    return respond(status, "application/json",
+      JSON.stringify(jsonSafeValue(value), null, 2));
+  } catch (e) {
+    return respond(500, "application/json", JSON.stringify(
+      { error: `response could not be serialized ` +
+          `(${sanitizeErrorText(e)})` }, null, 2));
+  }
+};
 
 /** Parameters the preview routes consume. Anything else refuses
  *  named (400) instead of being silently dropped: the preview is a

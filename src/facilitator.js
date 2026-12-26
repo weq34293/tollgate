@@ -427,18 +427,37 @@ export async function facilitatorPost(opts, ...rest) {
         `JSON-serializable; value not echoed`);
     }
     const parsed = JSON.parse(text);
-    // Scan string values for a seed token; the transaction
-    // field is opaque base64 XDR (zero padding = "A" runs) and
-    // is the one place a seed shape is meaningless.
-    const scan = (v) => {
-      if (typeof v === "string") return SEED_SHAPE.test(v);
-      if (Array.isArray(v)) return v.some(scan);
+    // Scan keys AND string values for a seed / credentialed URL
+    // (2026-12-26 probe: a seed as a KEY, a seed under any nested
+    // "transaction" key, a credentialed URL value and a seed
+    // embedded between base32 neighbours all transmitted — the
+    // scan checked bounded seed shapes in values only and
+    // exempted every "transaction" key at any depth). The one
+    // honest exemption is the opaque base64 XDR at
+    // paymentPayload.payload.transaction (zero padding = "A"
+    // runs make a seed shape meaningless there); requirements
+    // carry no transaction at all. Outside that path a seed
+    // substring is a seed wherever it sits, and a userinfo URL
+    // is a credential wherever it sits — honest resource URLs
+    // carry no userinfo.
+    const SEED_ANY = /S[A-Z2-7]{55}/;
+    const CRED_URL = /\/\/[^\s/@]+:[^\s/@]+@/;
+    // Path as segments, not a dotted string: a "payload.transaction"
+    // key or payload:[{transaction}] must not spoof the exemption.
+    const scan = (v, path) => {
+      if (typeof v === "string")
+        return !(field === "paymentPayload" && path.length === 2
+            && path[0] === "payload" && path[1] === "transaction")
+          && (SEED_ANY.test(v) || CRED_URL.test(v));
+      if (Array.isArray(v))
+        return v.some((x) => scan(x, [...path, "[]"]));
       if (v && typeof v === "object")
         return Object.entries(v).some(([k, val]) =>
-          k !== "transaction" && scan(val));
+          SEED_ANY.test(k) || CRED_URL.test(k)
+          || scan(val, [...path, k]));
       return false;
     };
-    if (scan(parsed))
+    if (scan(parsed, []))
       throw new Error(`facilitatorPost argument ${field} must ` +
         `not carry a secret seed; value not echoed`);
     return parsed;
@@ -493,10 +512,33 @@ export async function facilitatorPost(opts, ...rest) {
   // A facilitator (or proxy) that echoes the Authorization
   // header in an error body must not turn "apiKey never
   // returned" into a lie: scrub the key out of whatever we
-  // hand back.
-  if (apiKey && parsed && typeof parsed === "object") {
-    parsed = JSON.parse(
-      JSON.stringify(parsed).split(apiKey).join("[redacted]"));
+  // hand back. Structural, over the parsed body (2026-12-26
+  // probe): splitting the stringified body missed a
+  // quote/backslash/lone-surrogate key (JSON-escaped in the
+  // text, exact in the value), never scrubbed a primitive
+  // string body, and apiKey "true"/"1" corrupted JSON syntax
+  // into an unnamed SyntaxError. Strings and keys redact at
+  // any depth; booleans/numbers are never touched.
+  if (apiKey) {
+    const scrub = (v, depth = 0) => {
+      if (typeof v === "string")
+        return v.split(apiKey).join("[redacted]");
+      // A deeply nested facilitator body must not RangeError the
+      // scrub unnamed; past the cap nothing is handed back.
+      if (depth >= 100) return "(value nested too deep; not echoed)";
+      if (Array.isArray(v)) return v.map((x) => scrub(x, depth + 1));
+      if (v && typeof v === "object") {
+        const out = {};
+        for (const [k, val] of Object.entries(v))
+          Object.defineProperty(out,
+            k.split(apiKey).join("[redacted]"),
+            { value: scrub(val, depth + 1), enumerable: true,
+              writable: true, configurable: true });
+        return out;
+      }
+      return v;
+    };
+    parsed = scrub(parsed);
   }
   return { status, body: parsed };
 }
