@@ -22,7 +22,7 @@ enforced inside the vault contract, not in agent-side code.
 Per-merchant sub-budgets + on-chain velocity + dead-guard policy linter
 + typed self-correcting denials + live fleet dashboard with approval
 notifier — unmatched as a combination among the rivals re-checked
-2026-12-19 ([docs/COMPARISON.md](docs/COMPARISON.md)). Testnet today, unaudited, zero external
+2026-12-25 ([docs/COMPARISON.md](docs/COMPARISON.md)). Testnet today, unaudited, zero external
 users yet; every claim below is runnable or on-chain.
 
 **Live fleet console:** https://weq34293.github.io/tollgate/ (5 vaults, live stats, evidence links)
@@ -31,7 +31,7 @@ Built for **Stellar Hacks: Full Orbit** (agent payments × smart-account
 policy — the two gaps the official Ideas page names: agent wallets with
 real limits, and an agent payments dashboard).
 
-## Verify it in ~1-2 minutes (no keys, no Rust)
+## Verify it in ~2-4 minutes (no keys, no Rust)
 
 **886 JS tests + 67 contract tests + 8 MCP tools**, a 5-vault fleet
 live on Stellar testnet, and every claim below checkable from this
@@ -40,15 +40,18 @@ repo. Requires **Node ≥ 22.12** (the Stellar SDK's floor;
 step 2 (Stellar testnet RPC/Horizon) need internet; step 1 is fully
 offline, so a slow testnet can never block the proof.
 
-**Step 1 — offline proof (~1 min after install):**
+**Step 1 — offline proof (~1-3 min after install, by machine):**
 
 ```bash
 git clone https://github.com/weq34293/tollgate && cd tollgate
 npm ci                 # seconds (network: npm registry)
-npm test               # expect: tests 886, pass 886, fail 0 (~25-60 s)
-npm run scenarios      # three owners replayed; final summary line
-                       # starts "=> 5 allowed, 19 denied" and ends
-                       # "spent 5 of 24 attempted" (~2 s)
+npm test               # expect: tests 886, pass 886, fail 0
+                       # (~1-3 min by machine; 168 s measured
+                       # 2026-12-27 on a 1.5-CPU shared VM)
+npm run scenarios      # three owners replayed; the third scenario's
+                       # summary line starts "=> 5 allowed, 19 denied"
+                       # and ends "spent 5 of 24 attempted" (~2 s;
+                       # an "Expected:" line follows it)
 npm run quickstart     # buyer loop vs a local 402 merchant; last line
                        # starts "=> 3 resources bought" and contains
                        # "1 purchase waiting on the owner" (~2 s)
@@ -362,11 +365,12 @@ destructive hints) and returns `structuredContent`; a policy denial
 is an `isError` result carrying `{ok:false, denied:{code,message,
 fix}}` so the calling agent self-corrects instead of retrying.
 
-## How it differs (honest comparison, re-checked 2026-12-19)
+## How it differs (honest comparison, re-checked 2026-12-25)
 
 Full capability table vs OpenZeppelin, Stellar Policy Pay, Leash
-Orbit (no official repo/site found in the 2026-12-19 re-check, so
-its column is marked not re-verified), AgentVault and Bridle —
+Orbit (official repo created 2026-12-20, re-checked 2026-12-25:
+off-chain policy engine plus a testnet allowance vault that limits
+amounts, not recipients), AgentVault and Bridle —
 including where Tollgate is behind
 (native x402 `__check_auth` payer proven live on testnet — settle +
 #5/#15 auth-layer denials on-chain and `/verify`+`/settle` accepted

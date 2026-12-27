@@ -34,7 +34,20 @@ test("judge-facing docs agree on the JS test count; landing page names current s
   const landing = read("docs/index.html");
   for (const needle of ["tollgate-mcp", "TOLLGATE_INTENT_POLICY",
     "intent", "deploy-vault", "ADOPTION", "Coinbase", "OpenZeppelin",
-    "25-60"])
+    "1-3 min"])
     assert.ok(landing.includes(needle),
       `docs/index.html is missing current surface: ${needle}`);
+
+  // Fresh-clone replay 2026-12-27: npm test took 168 s on a 1.5-CPU
+  // shared VM, so the old ~25-60 s / ~1 min verify claims were stale;
+  // and COMPARISON.md was re-checked 2026-12-25 (Leash official repo
+  // found), so no judge-facing doc may still cite the 2026-12-19
+  // re-check or call Leash not re-verified.
+  for (const doc of DOCS) {
+    const text = read(doc);
+    for (const stale of ["25-60", "2026-12-19", "not re-verified",
+      "no official repo/site found"])
+      assert.ok(!text.includes(stale),
+        `${doc} still carries stale claim: ${stale}`);
+  }
 });

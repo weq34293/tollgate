@@ -24,13 +24,14 @@ enforced inside the vault contract, not in agent-side code.
 Per-merchant sub-budgets + on-chain velocity + dead-guard policy linter
 + typed self-correcting denials + live fleet dashboard with approval
 notifier — unmatched as a combination among the rivals re-checked
-2026-12-19 (<a href="https://github.com/weq34293/tollgate/blob/master/docs/COMPARISON.md">docs/COMPARISON.md</a>). Testnet today, unaudited, zero external
+2026-12-25 (<a href="https://github.com/weq34293/tollgate/blob/master/docs/COMPARISON.md">docs/COMPARISON.md</a>). Testnet today, unaudited, zero external
 users yet; every claim below is runnable or on-chain.</p>
 
-<p><b>Verify in ~1 minute</b> (no keys, Node &ge; 22.12): <code>git clone
+<p><b>Verify in ~2-4 minutes</b> (no keys, Node &ge; 22.12): <code>git clone
 https://github.com/weq34293/tollgate &amp;&amp; cd tollgate &amp;&amp; npm ci
 &amp;&amp; npm test</code> — offline proof first (expect
-<code>tests 886, pass 886, fail 0</code>, ~25-60 s; only <code>npm ci</code>
+<code>tests 886, pass 886, fail 0</code>, ~1-3 min by machine
+(168 s measured 2026-12-27 on a 1.5-CPU shared VM); only <code>npm ci</code>
 needs internet). Then <code>npm run verify-live</code> (network,
 ~10-30 s) dry-runs spends against the fleet below;
 the deployed contracts themselves deny over-cap (#5), stranger (#6),

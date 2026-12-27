@@ -18,7 +18,7 @@ is the most I can lose?" Three concrete shapes, each replayed offline by
 | Anyone running an agent with a funded key | Prompt injection, a buggy loop, or a leaked agent key | 24 units of attack traffic in the compromised-agent scenario spends the 5-unit window budget, not the vault balance; any trailing window-length span releases under 2x the window limit |
 
 Why not the alternatives (full table: [COMPARISON.md](COMPARISON.md),
-re-checked 2026-12-19): a bare agent key bounds loss only by the account
+re-checked 2026-12-25): a bare agent key bounds loss only by the account
 balance; the stock x402 buyer-side protection is a client-side JS cap
 (`spendControls.maxAmountPerPayment` in Stellar's seller/agent guide) that
 a compromised agent simply stops running; a token allowance caps a total
@@ -154,5 +154,5 @@ not a semantic verdict).
 | Denials are typed and self-correctable | `npm run quickstart`; error codes 1–20 in README Architecture |
 | Native x402 payer accepted by real facilitators | README "Live on Stellar testnet": Coinbase + OpenZeppelin settle txs, 2026-12-18 |
 | Deploy-your-own-policy works end to end | README deploy-vault section: four live testnet shapes, 2026-12-21, self-deployments |
-| Rivals match single rows, combination unmatched | [COMPARISON.md](COMPARISON.md), re-checked 2026-12-19 (Leash Orbit not re-verified) |
+| Rivals match single rows, combination unmatched | [COMPARISON.md](COMPARISON.md), re-checked 2026-12-25 (Leash Orbit included) |
 | Zero users / unaudited / testnet-only | SECURITY.md "Known limits"; this page, first paragraph |

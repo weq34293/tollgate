@@ -12,7 +12,7 @@ enforced inside the vault contract, not in agent-side code.
 Per-merchant sub-budgets + on-chain velocity + dead-guard policy linter
 + typed self-correcting denials + live fleet dashboard with approval
 notifier — unmatched as a combination among the rivals re-checked
-2026-12-19 (docs/COMPARISON.md). Testnet today, unaudited, zero external
+2026-12-25 (docs/COMPARISON.md). Testnet today, unaudited, zero external
 users yet; every claim below is runnable or on-chain.
 
 ## Description (mapped to judging criteria)
@@ -122,8 +122,8 @@ Live on Stellar testnet today, verifiable by contract ID and tx hash:
   https://github.com/weq34293/tollgate && cd tollgate`):
   `npm ci && npm test` (Node ≥ 22.12, no keys or toolchain; only
   `npm ci` needs internet for the npm registry — expect
-  `tests 886, pass 886, fail 0`, ~25-60 s depending on
-  machine, fully offline after
+  `tests 886, pass 886, fail 0`, ~1-3 min depending on
+  machine (168 s measured 2026-12-27 on a 1.5-CPU shared VM), fully offline after
   install), then `npm run verify-live` (network, ~10-30 s:
   dry-runs spends against the live fleet and shows
   the over-cap/stranger denials on every XLM vault plus #13
@@ -239,8 +239,8 @@ different question: TollPay and Cards402 (prior Stellar Hacks winners)
 answer how a service charges / how an agent gets a card; Tollgate is
 the buyer-side brake — what this agent may pay, to whom, how fast, and
 when a human must sign off. Positioning re-checked against
-the field 2026-12-19 (docs/COMPARISON.md, row by row vs official
-repos; Leash Orbit not re-verified — no official repo/site found):
+the field 2026-12-25 (docs/COMPARISON.md, row by row vs official
+repos, Leash Orbit included — official repo created 2026-12-20):
 spending limits alone are not claimed as new (OpenZeppelin policies
 cap rolling-window amounts; allowances cap totals), and rivals match
 single rows (AgentVault: human queue + dashboard; Bridle: CSV, MCP,
@@ -248,7 +248,7 @@ dashboard; Stellar Policy Pay: GenLayer semantic review, key rotation).
 Stellar's own x402 guide (updated 2026-10-29) says "There is no
 policy layer for x402 on Stellar today"; Tollgate is that buyer-side
 layer, unmatched as a combination among the rivals re-checked
-2026-12-19: per-merchant sub-budgets + on-chain tx-count velocity + a
+2026-12-25: per-merchant sub-budgets + on-chain tx-count velocity + a
 dead-guard policy linter + typed self-correcting denials with a
 `fix` field + a live 5-agent fleet dashboard with a Slack/Discord
 approval notifier and per-vault lint/diff preview (plus a human
@@ -258,8 +258,9 @@ totals, formula-neutralized CSV) — decided by the contract on-chain,
 with no backend executor and no off-chain verdict that can approve a
 payment (intent preflight can only add denials). A buyer
 can feel the integration before funding anything, with the expected
-output stated up front: `npm run scenarios` ends "=> 5 allowed, 19
-denied … spent 5 of 24 attempted" (~2 s) and `npm run quickstart`
+output stated up front: `npm run scenarios`' third-scenario
+summary line is "=> 5 allowed, 19 denied … spent 5 of 24 attempted"
+(~2 s, an "Expected:" line follows it) and `npm run quickstart`
 runs the full 402 -> policy gate -> typed-denial self-correction loop
 offline against a local merchant (#14 falls back to a backup merchant,
 #15 queues for the owner, #6 is refused; asserted in tests), last line
