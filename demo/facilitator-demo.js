@@ -28,7 +28,7 @@
 //
 // Evidence (ids, responses, tx hashes — no secrets) is appended to
 // demo/facilitator-evidence.json after every step.
-import { existsSync, readFileSync } from "node:fs";
+import { readTextFileBounded } from "../src/safe-read.js";
 import { rpcFromEnv, explorerTx, fromStroops } from "../src/vault.js";
 import {
   buildFacilitatorPayment, facilitatorPost,
@@ -60,14 +60,20 @@ const maxTimeoutSeconds = envInt("MAX_TIMEOUT_SECONDS", 600);
 // and another vault's evidence file must not collect this vault's
 // attempts under its label.
 const deployment = validateFacilitatorDeployment(parseDemoJson(
-  readFileSync(new URL("./native-x402-deployment.json", import.meta.url), "utf8"),
+  readTextFileBounded(new URL("./native-x402-deployment.json", import.meta.url), "demo/native-x402-deployment.json", { parentMustNotBeSymlink: true }),
   "demo/native-x402-deployment.json"));
 const evidenceUrl = new URL("./facilitator-evidence.json", import.meta.url);
-const evidence = existsSync(evidenceUrl)
-  ? validateFacilitatorEvidence(parseDemoJson(
-      readFileSync(evidenceUrl, "utf8"), "demo/facilitator-evidence.json"),
-      deployment)
-  : { network: "testnet", vault: deployment.contractId, attempts: [] };
+let evidence;
+try {
+  evidence = validateFacilitatorEvidence(parseDemoJson(
+    readTextFileBounded(evidenceUrl, "demo/facilitator-evidence.json", { parentMustNotBeSymlink: true }),
+    "demo/facilitator-evidence.json"), deployment);
+} catch (e) {
+  // Only a genuinely absent evidence file starts fresh; a symlinked
+  // (even dangling) or broken one refuses named above.
+  if (e?.code !== "ENOENT") throw e;
+  evidence = { network: "testnet", vault: deployment.contractId, attempts: [] };
+}
 // Preflight the fixed evidence target (and the operator-set checkpoint
 // log, if any) before the secret is read: a symlinked evidence file or
 // demo/ dir refuses named up front instead of collecting the payment

@@ -7,7 +7,7 @@
 // Run by scripts/deploy-fleet.sh after the fleet's compliant spends land;
 // approval-agent's #15 denial is forced by demo/approval-demo.js instead.
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { readFileSync } from "node:fs";
+import { readTextFileBounded } from "../src/safe-read.js";
 import { rpcFromEnv, submitAndConfirmTx } from "../src/vault.js";
 import { guardNoArgs } from "../src/no-args.js";
 import { demoSimAssemble } from "../src/demo-sim.js";
@@ -87,7 +87,7 @@ async function forceSpend({ contractId, signer, merchant, to, amount, probe }) {
 // silently, so a registry matching nothing exited 0 having
 // submitted no denied spend.
 const registry = validateFleetRegistry(parseDemoJson(
-  readFileSync(new URL("./vaults.json", import.meta.url), "utf8"),
+  readTextFileBounded(new URL("./vaults.json", import.meta.url), "demo/vaults.json", { parentMustNotBeSymlink: true }),
   "demo/vaults.json"));
 const secretEnvFor = (entry) =>
   "TOLLGATE_SECRET_" + entry.name.replace(/-/g, "_").toUpperCase();

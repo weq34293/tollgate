@@ -19,7 +19,7 @@
 //   once) before anything else happens;
 // - secrets are parsed through needSecret/optionalSecret so a
 //   malformed value names its variable and never echoes the value.
-import { readFileSync } from "node:fs";
+import { readTextFileBounded } from "./safe-read.js";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { checkStrKey, echoArg, sanitizeErrorText, termSafe,
   errorMessageOf, showValue, guardJsonTree, shadowPollution }
@@ -224,7 +224,7 @@ export function readOptionalDemoJson(url, label) {
       "value not echoed");
   let text;
   try {
-    text = readFileSync(url, "utf8");
+    text = readTextFileBounded(url, label, { parentMustNotBeSymlink: true });
   } catch (e) {
     let code;
     try { code = e?.code; } catch { code = undefined; }

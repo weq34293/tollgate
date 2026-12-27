@@ -22,7 +22,7 @@
 // Exit 0 = every vault healthy after the pass (or, with --check,
 // already healthy); exit 2 = a vault is due/archived or could not be
 // maintained, so cron/systemd can alert on it.
-import { readFileSync } from "node:fs";
+import { readTextFileBounded } from "./safe-read.js";
 import { fileURLToPath } from "node:url";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import {
@@ -169,7 +169,7 @@ export function fleetVaults(
   registryPath = fileURLToPath(new URL("../demo/vaults.json", import.meta.url))) {
   let text;
   try {
-    text = readFileSync(registryPath, "utf8");
+    text = readTextFileBounded(registryPath, "fleet registry", { parentMustNotBeSymlink: true });
   } catch (e) {
     if (e?.code === "ENOENT") return [];
     throw new Error(`fleet registry ${echoArg(registryPath)} could not be read (${sanitizeErrorText(e)})`);

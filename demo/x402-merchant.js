@@ -17,7 +17,7 @@
 // pays the first entry blind.
 import { createServer } from "node:http";
 import * as StellarSdk from "@stellar/stellar-sdk";
-import { readFileSync } from "node:fs";
+import { readTextFileBounded } from "../src/safe-read.js";
 import { VaultClient, rpcFromEnv, explorerTx, horizonFromEnv } from "../src/vault.js";
 import { selectQuote } from "../examples/buyer-quickstart.js";
 import { guardNoArgs } from "../src/no-args.js";
@@ -37,7 +37,7 @@ const { rpcImpl: rpc } = rpcFromEnv(process.env);
 // a merchant set to the token contract would otherwise be quoted
 // as payTo and loadAccount'd inside the request handler.
 const dep = validateVaultDeployment(parseDemoJson(
-  readFileSync(new URL("./vault-deployment.json", import.meta.url), "utf8"),
+  readTextFileBounded(new URL("./vault-deployment.json", import.meta.url), "demo/vault-deployment.json", { parentMustNotBeSymlink: true }),
   "demo/vault-deployment.json"));
 const agentKeypair = needSecret("TOLLGATE_AGENT_SECRET", process.env,
   "stellar keys secret tollgate-agent");

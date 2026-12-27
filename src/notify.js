@@ -60,7 +60,8 @@
 //     --webhook C…=https://hooks.slack.com/…  # dedicated webhook per vault
 //     --webhook https://example.test/hook     # global fallback for the rest
 import { types } from "node:util";
-import { readFileSync, existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, statSync } from "node:fs";
+import { readTextFileBounded } from "./safe-read.js";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -747,9 +748,10 @@ export function deploymentDefaults(demoDir = null) {
   for (const name of ["approval-deployment.json", "vault-deployment.json"]) {
     let text;
     try {
-      text = readFileSync(demoDir
+      text = readTextFileBounded(demoDir
         ? join(demoDir, name)
-        : fileURLToPath(new URL(`../demo/${name}`, import.meta.url)), "utf8");
+        : fileURLToPath(new URL(`../demo/${name}`, import.meta.url)),
+        `demo/${name}`, { parentMustNotBeSymlink: true });
     } catch (e) {
       if (e?.code === "ENOENT") continue; // absent file: try the next
       throw new Error(`demo/${name} could not be read (${sanitizeErrorText(e)})`);
@@ -800,11 +802,15 @@ function pinStateParent(statePath) {
 
 export function loadState(statePath) {
   pinStateParent(statePath);
-  if (!existsSync(statePath))
+  // A dangling symlink is present-as-link: fall through so the read
+  // refuses it named instead of silently starting fresh state.
+  let present = existsSync(statePath);
+  if (!present) { try { lstatSync(statePath); present = true; } catch {} }
+  if (!present)
     return guardJsonTree({ version: 1, vaults: {} });
   let text;
   try {
-    text = readFileSync(statePath, "utf8");
+    text = readTextFileBounded(statePath, "notify state file");
   } catch (e) {
     // Never silently reset: that would re-notify the whole backlog.
     throw new Error(`notify state file ${echoArg(statePath)} is unreadable (${sanitizeErrorText(e)}); fix or delete it explicitly`);

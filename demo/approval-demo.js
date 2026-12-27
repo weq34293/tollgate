@@ -9,7 +9,7 @@
 // demo/vaults.json so the dashboard shows the approval trail.
 // Secrets via env only: TOLLGATE_OWNER_SECRET / TOLLGATE_AGENT_SECRET,
 // plus TOLLGATE_CONTRACT / TOLLGATE_MERCHANT / TOLLGATE_TOKEN.
-import { readFileSync } from "node:fs";
+import { readTextFileBounded } from "../src/safe-read.js";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { VaultClient, approveSpend, rejectSpend, getPending, rpcFromEnv, explorerContract, submitAndConfirmTx } from "../src/vault.js";
 import { guardNoArgs } from "../src/no-args.js";
@@ -51,7 +51,7 @@ for (const f of ["approval-deployment.json", "vault-deployment.json", "vaults.js
   assertWriteTargetNoFollow(new URL(`./${f}`, import.meta.url), `demo/${f}`,
     { parentMustNotBeSymlink: true });
 const registry = validateFleetRegistry(parseDemoJson(
-  readFileSync(registryPath, "utf8"), "demo/vaults.json"))
+  readTextFileBounded(registryPath, "demo/vaults.json", { parentMustNotBeSymlink: true }), "demo/vaults.json"))
   .filter((v) => v.name !== "approval-agent");
 const owner = needSecret("TOLLGATE_OWNER_SECRET");
 const agent = needSecret("TOLLGATE_AGENT_SECRET");

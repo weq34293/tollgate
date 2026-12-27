@@ -19,7 +19,7 @@
 // Nothing is signed with a real key, no money moves.
 //
 //   npm ci && npm run verify-live
-import { readFileSync } from "node:fs";
+import { readTextFileBounded } from "../src/safe-read.js";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { VaultClient, explorerContract, rpcFromEnv, fromStroops, horizonFromEnv, decodeSimAmount, decodePolicyState, decodeWindowState, decodeMerchantWindowState } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
@@ -63,7 +63,7 @@ process.on("unhandledRejection", (e) => {
 let fleet;
 try {
   fleet = validateFleetRegistry(parseDemoJson(
-    readFileSync(new URL("./vaults.json", import.meta.url), "utf8"),
+    readTextFileBounded(new URL("./vaults.json", import.meta.url), "demo/vaults.json", { parentMustNotBeSymlink: true }),
     "demo/vaults.json"));
 } catch (e) { console.error(sanitizeErrorText(e)); process.exit(2); }
 const MERCHANT = "GACW4VKYBIBSDTBMXGG67TCH7GNL2RHXQIAPAJMPLWCG472CQFN5QX4B";

@@ -23,7 +23,7 @@
 //   AMOUNT_STROOPS            default 5000000 (0.5 XLM)
 //   TIMEOUT_MS                default 120000
 //   MAX_TIMEOUT_SECONDS       default 600
-import { readFileSync } from "node:fs";
+import { readTextFileBounded } from "../src/safe-read.js";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { rpcFromEnv, DENY_REASONS, fromStroops, explorerTx, explorerContract, submitAndConfirmTx, decodeSimAmount, decodePolicyState, decodeWindowState, decodeAllowlist } from "../src/vault.js";
 import { buildNativeX402AuthEntry } from "../src/x402-auth.js";
@@ -59,7 +59,7 @@ if (process.env.FACILITATOR_URL === "") {
 // the secret read — with a matching secret the evidence file was
 // overwritten before the unnamed SDK crash.
 const fleet = validateFleetRegistry(parseDemoJson(
-  readFileSync(new URL("./vaults.json", import.meta.url), "utf8"),
+  readTextFileBounded(new URL("./vaults.json", import.meta.url), "demo/vaults.json", { parentMustNotBeSymlink: true }),
   "demo/vaults.json"));
 const name = process.env.FLEET_AGENT_NAME ?? "research-agent";
 const entry = fleet.find((f) => f.name === name);

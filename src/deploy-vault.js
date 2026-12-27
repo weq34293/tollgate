@@ -30,7 +30,8 @@
 // deploying a vault naming a victim as owner. A secret seed as
 // --source is refused — it would land in shell history / argv.
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { readTextFileBounded } from "./safe-read.js";
 import { pathToFileURL } from "node:url";
 import { parseStroops } from "./amount.js";
 import { lintPolicy, checkStrKey, echoArg, termSafe, sanitizeErrorText, snapshotArray, snapshotArgv, snapshotObject, guardJsonTree, shadowPollution } from "./lint.js";
@@ -410,7 +411,8 @@ export async function main(argv = process.argv.slice(2), ...rest) {
   const args = parseDeployArgs(argv);
   if (!args.file) throw new Error(`policy file is missing\n${USAGE}`);
   let raw;
-  try { raw = readFileSync(args.file, "utf8"); }
+  try { raw = readTextFileBounded(args.file, "policy file",
+      { followSymlink: true }); }
   catch (e) { throw new Error(sanitizeErrorText(termSafe(e.message))); }
   let policy;
   // No V8 detail: its excerpt echoes the file's first bytes.

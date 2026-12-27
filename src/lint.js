@@ -28,7 +28,7 @@
 // Address fields also get full StrKey validation (below): a typo'd
 // merchant address that passes a shape check would deploy fine and
 // then deny every spend #8, or worse, allowlist a stranger.
-import { readFileSync } from "node:fs";
+import { readStdinBounded, readTextFileBounded } from "./safe-read.js";
 import { types } from "node:util";
 import { parseStroops, fromStroops } from "./amount.js";
 import { termSafe } from "./term-safe.js";
@@ -1188,8 +1188,9 @@ export async function main(argv = process.argv.slice(2)) {
   let raw;
   try {
     raw = args.file && args.file !== "-"
-      ? readFileSync(args.file, "utf8")
-      : readFileSync(0, "utf8");
+      ? readTextFileBounded(args.file, "policy file",
+          { followSymlink: true })
+      : readStdinBounded("policy stdin");
   // errorMessageOf before termSafe: extraction first, then the
   // same termSafe-then-sanitize order honest bytes always had.
   } catch (e) {

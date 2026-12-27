@@ -2,7 +2,7 @@
 // can act on, then a compliant spend that lands on-chain.
 // Usage: TOLLGATE_KEEP_LIVE=1 bash scripts/deploy-testnet.sh
 //        TOLLGATE_AGENT_SECRET=$(stellar keys secret tollgate-agent) node demo/vault-demo.js
-import { readFileSync } from "node:fs";
+import { readTextFileBounded } from "../src/safe-read.js";
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { VaultClient, explorerTx, explorerContract, rpcFromEnv } from "../src/vault.js";
 import { guardNoArgs } from "../src/no-args.js";
@@ -20,7 +20,7 @@ const { rpcImpl: rpc } = rpcFromEnv(process.env);
 // step 1. The shipped deployment has no stranger field, so the
 // stranger denial uses a fresh random account unless one is named.
 const dep = validateVaultDeployment(parseDemoJson(
-  readFileSync(new URL("./vault-deployment.json", import.meta.url), "utf8"),
+  readTextFileBounded(new URL("./vault-deployment.json", import.meta.url), "demo/vault-deployment.json", { parentMustNotBeSymlink: true }),
   "demo/vault-deployment.json"));
 const stranger = dep.stranger ?? StellarSdk.Keypair.random().publicKey();
 const agent = needSecret("TOLLGATE_AGENT_SECRET", process.env,

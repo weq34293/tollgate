@@ -22,7 +22,8 @@
 // adopter who deployed their own vault operated — and previewed
 // policy edits against — someone else's vaults.
 import { createServer } from "node:http";
-import { readFileSync, existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
+import { readTextFileBounded } from "./safe-read.js";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { indexFleet } from "./indexer.js";
 import { fromStroops, explorerTx, explorerContract, OWNER_ADMIN_METHODS, rpcFromEnv, horizonFromEnv } from "./vault.js";
@@ -118,7 +119,11 @@ export function loadRegistry(registryPath, {
 } = {}) {
   const path = registryPath ?? defaultRegistryPath;
   const shown = echoArg(path); // argv/env path: never echo raw
-  if (!existsSync(path)) {
+  // A dangling symlink exists as a link: fall through so the read
+  // refuses it named instead of reporting the registry absent.
+  let present = existsSync(path);
+  if (!present) { try { lstatSync(path); present = true; } catch {} }
+  if (!present) {
     throw new Error(registryPath
       ? `registry not found: ${shown}`
       : `no fleet registry: pass --registry <vaults.json> or set ` +
@@ -127,7 +132,9 @@ export function loadRegistry(registryPath, {
         `(${shown}) is not present in this install`);
   }
   let text;
-  try { text = readFileSync(path, "utf8"); } catch (e) {
+  try { text = readTextFileBounded(path, "registry",
+      registryPath ? { followSymlink: true }
+        : { parentMustNotBeSymlink: true }); } catch (e) {
     throw new Error(
       `registry ${shown} could not be read (${sanitizeErrorText(e)})`);
   }

@@ -33,7 +33,7 @@
 // types, or either side failing lint with errors) returns
 // { ok:false, verdict.level:"invalid", safeWithoutReview:false }
 // instead of throwing or, worse, reporting a clean diff.
-import { readFileSync } from "node:fs";
+import { readTextFileBounded } from "./safe-read.js";
 import { pathToFileURL } from "node:url";
 import { lintPolicy, parseStroops, fmtStroops, showValue, termSafe, echoArg,
   sanitizeErrorText, errorMessageOf, snapshotPolicy, snapshotArgv,
@@ -471,7 +471,8 @@ export async function main(argv = process.argv.slice(2)) {
   const args = parseDiffArgs(argv);
   const read = (f) => {
     let raw;
-    try { raw = readFileSync(f, "utf8"); }
+    try { raw = readTextFileBounded(f, "policy file",
+        { followSymlink: true }); }
     // errorMessageOf before termSafe: extraction first, then the
     // same termSafe-then-sanitize order honest bytes always had.
     catch (e) {
