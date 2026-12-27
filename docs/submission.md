@@ -379,7 +379,7 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
   policy lint 0/0 with per-card effective ceilings, capped-agent
   merchant sub-budgets editor expanded)
 - Demo video: docs/assets/tollgate-demo.mp4 (60s, 1280x720,
-  re-rendered 2026-12-26 with policy-layer fuzz scene,
+  re-rendered 2026-12-27 with policy-layer fuzz scene,
   MCP protocol-audit line (notifications never execute),
   facilitator transport-safety line (https-only off loopback) and
   886 JS / 67 contract tests / 8 MCP tools close; script
@@ -398,7 +398,7 @@ test-issuer USDC (SEP-41 SAC; Circle USDC is config).
       editable until the deadline).
 - [x] Fresh deploy rehearsal inside the window approach: deploy-testnet.sh
       from zero in 59s, all denials correct (2026-12-13)
-- [x] Demo video re-rendered 2026-12-26 (60s): live 5-agent fleet
+- [x] Demo video re-rendered 2026-12-27 (60s): live 5-agent fleet
       (9 spends, 7 denials, lint 0/0), lint+diff, 8 MCP tools,
       payViaFacilitator outcomeUnknown, Coinbase + OpenZeppelin
       facilitator settles, facilitator endpoint transport safety

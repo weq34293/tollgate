@@ -50,4 +50,26 @@ test("judge-facing docs agree on the JS test count; landing page names current s
       assert.ok(!text.includes(stale),
         `${doc} still carries stale claim: ${stale}`);
   }
+
+  // Demo-video audit 2026-12-27: scene 4 captions itself "Real
+  // testnet txs", but its vault ids and tx prefixes came from a
+  // superseded fleet incarnation and appear nowhere in the README
+  // evidence a judge can check. Every tx prefix and shortened vault
+  // id the render script burns into the video must be verifiable in
+  // README.md, and demo-script/submission must agree on the
+  // re-render date they claim for the shipped mp4.
+  const render = read("scripts/make-demo-video.py");
+  const readme = read("README.md");
+  for (const m of render.matchAll(/tx ([0-9a-f]{8})\.\.\./g))
+    assert.ok(readme.includes(m[1]),
+      `demo video tx prefix ${m[1]} is not in README evidence`);
+  for (const m of render.matchAll(/\b(C[A-Z0-9]{7})\.\.\.([A-Z0-9]{4})\b/g))
+    assert.ok(readme.includes(m[1]) && readme.includes(m[2]),
+      `demo video vault id ${m[0]} is not in README evidence`);
+  const rerenderDates = new Set();
+  for (const doc of ["docs/demo-script.md", "docs/submission.md"])
+    for (const m of read(doc).matchAll(/re-rendered (\d{4}-\d{2}-\d{2})/g))
+      rerenderDates.add(m[1]);
+  assert.equal(rerenderDates.size, 1,
+    `demo re-render date disagrees: ${JSON.stringify([...rerenderDates])}`);
 });

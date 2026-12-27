@@ -8,7 +8,7 @@ asserted below), strongest frame first and a conclusion last
 items deleted rather than shrunk (Occam). Numbers/txs are the live
 5-agent fleet from README.md + demo/vaults.json: 9 spends landed,
 7 denials, 1 owner-approved, 0 pending, policy lint 0/0. Re-rendered
-2026-12-26 re-render: 886 JS + 67 contract tests, 8 MCP tools, lint+diff,
+2026-12-27 re-render (scene-4 txs synced to the current fleet evidence in README.md): 886 JS + 67 contract tests, 8 MCP tools, lint+diff,
 MCP protocol-consistency audit (notifications never execute, 3880cd8),
 facilitator endpoint transport safety (https-only off loopback,
 fc8d7c2),
@@ -102,22 +102,23 @@ im, d = canvas()
 d.rounded_rectangle([70, 48, W - 70, H - 124], 18, fill=(8, 11, 22), outline=(52, 64, 102), width=2)
 lines = [
     ("$ 5-agent fleet live on Stellar testnet", MUT),
-    ("capped-agent CDJZHIIK...BHJK  merchant cap 2 XLM", FG),
-    ("  spends 1.5 XLM -> landed        tx 2a28c840...", GRN),
-    ("  next 1 XLM (global window only 2.5/5 XLM)", FG),
-    ("  -> DENIED #14 MERCHANT_CAP_EXCEEDED  tx 98aadaf0...", RED),
-    ("approval-agent CBSPPWJ4...HDF7  threshold 1 XLM", FG),
-    ("  spends 0.5 XLM -> landed        tx 6ce1a7ac...", GRN),
+    ("capped-agent CBOOSBX5...NFNF  merchant cap 1.5 XLM", FG),
+    ("  spends 1 XLM -> landed", GRN),
+    ("  next 1 XLM (global window only 2/5 XLM)", FG),
+    ("  -> DENIED #14 MERCHANT_CAP_EXCEEDED  tx 830b5364...", RED),
+    ("approval-agent CDVZTKDC...DY4X  threshold 1 XLM", FG),
+    ("  spends 0.5 XLM -> landed        tx 82f23ab3...", GRN),
     ("  direct 2 XLM -> DENIED #15 APPROVAL_REQUIRED", RED),
-    ("  request_spend queued            tx fbdfb963...", FG),
-    ("  owner approve_spend -> executed tx 806b3efe...", GRN),
-    ("  second request -> owner rejected tx cb5e92b6...", FG),
+    ("                                    tx ad07fe59...", RED),
+    ("  request_spend queued            tx 0b0405b9...", FG),
+    ("  owner approve_spend -> executed tx 3034aa74...", GRN),
+    ("  second request -> owner rejected tx 3bdc5a10...", FG),
 ]
-y = 84
+y = 76
 for t, c in lines:
     f = MB(26) if ("DENIED" in t or "landed" in t or "executed" in t) else M(26)
     check(d, t, f, W - 210)
-    d.text((105, y), t, font=f, fill=c); y += 46
+    d.text((105, y), t, font=f, fill=c); y += 42
 caption(d, "Real testnet txs. Denials are typed codes agents can act on.")
 scenes.append((im, 9))
 

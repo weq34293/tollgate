@@ -1,4 +1,4 @@
-# Demo video script (60s, re-rendered 2026-12-26)
+# Demo video script (60s, re-rendered 2026-12-27)
 
 Render: `python3 scripts/make-demo-video.py` -> docs/assets/tollgate-demo.mp4
 (1280x720, 60s). All numbers are verifiable in README.md; no users/revenue claimed.
