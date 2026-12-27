@@ -87,6 +87,10 @@ function sandbox(script, { mode = "ok", env = {}, demoFiles = [] } = {}) {
   for (const f of [script, "lib-endpoints.sh"]) {
     copyFileSync(join("scripts", f), join(root, "scripts", f));
   }
+  // Deploy scripts write evidence/registry through src/safe-write.js
+  // (anchored no-follow); the sandbox must carry it like the tarball.
+  mkdirSync(join(root, "src"), { recursive: true });
+  copyFileSync(join("src", "safe-write.js"), join(root, "src", "safe-write.js"));
   for (const f of demoFiles) writeFileSync(join(root, "demo", f), "");
   writeFileSync(join(root,
     "contracts/policy-vault/target/wasm32v1-none/release/policy_vault.wasm"), "wasm");

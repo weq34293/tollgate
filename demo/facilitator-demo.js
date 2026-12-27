@@ -74,8 +74,12 @@ const evidence = existsSync(evidenceUrl)
 // first and corrupting the link target after (see src/safe-write.js).
 assertWriteTargetNoFollow(evidenceUrl, "demo/facilitator-evidence.json",
   { parentMustNotBeSymlink: true });
-if (process.env.CHECKPOINT_LOG)
-  assertWriteTargetNoFollow(process.env.CHECKPOINT_LOG, "CHECKPOINT_LOG");
+// Pin the checkpoint log's parent identity at preflight: its parent
+// may legitimately be a symlink, so only the pinned identity can tell
+// a later parent swap from the legitimate link at append time.
+const checkpointParentId = process.env.CHECKPOINT_LOG
+  ? assertWriteTargetNoFollow(process.env.CHECKPOINT_LOG, "CHECKPOINT_LOG")
+  : null;
 const agentKeypair = needSecret("TOLLGATE_AGENT_SECRET", process.env,
   "see header of demo/facilitator-demo.js");
 if (agentKeypair.publicKey() !== deployment.agent) {
@@ -99,7 +103,8 @@ const checkpoint = (line) => {
     // No-follow append: checkpoint lines must never land in a
     // symlinked target (e.g. a shell rc) via a planted link.
     appendFileNoFollow(process.env.CHECKPOINT_LOG,
-      `- ${new Date().toISOString()} ${line}\n`, "CHECKPOINT_LOG");
+      `- ${new Date().toISOString()} ${line}\n`, "CHECKPOINT_LOG",
+      checkpointParentId ? { expectParentId: checkpointParentId } : {});
   }
 };
 

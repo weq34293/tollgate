@@ -60,14 +60,14 @@
 //     --webhook C…=https://hooks.slack.com/…  # dedicated webhook per vault
 //     --webhook https://example.test/hook     # global fallback for the rest
 import { types } from "node:util";
-import { readFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
+import { readFileSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { fetchVaultEvents } from "./indexer.js";
 import { getPending, fromStroops, rpcFromEnv } from "./vault.js";
 import { parseDemoJson, validateVaultDeployment } from "./demo-env.js";
-import { writeNewFileNoFollow } from "./safe-write.js";
+import { renameAnchoredSync, writeNewFileNoFollow } from "./safe-write.js";
 import { checkStrKey, echoArg, sanitizeErrorText,
   snapshotObject, snapshotArray, snapshotArgv, fieldValue,
   shadowPollution, guardJsonTree, guardFrozenTree } from "./lint.js";
@@ -770,7 +770,36 @@ export function deploymentDefaults(demoDir = null) {
 
 // ---- state (dedupe) -------------------------------------------------
 
+// Parent-directory identity pinned at first load/save per state path:
+// the state parent may legitimately be a symlink, so a parent swapped
+// for a symlink to another directory between saves is otherwise
+// indistinguishable from the legitimate link and the tmp+rename would
+// land in (and overwrite a namesake in) the swapped-in directory
+// (2026-12-27 TOCTOU probe). A changed identity refuses named; an
+// operator who really moved the state directory restarts the daemon.
+const pinnedStateParents = new Map();
+function pinStateParent(statePath) {
+  let id;
+  try {
+    const { dev, ino } = statSync(dirname(statePath));
+    id = { dev, ino };
+  } catch (e) {
+    if (e.code === "ENOENT") return null;
+    throw e;
+  }
+  const pinned = pinnedStateParents.get(statePath);
+  if (pinned && (pinned.dev !== id.dev || pinned.ino !== id.ino))
+    throw new Error(
+      "refusing to write notify state: its parent directory changed " +
+      "identity since startup (a concurrent swap could redirect the " +
+      "state write into another directory); if the state directory " +
+      "was moved deliberately, restart notify (nothing was written)");
+  if (!pinned) pinnedStateParents.set(statePath, id);
+  return pinned ?? id;
+}
+
 export function loadState(statePath) {
+  pinStateParent(statePath);
   if (!existsSync(statePath))
     return guardJsonTree({ version: 1, vaults: {} });
   let text;
@@ -891,6 +920,7 @@ export function saveState(statePath, state) {
       bad();
   }
   mkdirSync(dirname(statePath), { recursive: true });
+  const expectParentId = pinStateParent(statePath);
   const tmp = `${statePath}.tmp-${process.pid}`;
   // The tmp name is predictable: a pre-planted symlink there must never
   // be written through (it would overwrite the link target with state
@@ -898,8 +928,12 @@ export function saveState(statePath, state) {
   // victim). O_EXCL create-new; stale/planted tmp is unlinked, not
   // followed (see src/safe-write.js).
   writeNewFileNoFollow(tmp, JSON.stringify(state, null, 2) + "\n",
-    "notify state tmp");
-  renameSync(tmp, statePath); // atomic: a crash never half-writes state
+    "notify state tmp", expectParentId ? { expectParentId } : {});
+  // Anchored rename: a parent directory swapped after the tmp write
+  // must not make the rename execute in another directory and
+  // overwrite a namesake there (2026-12-27 TOCTOU probe).
+  renameAnchoredSync(tmp, statePath, "notify state",
+    expectParentId ? { expectParentId } : {}); // atomic rename
 }
 
 const eventKey = (action, id) => `${action}:${id}`;

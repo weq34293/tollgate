@@ -146,15 +146,13 @@ done
 unset _addr
 node - "$VA" "$RA" "$VB" "$SA" "$VC" "$AA" "$VD" "$CA" "$VE" "$PA" \
        "$MERCHANT" "$USDC" "$ISSUER" <<'NODEEOF'
-import { existsSync, lstatSync, writeFileSync } from "node:fs";
+import { writeFileNoFollow } from "./src/safe-write.js";
 // Registry write must not follow a planted symlink (hostile
-// checkout pointing demo/vaults.json at an operator file).
-for (const f of ["demo/vaults.json", "demo/usdc-demo.json"]) {
-  if (existsSync(f) && lstatSync(f).isSymbolicLink()) {
-    console.error(`refusing: ${f} is a symlink; not writing the registry through it`);
-    process.exit(1);
-  }
-}
+// checkout pointing demo/vaults.json — or demo/ itself — at an
+// operator file; the file-only lstat this replaced let a symlinked
+// demo/ write the registry outside the repo, and neither check was
+// atomic against a concurrent parent swap). Anchored no-follow
+// write, same as the demo evidence paths.
 const [va, ra, vb, sa, vc, aa, vd, ca, ve, pa, merchant, usdc, issuer] =
   process.argv.slice(2);
 const registry = [
@@ -164,14 +162,15 @@ const registry = [
   { name: "capped-agent", contractId: vd, agent: ca, asset: "XLM", merchant },
   { name: "approval-agent", contractId: ve, agent: pa, asset: "XLM", merchant },
 ];
-writeFileSync("demo/vaults.json", JSON.stringify(registry, null, 2) + "\n");
-writeFileSync("demo/usdc-demo.json", JSON.stringify({
+writeFileNoFollow("demo/vaults.json", JSON.stringify(registry, null, 2) + "\n",
+  "demo/vaults.json", { parentMustNotBeSymlink: true });
+writeFileNoFollow("demo/usdc-demo.json", JSON.stringify({
   asset: "USDC", issuer, sac: usdc, vault: vc,
   note: "Test-issuer USDC wrapped in the SEP-41 Stellar Asset Contract; the vault sees a standard SEP-41 token, so Circle USDC on mainnet is a config change.",
   policy: { perTxCap: "5 USDC", windowLimit: "12 USDC", deposited: "50 USDC" },
   explorer: "https://stellar.expert/explorer/testnet/contract/" + vc,
   deployedAt: new Date().toISOString(),
-}, null, 2) + "\n");
+}, null, 2) + "\n", "demo/usdc-demo.json", { parentMustNotBeSymlink: true });
 console.log("wrote demo/vaults.json (5 agents) + demo/usdc-demo.json");
 NODEEOF
 

@@ -131,7 +131,10 @@ if [ -L demo ] || [ -L demo/vault-deployment.json ]; then
   echo "refusing: demo/vault-deployment.json (or demo/) is a symlink; not writing evidence through it" >&2
   exit 1
 fi
-cat > demo/vault-deployment.json <<EOF
+# Anchored no-follow write (src/safe-write.js): the [ -L ] check above
+# is the named early refusal, but check-then-redirect was not atomic
+# against a concurrent parent-directory swap.
+node --input-type=module -e 'import { writeFileNoFollow } from "./src/safe-write.js"; import { readFileSync } from "node:fs"; writeFileNoFollow("demo/vault-deployment.json", readFileSync(0, "utf8"), "demo/vault-deployment.json", { parentMustNotBeSymlink: true });' <<EOF
 {
   "network": "testnet",
   "contractId": "$VAULT",
